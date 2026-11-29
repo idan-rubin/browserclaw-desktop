@@ -86,7 +86,7 @@ export class AgentService {
     this.log = createWriteStream(join(logDir, 'service.log'), { flags: 'a', mode: 0o600 });
     this.port = await freePort();
     this.log.write(
-      `${JSON.stringify({ time: Date.now(), msg: 'desktop: starting the agent service', host: '127.0.0.1', port: this.port })}\n`,
+      `${JSON.stringify({ time: Date.now(), msg: 'keela: starting the agent service', host: '127.0.0.1', port: this.port })}\n`,
     );
 
     // service-entry.js binds the service to loopback, then starts it.
@@ -128,7 +128,7 @@ export class AgentService {
     child.once('exit', (code, signal) => {
       this.child = null;
       if (this.stopping) return;
-      this.log?.write(`${JSON.stringify({ time: Date.now(), msg: 'desktop: agent service exited', code, signal })}\n`);
+      this.log?.write(`${JSON.stringify({ time: Date.now(), msg: 'keela: agent service exited', code, signal })}\n`);
       const reason = signal ?? `exit code ${String(code)}`;
       this.setState({
         status: 'failed',

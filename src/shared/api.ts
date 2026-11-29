@@ -80,7 +80,7 @@ export interface RunUpdate {
 }
 
 /** The API the preload script exposes to the renderer as `window.browserclaw`. */
-export interface DesktopApi {
+export interface KeelaApi {
   getState(): Promise<AppState>;
   getCodexState(): Promise<CodexSharingState>;
   shareCodexPage(url: string): Promise<CodexSharingState>;

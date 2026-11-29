@@ -3,7 +3,7 @@ import type { IpcRendererEvent } from 'electron';
 import type {
   AppState,
   CodexSharingState,
-  DesktopApi,
+  KeelaApi,
   PublicSettings,
   RunUpdate,
   ServiceState,
@@ -14,7 +14,7 @@ import type {
 
 // Sandboxed preload: it can only require 'electron', so the channel names are repeated
 // here. They must match the handlers registered in src/main/main.ts.
-const api: DesktopApi = {
+const api: KeelaApi = {
   getState: () => ipcRenderer.invoke('app:get-state') as Promise<AppState>,
   getCodexState: () => ipcRenderer.invoke('codex:get-state') as Promise<CodexSharingState>,
   shareCodexPage: (url: string) => ipcRenderer.invoke('codex:share', url) as Promise<CodexSharingState>,

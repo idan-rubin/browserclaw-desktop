@@ -1,9 +1,9 @@
 {
-  "name": "browserclaw-desktop",
-  "productName": "browserclaw",
+  "name": "browserclaw-keela",
+  "productName": "browserclaw keela",
   "version": "0.1.0",
   "private": true,
-  "description": "browserclaw desktop app: run browser agents in your own Chrome",
+  "description": "browserclaw keela app: run browser agents in your own Chrome",
   "author": "Idan Rubin",
   "license": "MIT",
   "homepage": "https://github.com/idan-rubin/browserclaw-desktop#readme",

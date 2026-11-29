@@ -1,5 +1,5 @@
 // End-to-end smoke test. It launches the real app (from source, or a packaged build when
-// BROWSERCLAW_DESKTOP_EXECUTABLE is set), saves a model key through the UI, runs one task
+// BROWSERCLAW_KEELA_EXECUTABLE is set), saves a model key through the UI, runs one task
 // against a local page in a real Chrome window, and checks the answer the app shows.
 // It also checks that the agent service answers on loopback and on no other interface.
 // A local stub stands in for the model, so the test needs no API key and no network.
@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright-core';
-import type { DesktopApi } from '../src/shared/api';
+import type { KeelaApi } from '../src/shared/api';
 
 const root = resolve(__dirname, '..');
 const outDir = join(root, 'dist', 'e2e');
@@ -103,7 +103,7 @@ function environment(extra: Record<string, string>): Record<string, string> {
 function servicePort(userData: string): number {
   const log = readFileSync(join(userData, 'logs', 'service.log'), 'utf8');
   for (const line of log.split('\n')) {
-    if (!line.includes('desktop: starting the agent service')) continue;
+    if (!line.includes('keela: starting the agent service')) continue;
     const parsed: unknown = JSON.parse(line);
     if (typeof parsed === 'object' && parsed !== null && 'port' in parsed && typeof parsed.port === 'number') {
       return parsed.port;
@@ -149,7 +149,7 @@ async function main(): Promise<void> {
   const stubPort = await listen(stub);
   const userData = mkdtempSync(join(tmpdir(), 'browserclaw-e2e-'));
 
-  const packaged = process.env.BROWSERCLAW_DESKTOP_EXECUTABLE ?? '';
+  const packaged = process.env.BROWSERCLAW_KEELA_EXECUTABLE ?? '';
   const args = packaged !== '' ? [] : [root];
   if (process.platform === 'linux') args.push('--no-sandbox', '--password-store=basic');
 
@@ -158,9 +158,9 @@ async function main(): Promise<void> {
     args,
     cwd: root,
     env: environment({
-      BROWSERCLAW_DESKTOP_TEST: '1',
-      BROWSERCLAW_DESKTOP_USER_DATA: userData,
-      BROWSERCLAW_DESKTOP_SERVICE_PRELOAD: join(root, 'dist', 'tools', 'test', 'service-preload.mjs'),
+      BROWSERCLAW_KEELA_TEST: '1',
+      BROWSERCLAW_KEELA_USER_DATA: userData,
+      BROWSERCLAW_KEELA_SERVICE_PRELOAD: join(root, 'dist', 'tools', 'test', 'service-preload.mjs'),
       BROWSERCLAW_TEST_LLM_BASE_URL: `http://127.0.0.1:${String(stubPort)}/v1`,
       SSRF_ALLOW_PRIVATE: 'true',
     }),
@@ -192,8 +192,8 @@ async function main(): Promise<void> {
         });
       });
       const reopened = app.waitForEvent('window');
-      await app.evaluate(({ app: desktop }) => {
-        desktop.emit('activate');
+      await app.evaluate(({ app: keela }) => {
+        keela.emit('activate');
       });
       page = await reopened;
     } else {
@@ -204,7 +204,7 @@ async function main(): Promise<void> {
     assert.equal(await waiting.locator('.ask p').first().textContent(), 'May I continue?');
     assert.ok(await page.locator('#run').isDisabled(), 'Another task must wait for the active one');
     const rejection = await page.evaluate(async () => {
-      const api = (window as unknown as { browserclaw: DesktopApi }).browserclaw;
+      const api = (window as unknown as { browserclaw: KeelaApi }).browserclaw;
       try {
         await api.startRun({ prompt: 'Start another task' });
         return '';

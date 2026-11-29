@@ -1,6 +1,6 @@
 import type {
   CodexSharingState,
-  DesktopApi,
+  KeelaApi,
   ProviderOption,
   PublicSettings,
   RunSnapshot,
@@ -11,7 +11,7 @@ import type {
 
 declare global {
   interface Window {
-    browserclaw: DesktopApi;
+    browserclaw: KeelaApi;
   }
 }
 

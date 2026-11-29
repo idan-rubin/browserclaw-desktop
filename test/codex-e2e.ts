@@ -1,4 +1,4 @@
-// A real Codex CLI reads a private, local report through Desktop, while another tab keeps the keyboard.
+// A real Codex CLI reads a private, local report through keela, while another tab keeps the keyboard.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -97,7 +97,7 @@ async function chromeEndpoint(dir: string, exited: () => boolean): Promise<strin
   throw new Error('Headed Chrome did not publish its test endpoint.');
 }
 
-async function registerFromDesktop(
+async function registerFromKeela(
   app: ElectronApplication,
   page: Page,
   codexHome: string,
@@ -120,7 +120,7 @@ async function registerFromDesktop(
   const args = [
     'mcp',
     'add',
-    'browserclaw_desktop',
+    'browserclaw_keela',
     '--env',
     'ELECTRON_RUN_AS_NODE=1',
     '--',
@@ -132,8 +132,8 @@ async function registerFromDesktop(
   const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
   assert.ok(
     command ===
-      `codex mcp add browserclaw_desktop --env ELECTRON_RUN_AS_NODE=1 -- ${quote(exe)} ${quote(helper)} --user-data ${quote(data)}`,
-    'The copied command must register this Desktop executable and its bundled helper.',
+      `codex mcp add browserclaw_keela --env ELECTRON_RUN_AS_NODE=1 -- ${quote(exe)} ${quote(helper)} --user-data ${quote(data)}`,
+    'The copied command must register this keela executable and its bundled helper.',
   );
   await exec(process.env.CODEX_CLI ?? 'codex', args, {
     cwd,
@@ -181,10 +181,10 @@ async function verifyClosedReport(observer: CDPSession, report: string, original
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), 'browserclaw-codex-'));
   const profile = join(temp, 'chrome');
-  const desktopData = join(temp, 'Desktop data');
+  const keelaData = join(temp, 'keela data');
   const codexHome = join(temp, 'codex');
   const cwd = join(temp, 'project');
-  for (const dir of [profile, desktopData, codexHome, cwd]) mkdirSync(dir);
+  for (const dir of [profile, keelaData, codexHome, cwd]) mkdirSync(dir);
   const site = fixture();
   const base = await listen(site.server);
   assert.equal((await fetch(base + '/report', { redirect: 'manual' })).status, 303);
@@ -223,7 +223,7 @@ async function main(): Promise<void> {
     assert.ok(editor, 'Chrome must start with one page.');
     await editor.goto(base + '/login');
     assert.equal(editor.url(), base + '/editor');
-    const packaged = process.env.BROWSERCLAW_DESKTOP_EXECUTABLE ?? '';
+    const packaged = process.env.BROWSERCLAW_KEELA_EXECUTABLE ?? '';
     app = await electron.launch({
       ...(packaged !== '' ? { executablePath: packaged } : {}),
       cwd: root,
@@ -235,18 +235,18 @@ async function main(): Promise<void> {
         ...Object.fromEntries(
           Object.entries(process.env).filter((pair): pair is [string, string] => pair[1] !== undefined),
         ),
-        BROWSERCLAW_DESKTOP_TEST: '1',
-        BROWSERCLAW_DESKTOP_USER_DATA: desktopData,
-        BROWSERCLAW_DESKTOP_TEST_CHROME_WS: endpoint,
+        BROWSERCLAW_KEELA_TEST: '1',
+        BROWSERCLAW_KEELA_USER_DATA: keelaData,
+        BROWSERCLAW_KEELA_TEST_CHROME_WS: endpoint,
       },
     });
     const window = await app.firstWindow();
     await window.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
-    await registerFromDesktop(app, window, codexHome, cwd, desktopData);
+    await registerFromKeela(app, window, codexHome, cwd, keelaData);
     await window.locator('#shared-url').fill(base + '/report');
     await window.locator('#share-page').click();
     await window.locator('#stop-sharing').waitFor();
-    // The user deliberately returns to Chrome after approving the share in Desktop.
+    // The user deliberately returns to Chrome after approving the share in keela.
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows()[0]?.hide();
     });
@@ -285,8 +285,10 @@ async function main(): Promise<void> {
     }
     await checkFocus(editor, 'draft kept typing| suffix');
     assert.ok(
-      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().every((desktop) => !desktop.isVisible())),
-      'Desktop came forward while Codex was reading.',
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().every((keelaWindow) => !keelaWindow.isVisible()),
+      ),
+      'keela came forward while Codex was reading.',
     );
     await verifyClosedReport(observer, report, original);
     await observer.detach();
