@@ -121,7 +121,8 @@ export class AgentService {
     this.child = child;
 
     child.stderr.on('data', (chunk: Buffer) => {
-      this.log?.write(chunk);
+      // Once tasks run, an error can quote a page, so only startup output is saved.
+      if (this.state.status === 'starting') this.log?.write(chunk);
       this.errorTail = (this.errorTail + chunk.toString('utf8')).slice(-ERROR_TAIL_CHARS);
     });
     child.once('exit', (code, signal) => {
