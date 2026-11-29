@@ -1,0 +1,127 @@
+# browserclaw desktop
+
+[![CI](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
+A desktop app that runs [browserclaw](https://github.com/idan-rubin/browserclaw) agents in your own Chrome. Mac first.
+
+You describe a task. The agent opens a Chrome window, works through it step by step while you watch, and asks you when it needs something only you have.
+
+## Where it fits
+
+Three layers, each in its own repo:
+
+- **[browserclaw](https://github.com/idan-rubin/browserclaw)** is the library: snapshots, element refs, browser control.
+- **[browserclaw-agent](https://github.com/idan-rubin/browserclaw-agent)** is the agent: it reads the snapshot, asks a model for the next action, and checks that it worked.
+- **browserclaw desktop** (this repo) is the app: a window, your model key, and the agent running locally.
+
+The app is an Electron shell. It starts the agent service as a child process on its own Node runtime and talks to it over the same HTTP and SSE API the web playground uses. No Docker, no MinIO and no VNC.
+
+## Status
+
+Early. What works today:
+
+- Start a task with a prompt and an optional start page. The agent drives a visible Chrome window.
+- Watch the steps live, stop a task, and answer the agent when it asks for something (an MFA code, for example).
+- Pick a provider and model: Anthropic, OpenAI or Google Gemini. Your API key is encrypted with the system keychain and never reaches the page that draws the UI.
+
+Not built yet:
+
+- **Your signed-in Chrome.** Each task still launches Chrome with a fresh profile. Attaching to the Chrome you are signed in to, or a persistent app profile, comes next.
+- **Skills.** The agent's skill, lesson and trajectory stores speak S3 only, so the app runs without a skill catalog and skips post-processing. Local-disk stores come next.
+- **External agents.** Claude Code, Codex and Cursor connecting to the app's browser through the browserclaw skill.
+- **Releases.** Developer ID signing, notarization, auto-update, an app icon, Intel Macs and Windows.
+
+## Try it
+
+There are no releases yet. Every run of the [CI workflow](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml) on `main` uploads an Apple Silicon build as the `browserclaw-mac-arm64` artifact (GitHub sign-in required to download).
+
+You need an Apple Silicon Mac, Chrome, Brave or Edge, and an API key from Anthropic, OpenAI or Google.
+
+The build is ad-hoc signed for now, so macOS will not open a downloaded copy on a double-click. After moving the app to Applications, either allow it under System Settings → Privacy & Security → Open Anyway, or run:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/browserclaw.app
+```
+
+## Run from source
+
+Requires Node 22 or later, git, and Chrome, Brave or Edge.
+
+```bash
+npm ci
+npm run build   # fetches and builds the agent service, then builds the app
+npm start
+```
+
+`npm run build:service` fetches the pinned browserclaw-agent commit, builds it, and stages a production copy in `.stage/service`. `npm run build:app` rebuilds only the app.
+
+## The agent service
+
+The app ships one specific version of browserclaw-agent. [`agent-service.json`](./agent-service.json) pins it by commit:
+
+```json
+{
+  "repository": "https://github.com/idan-rubin/browserclaw-agent.git",
+  "version": "0.8.9",
+  "commit": "99da1873f7690f92425e92e93d2bc36b3607dba8"
+}
+```
+
+To move to a newer agent, change the commit (and the version label), then run `npm run build` and `npm run test:e2e`.
+
+To build against a local checkout while you work on the agent:
+
+```bash
+BROWSERCLAW_AGENT_DIR=../browserclaw-agent npm run build:service
+```
+
+## Test
+
+```bash
+npm run lint && npm run format:check && npm run typecheck
+npm run test:e2e
+```
+
+The end-to-end test launches the real app, saves a key through the UI, runs one task against a local page in a real Chrome window, and checks the answer the app shows. It also checks that the agent service answers on loopback and on no other network interface. A local stub stands in for the model, so it needs no API key.
+
+On Linux, run it under a display: `xvfb-run -a npm run test:e2e`.
+
+To test a packaged build, point it at the binary:
+
+```bash
+BROWSERCLAW_DESKTOP_EXECUTABLE="$PWD/release/mac-arm64/browserclaw.app/Contents/MacOS/browserclaw" npm run test:e2e
+```
+
+CI runs all of this on Linux, then builds the macOS app, verifies its signature, and runs the same end-to-end test against the packaged app.
+
+## Package
+
+```bash
+npm run dist:mac   # release/browserclaw-<version>-arm64.dmg and .zip
+```
+
+## How the pieces talk
+
+- **The agent service** listens on `127.0.0.1` only, on a port picked at launch, and accepts only requests carrying a token generated for that launch.
+- **The page** that draws the UI has no Node access. It runs sandboxed with context isolation and can only call the handful of functions in [`src/shared/api.ts`](./src/shared/api.ts).
+- **Your API key** is encrypted with the system keychain, stays in the main process, and is sent only to the local agent service when a task starts.
+- **App data** lives in the OS app-data folder (`~/Library/Application Support/browserclaw` on macOS): settings, the service log and prompt logs.
+
+## Layout
+
+| Path                   | What it is                                                           |
+| ---------------------- | -------------------------------------------------------------------- |
+| `src/main`             | Main process: window, service lifecycle, runs, settings              |
+| `src/preload`          | The bridge exposed to the page as `window.browserclaw`               |
+| `src/renderer`         | The page: plain HTML, CSS and TypeScript                             |
+| `src/shared`           | Types shared by all three                                            |
+| `scripts`              | Build helpers                                                        |
+| `test`                 | End-to-end test                                                      |
+| `agent-service.json`   | The pinned browserclaw-agent version                                 |
+| `electron-builder.yml` | Packaging config                                                     |
+| `.stage`               | Fetched agent source and its staged build (generated, not committed) |
+
+## License
+
+[MIT](./LICENSE)
