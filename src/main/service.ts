@@ -11,6 +11,16 @@ import type { ServiceState } from '../shared/api';
 
 const HEALTH_TIMEOUT_MS = 30_000;
 const HEALTH_POLL_MS = 150;
+const ERROR_TAIL_CHARS = 4_000;
+
+/** The error line of a crash trace, or its last line when there is none. */
+function crashSummary(stderr: string): string {
+  const lines = stderr
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+  return lines.find((line) => /^[A-Za-z]*Error\b/.test(line)) ?? lines.at(-1) ?? '';
+}
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -38,6 +48,7 @@ export class AgentService {
   private log: WriteStream | null = null;
   private state: ServiceState = { status: 'starting' };
   private stopping = false;
+  private errorTail = '';
   private readonly listeners = new Set<(state: ServiceState) => void>();
 
   get baseUrl(): string {
@@ -82,9 +93,8 @@ export class AgentService {
     const child = spawn(process.execPath, [join(__dirname, 'service-entry.js')], {
       // The app bundle is read-only once signed, so the service works out of the data folder.
       cwd: userData,
-      // The upstream process writes user replies and page details to its console.
-      // Keep only Desktop's own lifecycle records in the persistent service log.
-      stdio: 'ignore',
+      // The service logs user replies and page details to stdout. Its crash output is on stderr.
+      stdio: ['ignore', 'ignore', 'pipe'],
       env: {
         ...process.env,
         ELECTRON_RUN_AS_NODE: '1',
@@ -110,12 +120,20 @@ export class AgentService {
     });
     this.child = child;
 
+    child.stderr.on('data', (chunk: Buffer) => {
+      // Once tasks run, an error can quote a page, so only startup output is saved.
+      if (this.state.status === 'starting') this.log?.write(chunk);
+      this.errorTail = (this.errorTail + chunk.toString('utf8')).slice(-ERROR_TAIL_CHARS);
+    });
     child.once('exit', (code, signal) => {
       this.child = null;
       if (this.stopping) return;
       this.log?.write(`${JSON.stringify({ time: Date.now(), msg: 'desktop: agent service exited', code, signal })}\n`);
       const reason = signal ?? `exit code ${String(code)}`;
-      this.setState({ status: 'failed', error: `The agent service stopped (${reason}).` });
+      this.setState({
+        status: 'failed',
+        error: `The agent service stopped (${reason}). ${crashSummary(this.errorTail)}`.trim(),
+      });
     });
 
     if (await this.waitUntilHealthy(child)) {
