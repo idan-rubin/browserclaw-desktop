@@ -178,6 +178,15 @@ async function verifyClosedReport(observer: CDPSession, report: string, original
   assert.equal(lost.length, 0, 'Reading the report must preserve every pre-existing page target.');
 }
 
+function processGroupExists(leader: number): boolean {
+  try {
+    process.kill(-leader, 0);
+    return true;
+  } catch (error) {
+    return !(error instanceof Error && 'code' in error && error.code === 'ESRCH');
+  }
+}
+
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), 'browserclaw-codex-'));
   const profile = join(temp, 'chrome');
@@ -202,8 +211,13 @@ async function main(): Promise<void> {
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
       'about:blank',
     ],
-    { stdio: 'ignore' },
+    // Its own process group, so cleanup can wait for Chrome's helper processes too.
+    { stdio: 'ignore', detached: true },
   );
+  process.once('SIGINT', () => {
+    chrome.kill('SIGKILL');
+    process.exit(130);
+  });
   const exited = new Promise<void>((done) => {
     chrome.once('exit', () => {
       done();
@@ -309,6 +323,10 @@ async function main(): Promise<void> {
     await Promise.race([exited, delay(3000)]);
     if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill('SIGKILL');
     await exited;
+    const helpersDeadline = Date.now() + 5000;
+    while (chrome.pid !== undefined && processGroupExists(chrome.pid) && Date.now() < helpersDeadline) {
+      await delay(10);
+    }
     site.server.closeAllConnections();
     await new Promise<void>((done) =>
       site.server.close(() => {
