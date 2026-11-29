@@ -2,9 +2,9 @@
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-const desktop = resolve(__dirname, '..');
-const from = join(desktop, 'src', 'renderer');
-const to = join(desktop, 'dist', 'web', 'renderer');
+const root = resolve(__dirname, '..');
+const from = join(root, 'src', 'renderer');
+const to = join(root, 'dist', 'web', 'renderer');
 
 mkdirSync(to, { recursive: true });
 for (const file of ['index.html', 'styles.css']) {

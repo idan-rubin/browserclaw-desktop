@@ -7,7 +7,7 @@ import { isAbsolute, join } from 'node:path';
 const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const TOOL = {
   name: 'read_shared_page',
-  description: 'Read the title and visible text of the page explicitly shared in BrowserClaw Desktop.',
+  description: 'Read the title and visible text of the page explicitly shared in browserclaw keela.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   annotations: { readOnlyHint: true },
 };
@@ -15,7 +15,7 @@ const MAX_FRAME_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 class SharedPageError extends Error {}
 
-const NOT_SHARED = 'Open BrowserClaw Desktop and share the page with Codex, then try again.';
+const NOT_SHARED = 'Open browserclaw keela and share the page with Codex, then try again.';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -120,7 +120,7 @@ async function main(dir: string): Promise<void> {
       return result(id, {
         protocolVersion,
         capabilities: { tools: {} },
-        serverInfo: { name: 'browserclaw-desktop', version: '0.1.0' },
+        serverInfo: { name: 'browserclaw-keela', version: '0.1.0' },
       });
     }
     // Newer clients may probe server/discover before falling back to the initialize handshake.

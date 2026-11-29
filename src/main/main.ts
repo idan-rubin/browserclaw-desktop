@@ -20,8 +20,8 @@ const MAX_REPLY_CHARS = 10_000;
 const RUN_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 
 // Test seam: the end-to-end test gives each launch its own data folder.
-if (process.env.BROWSERCLAW_DESKTOP_TEST === '1') {
-  const dir = process.env.BROWSERCLAW_DESKTOP_USER_DATA;
+if (process.env.BROWSERCLAW_KEELA_TEST === '1') {
+  const dir = process.env.BROWSERCLAW_KEELA_USER_DATA;
   if (dir !== undefined && dir !== '') app.setPath('userData', dir);
 }
 
@@ -117,7 +117,7 @@ function createWindow(): void {
     minWidth: 860,
     minHeight: 560,
     show: false,
-    title: 'browserclaw',
+    title: 'browserclaw keela',
     webPreferences: {
       preload: join(__dirname, '..', 'preload', 'preload.js'),
       contextIsolation: true,

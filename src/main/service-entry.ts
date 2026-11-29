@@ -40,9 +40,9 @@ async function main(): Promise<void> {
   listenOnLoopbackOnly();
 
   // Test seam: the end-to-end test loads one extra ES module before the service starts,
-  // to point the service at a stub model. Honored only when BROWSERCLAW_DESKTOP_TEST=1.
+  // to point the service at a stub model. Honored only when BROWSERCLAW_KEELA_TEST=1.
   const preload =
-    process.env.BROWSERCLAW_DESKTOP_TEST === '1' ? process.env.BROWSERCLAW_DESKTOP_SERVICE_PRELOAD : undefined;
+    process.env.BROWSERCLAW_KEELA_TEST === '1' ? process.env.BROWSERCLAW_KEELA_SERVICE_PRELOAD : undefined;
   if (preload !== undefined && preload !== '') await import(pathToFileURL(preload).href);
 
   await import(pathToFileURL(join(dist, 'server.js')).href);

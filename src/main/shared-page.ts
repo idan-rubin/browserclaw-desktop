@@ -253,7 +253,7 @@ export class SharedPageReader {
 
   async read(): Promise<PageText> {
     const grant = this.grant;
-    if (!grant) throw new Error('Share a page in BrowserClaw Desktop first.');
+    if (!grant) throw new Error('Share a page in browserclaw keela first.');
     grant.pending ??= readTarget(grant).finally(() => {
       delete grant.pending;
     });

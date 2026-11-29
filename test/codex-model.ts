@@ -7,9 +7,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
-const namespace = 'mcp__browserclaw_desktop';
+const namespace = 'mcp__browserclaw_keela';
 const tool = 'read_shared_page';
-const callId = 'desktop-fixture-call';
+const callId = 'keela-fixture-call';
 
 interface RunOptions {
   cwd: string;
@@ -63,7 +63,7 @@ export async function runCodexRead({ cwd, codexHome, expectedText, onToolCall }:
         !Array.isArray(group.tools) ||
         !group.tools.some((t: unknown) => isRecord(t) && t.name === tool)
       ) {
-        throw new Error('Codex did not discover the Desktop MCP read tool.');
+        throw new Error('Codex did not discover the keela MCP read tool.');
       }
       await onToolCall?.();
       requested = true;
@@ -124,10 +124,10 @@ export async function runCodexRead({ cwd, codexHome, expectedText, onToolCall }:
       '-c',
       `model_providers.fixture.base_url="http://127.0.0.1:${String(address.port)}/v1"`,
       '-c',
-      `mcp_servers.browserclaw_desktop.tools.${tool}.approval_mode="approve"`,
+      `mcp_servers.browserclaw_keela.tools.${tool}.approval_mode="approve"`,
       '--model',
       'gpt-5.4',
-      'Read the shared report with BrowserClaw Desktop and return its verification marker.',
+      'Read the shared report with browserclaw keela and return its verification marker.',
     ];
     // Use only the disposable Codex configuration and loopback provider, with no account credentials.
     const run = exec(process.env.CODEX_CLI ?? 'codex', args, {

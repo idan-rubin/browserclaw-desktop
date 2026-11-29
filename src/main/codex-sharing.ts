@@ -8,8 +8,7 @@ import { SharedPageReader } from './shared-page';
 
 function connectChrome(): Promise<Browser> {
   // The packaged test uses a disposable Chrome profile with a pre-approved local connection.
-  const fixture =
-    process.env.BROWSERCLAW_DESKTOP_TEST === '1' ? process.env.BROWSERCLAW_DESKTOP_TEST_CHROME_WS : undefined;
+  const fixture = process.env.BROWSERCLAW_KEELA_TEST === '1' ? process.env.BROWSERCLAW_KEELA_TEST_CHROME_WS : undefined;
   if (fixture !== undefined && !/^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(fixture)) {
     throw new Error('The Chrome test endpoint must belong to a local fixture.');
   }
@@ -25,7 +24,7 @@ function setupCommand(userData: string): string {
     ? join(process.resourcesPath, 'codex-mcp.cjs')
     : join(app.getAppPath(), 'dist', 'tools', 'scripts', 'codex-mcp.cjs');
   const quote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
-  return `codex mcp add browserclaw_desktop --env ELECTRON_RUN_AS_NODE=1 -- ${quote(process.execPath)} ${quote(server)} --user-data ${quote(userData)}`;
+  return `codex mcp add browserclaw_keela --env ELECTRON_RUN_AS_NODE=1 -- ${quote(process.execPath)} ${quote(server)} --user-data ${quote(userData)}`;
 }
 
 export function registerCodexSharing(): void {

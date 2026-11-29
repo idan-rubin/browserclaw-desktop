@@ -1,4 +1,4 @@
-# browserclaw desktop
+# browserclaw keela
 
 [![CI](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
@@ -13,7 +13,7 @@ Three layers, each in its own repo:
 
 - **[browserclaw](https://github.com/idan-rubin/browserclaw)** is the library: snapshots, element refs, browser control.
 - **[browserclaw-agent](https://github.com/idan-rubin/browserclaw-agent)** is the agent: it reads the snapshot, asks a model for the next action, and checks that it worked.
-- **browserclaw desktop** (this repo) is the app: a window, your model key, and the agent running locally.
+- **browserclaw keela** (this repo) is the app: a window, your model key, and the agent running locally.
 
 The app is an Electron shell. It starts the agent service as a child process on its own Node runtime and talks to it over the same HTTP and SSE API the web playground uses. No Docker, no MinIO and no VNC.
 
@@ -23,16 +23,16 @@ Early. What works today:
 
 - Start a task with a prompt and an optional start page. The agent drives a visible Chrome window.
 - Watch the steps live, stop a task, and answer the agent when it asks a question. Enter passwords and verification codes directly in the browser.
-- Run one task at a time. On macOS, closing and reopening the Desktop window restores recent task cards and any pending question while the app stays running.
+- Run one task at a time. On macOS, closing and reopening the keela window restores recent task cards and any pending question while the app stays running.
 - Pick a provider and model: Anthropic, OpenAI or Google Gemini. Your API key is encrypted with the system keychain and never reaches the page that draws the UI.
 - Share one signed-in Chrome page with a local Codex CLI session. Codex reads it in a background tab using its own model access.
 
 Not built yet:
 
-- **Profile selection.** Normal tasks use the default BrowserClaw-managed profile, which can retain site logins across launches and can also be used by other BrowserClaw tools. The signed-in reader uses the existing Chrome connection you approve. Desktop does not yet import your everyday browser profile or let you select or clear a managed profile.
+- **Profile selection.** Normal tasks use the default BrowserClaw-managed profile, which can retain site logins across launches and can also be used by other BrowserClaw tools. The signed-in reader uses the existing Chrome connection you approve. keela does not yet import your everyday browser profile or let you select or clear a managed profile.
 - **Skills.** The agent's skill, lesson and trajectory stores speak S3 only, so the app runs without a skill catalog and skips post-processing. Local-disk stores come next.
 - **External agent actions.** The Codex integration currently reads one shared page. Interactive actions, multi-page tasks and integrations tested with Claude Code and Cursor remain open.
-- **Releases.** Developer ID signing, notarization, auto-update, an app icon, Intel Macs and Windows.
+- **Releases.** Developer ID signing, notarization, auto-update, Intel Macs and Windows.
 
 The [ego(lite) parity review](./docs/ego-lite-parity.md) tracks the remaining capabilities and the user workflows that will verify them.
 
@@ -52,10 +52,10 @@ xattr -dr com.apple.quarantine /Applications/browserclaw.app
 
 You need the local Codex CLI and Chrome 144 or later. Start Chrome and sign in to the site as usual.
 
-1. In Chrome, open `chrome://inspect/#remote-debugging` and enable remote debugging. Chrome will ask you to allow the Desktop connection when you share a page.
-2. Open Desktop and use **Share a page with Codex**. Enter the full URL of a report or other page and approve the Chrome prompt. Pick a page whose visible text you want to send to Codex.
-3. Copy the Codex setup command from Desktop and run it once in your terminal. Start a new Codex session so it loads the tool.
-4. Ask Codex, for example, “Read my shared report with BrowserClaw and tell me the invoice total.” You can keep typing in your usual tab. **Stop sharing** or quit Desktop to end access.
+1. In Chrome, open `chrome://inspect/#remote-debugging` and enable remote debugging. Chrome will ask you to allow the keela connection when you share a page.
+2. Open keela and use **Share a page with Codex**. Enter the full URL of a report or other page and approve the Chrome prompt. Pick a page whose visible text you want to send to Codex.
+3. Copy the Codex setup command from keela and run it once in your terminal. Start a new Codex session so it loads the tool.
+4. Ask Codex, for example, “Read my shared report with BrowserClaw and tell me the invoice total.” You can keep typing in your usual tab. **Stop sharing** or quit keela to end access.
 
 Each read opens the approved address in a temporary background tab with your existing site session. Unsaved edits in an already-open tab are outside the reader. The tool returns the page title and a bounded amount of visible text. The built-in agent's model key is optional for this workflow.
 
@@ -107,7 +107,7 @@ On Linux, run it under a display: `xvfb-run -a npm run test:e2e`.
 To test a packaged build, point it at the binary:
 
 ```bash
-BROWSERCLAW_DESKTOP_EXECUTABLE="$PWD/release/mac-arm64/browserclaw.app/Contents/MacOS/browserclaw" npm run test:e2e
+BROWSERCLAW_KEELA_EXECUTABLE="$PWD/release/mac-arm64/browserclaw.app/Contents/MacOS/browserclaw" npm run test:e2e
 ```
 
 CI runs all of this on Linux, then builds the macOS app, verifies its signature, and runs the same end-to-end test against the packaged app.
