@@ -128,12 +128,13 @@ export async function runCodexRead({ cwd, codexHome, expectedText, onToolCall }:
       'gpt-5.4',
       'Read the shared report with browserclaw keela and return its verification marker.',
     ];
-    // Use only the disposable Codex configuration and loopback provider, with no account credentials.
-    const run = exec(process.env.CODEX_CLI ?? 'codex', args, {
-      cwd,
-      timeout: 60_000,
-      env: { PATH: process.env.PATH, HOME: codexHome, CODEX_HOME: codexHome, NO_PROXY: '127.0.0.1,localhost' },
-    });
+    const accountFreeEnv = {
+      PATH: process.env.PATH,
+      HOME: codexHome,
+      CODEX_HOME: codexHome,
+      NO_PROXY: '127.0.0.1,localhost',
+    };
+    const run = exec(process.env.CODEX_CLI ?? 'codex', args, { cwd, timeout: 60_000, env: accountFreeEnv });
     run.child.stdin?.end();
     const { stdout } = await run.catch(() => {
       throw failure ?? new Error('The offline Codex CLI exited before completing the read.');

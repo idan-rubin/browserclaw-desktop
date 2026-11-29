@@ -23,7 +23,6 @@ mac:
       arch: [arm64]
     - target: zip
       arch: [arm64]
-  # Ad-hoc signing with hardened runtime needs an extra entitlement to launch, so it stays off until Developer ID.
   identity: '-'
   hardenedRuntime: false
   notarize: false

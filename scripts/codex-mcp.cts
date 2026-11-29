@@ -124,7 +124,6 @@ async function main(dir: string): Promise<void> {
         serverInfo: { name: 'browserclaw-keela', version: '0.1.0' },
       });
     }
-    // Clients may probe methods such as server/discover before initialize.
     if (request.method !== 'tools/list' && request.method !== 'tools/call')
       return rpcError(id, -32601, 'Method not found');
     if (!initialized) return rpcError(id, -32002, 'Initialize first');
