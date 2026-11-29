@@ -11,7 +11,6 @@ import type { ServiceState } from '../shared/api';
 
 const HEALTH_TIMEOUT_MS = 30_000;
 const HEALTH_POLL_MS = 150;
-const OUTPUT_TAIL_CHARS = 2_000;
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -39,7 +38,6 @@ export class AgentService {
   private log: WriteStream | null = null;
   private state: ServiceState = { status: 'starting' };
   private stopping = false;
-  private outputTail = '';
   private readonly listeners = new Set<(state: ServiceState) => void>();
 
   get baseUrl(): string {
@@ -74,7 +72,7 @@ export class AgentService {
     const userData = app.getPath('userData');
     const logDir = join(userData, 'logs');
     mkdirSync(logDir, { recursive: true });
-    this.log = createWriteStream(join(logDir, 'service.log'), { flags: 'a' });
+    this.log = createWriteStream(join(logDir, 'service.log'), { flags: 'a', mode: 0o600 });
     this.port = await freePort();
     this.log.write(
       `${JSON.stringify({ time: Date.now(), msg: 'desktop: starting the agent service', host: '127.0.0.1', port: this.port })}\n`,
@@ -84,7 +82,9 @@ export class AgentService {
     const child = spawn(process.execPath, [join(__dirname, 'service-entry.js')], {
       // The app bundle is read-only once signed, so the service works out of the data folder.
       cwd: userData,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      // The upstream process writes user replies and page details to its console.
+      // Keep only Desktop's own lifecycle records in the persistent service log.
+      stdio: 'ignore',
       env: {
         ...process.env,
         ELECTRON_RUN_AS_NODE: '1',
@@ -110,20 +110,12 @@ export class AgentService {
     });
     this.child = child;
 
-    const capture = (chunk: Buffer): void => {
-      this.log?.write(chunk);
-      this.outputTail = (this.outputTail + chunk.toString('utf8')).slice(-OUTPUT_TAIL_CHARS);
-    };
-    child.stdout.on('data', capture);
-    child.stderr.on('data', capture);
-    child.once('exit', (code) => {
+    child.once('exit', (code, signal) => {
       this.child = null;
       if (this.stopping) return;
-      const lastLine = this.outputTail.trim().split('\n').pop() ?? '';
-      this.setState({
-        status: 'failed',
-        error: `The agent service stopped (exit code ${String(code)}). ${lastLine}`.trim(),
-      });
+      this.log?.write(`${JSON.stringify({ time: Date.now(), msg: 'desktop: agent service exited', code, signal })}\n`);
+      const reason = signal ?? `exit code ${String(code)}`;
+      this.setState({ status: 'failed', error: `The agent service stopped (${reason}).` });
     });
 
     if (await this.waitUntilHealthy(child)) {
