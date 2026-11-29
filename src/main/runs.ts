@@ -1,4 +1,4 @@
-import type { RunSnapshot, RunsState, RunUpdate, StartRunRequest } from '../shared/api';
+import type { EndedRunStatus, RunSnapshot, RunsState, RunUpdate, StartRunRequest } from '../shared/api';
 import type { AgentService } from './service';
 
 interface LlmConfig {
@@ -150,6 +150,13 @@ export class RunManager {
 
   stopAll(): void {
     this.active?.controller.abort();
+  }
+
+  cleanUp(status: EndedRunStatus): void {
+    for (const run of this.history.filter((entry) => entry.status === status)) {
+      this.history.splice(this.history.indexOf(run), 1);
+      this.publish(undefined, run.runId);
+    }
   }
 
   private finish(run: ActiveRun): void {

@@ -50,6 +50,7 @@ export interface CodexSharingState {
 }
 
 export type RunStatus = 'running' | 'needs-you' | 'done' | 'failed' | 'stopped';
+export type EndedRunStatus = Exclude<RunStatus, 'running' | 'needs-you'>;
 
 export interface RunSnapshot {
   runId: string;
@@ -84,6 +85,7 @@ export interface KeelaApi {
   startRun(request: StartRunRequest): Promise<StartRunResult>;
   respond(runId: string, text: string): Promise<void>;
   stopRun(runId: string): Promise<void>;
+  cleanUp(status: EndedRunStatus): Promise<void>;
   onRunUpdate(listener: (update: RunUpdate) => void): () => void;
   onServiceState(listener: (state: ServiceState) => void): () => void;
 }

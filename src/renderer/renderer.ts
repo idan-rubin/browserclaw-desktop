@@ -1,5 +1,6 @@
 import type {
   CodexSharingState,
+  EndedRunStatus,
   KeelaApi,
   ProviderOption,
   PublicSettings,
@@ -15,17 +16,29 @@ declare global {
   }
 }
 
-const STATUS_LABEL: Record<RunStatus, string> = {
-  running: 'Running',
-  'needs-you': 'Needs you',
-  done: 'Done',
-  failed: 'Failed',
-  stopped: 'Stopped',
+// Group names and control wording follow ego lite's Space menu and control bar.
+const GROUPS: { status: RunStatus; label: string }[] = [
+  { status: 'needs-you', label: 'Needs attention' },
+  { status: 'running', label: 'Running' },
+  { status: 'done', label: 'Done' },
+  { status: 'failed', label: 'Failed' },
+  { status: 'stopped', label: 'Stopped' },
+];
+
+const CONTROL_LABEL: Partial<Record<RunStatus, string>> = {
+  running: 'Agent is in control',
+  'needs-you': "You're in control",
 };
+
+interface GroupView {
+  root: HTMLElement;
+  count: HTMLSpanElement;
+  list: HTMLOListElement;
+}
 
 interface RunView {
   root: HTMLLIElement;
-  chip: HTMLSpanElement;
+  control: HTMLParagraphElement;
   stop: HTMLButtonElement;
   steps: HTMLOListElement;
   ask: HTMLDivElement;
@@ -55,7 +68,7 @@ const apiKeyInput = element('api-key', HTMLInputElement);
 const keyStatus = element('key-status', HTMLParagraphElement);
 const modelError = element('model-error', HTMLParagraphElement);
 const emptyState = element('empty', HTMLParagraphElement);
-const runList = element('runs', HTMLOListElement);
+const groupsRoot = element('runs', HTMLDivElement);
 
 const runViews = new Map<string, RunView>();
 let providers: ProviderOption[] = [];
@@ -137,9 +150,68 @@ async function saveSettings(includeKey: boolean): Promise<void> {
   }
 }
 
+function endedStatus(status: RunStatus): EndedRunStatus | undefined {
+  return status === 'running' || status === 'needs-you' ? undefined : status;
+}
+
+function createGroup(status: RunStatus, label: string): GroupView {
+  const root = document.createElement('section');
+  root.className = 'group';
+  root.dataset.status = status;
+  root.hidden = true;
+  const head = document.createElement('div');
+  head.className = 'group-head';
+  const heading = document.createElement('h3');
+  heading.id = `group-${status}`;
+  heading.textContent = label;
+  root.setAttribute('aria-labelledby', heading.id);
+  const count = document.createElement('span');
+  count.className = 'count';
+  head.append(heading, count);
+
+  const ended = endedStatus(status);
+  if (ended !== undefined) {
+    const cleanUp = document.createElement('button');
+    cleanUp.type = 'button';
+    cleanUp.textContent = 'Clean up';
+    cleanUp.addEventListener('click', () => {
+      cleanUp.disabled = true;
+      api
+        .cleanUp(ended)
+        .catch((err: unknown) => {
+          console.warn(`Could not clean up ${label} tasks: ${messageOf(err)}`);
+        })
+        .finally(() => {
+          cleanUp.disabled = false;
+        });
+    });
+    head.append(cleanUp);
+  }
+
+  const list = document.createElement('ol');
+  list.className = 'runs';
+  root.append(head, list);
+  groupsRoot.append(root);
+  return { root, count, list };
+}
+
+const groups = new Map(GROUPS.map(({ status, label }) => [status, createGroup(status, label)]));
+
+function refreshGroups(): void {
+  for (const group of groups.values()) {
+    const size = group.list.childElementCount;
+    group.root.hidden = size === 0;
+    group.count.textContent = size > 9 ? '9+' : String(size);
+  }
+  emptyState.hidden = runViews.size > 0;
+}
+
 function setStatus(view: RunView, status: RunStatus): void {
+  if (view.root.dataset.status !== status) groups.get(status)?.list.prepend(view.root);
   view.root.dataset.status = status;
-  view.chip.textContent = STATUS_LABEL[status];
+  const control = CONTROL_LABEL[status];
+  view.control.textContent = control ?? '';
+  view.control.hidden = control === undefined;
   const active = status === 'running' || status === 'needs-you';
   view.stop.hidden = !active;
   if (status !== 'needs-you') view.ask.hidden = true;
@@ -151,15 +223,18 @@ function createRunView(runId: string, prompt: string): RunView {
 
   const head = document.createElement('div');
   head.className = 'run-head';
-  const chip = document.createElement('span');
-  chip.className = 'chip';
-  const title = document.createElement('p');
-  title.className = 'run-prompt';
-  title.textContent = prompt;
+  const title = document.createElement('div');
+  title.className = 'run-title';
+  const promptText = document.createElement('p');
+  promptText.className = 'run-prompt';
+  promptText.textContent = prompt;
+  const control = document.createElement('p');
+  control.className = 'control';
+  title.append(promptText, control);
   const stop = document.createElement('button');
   stop.type = 'button';
   stop.textContent = 'Stop';
-  head.append(chip, title, stop);
+  head.append(title, stop);
 
   const steps = document.createElement('ol');
   steps.className = 'steps';
@@ -194,7 +269,7 @@ function createRunView(runId: string, prompt: string): RunView {
   error.hidden = true;
 
   root.append(head, steps, ask, answer, error);
-  const view: RunView = { root, chip, stop, steps, ask, question, answer, error };
+  const view: RunView = { root, control, stop, steps, ask, question, answer, error };
 
   stop.addEventListener('click', () => {
     clearError(error);
@@ -224,10 +299,7 @@ function createRunView(runId: string, prompt: string): RunView {
       });
   });
 
-  setStatus(view, 'running');
   runViews.set(runId, view);
-  runList.prepend(root);
-  emptyState.hidden = true;
   return view;
 }
 
@@ -248,6 +320,7 @@ function renderRun(run: RunSnapshot): void {
     }),
   );
   view.steps.scrollTop = view.steps.scrollHeight;
+  refreshGroups();
 }
 
 function applyUpdate(update: RunUpdate): void {
@@ -256,6 +329,7 @@ function applyUpdate(update: RunUpdate): void {
   if (update.removedId !== undefined) {
     runViews.get(update.removedId)?.root.remove();
     runViews.delete(update.removedId);
+    refreshGroups();
   }
   if (update.run !== undefined) renderRun(update.run);
   runsBusy = update.busy;

@@ -26,6 +26,7 @@ Early. What works today:
 - Start a task with a prompt and an optional start page. The agent drives a visible Chrome window.
 - Watch the steps live, stop a task, and answer the agent when it asks a question. Enter passwords and verification codes directly in the browser.
 - Run one task at a time. On macOS, closing and reopening the keela window restores recent task cards and any pending question while the app stays running.
+- See tasks grouped under **Needs attention**, **Running** and **Done**. The Dock icon shows a badge while a task waits for you, and **Clean up** clears finished tasks.
 - Pick a provider and model: Anthropic, OpenAI or Google Gemini. Your API key is encrypted with the system keychain and never reaches the page that draws the UI.
 - Share one signed-in Chrome page with a local Codex CLI session. Codex reads it in a background tab using its own model access.
 
