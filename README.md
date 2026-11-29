@@ -73,13 +73,13 @@ npm start
 
 ## The agent service
 
-The app ships browserclaw-agent 0.8.9 with browserclaw 0.21.0. [`agent-service.json`](./agent-service.json) pins the agent by commit:
+The app ships browserclaw-agent 0.8.9 with browserclaw 0.21.1. [`agent-service.json`](./agent-service.json) pins the agent by commit:
 
 ```json
 {
   "repository": "https://github.com/idan-rubin/browserclaw-agent.git",
   "version": "0.8.9",
-  "commit": "99da1873f7690f92425e92e93d2bc36b3607dba8"
+  "commit": "4d4c0af64936dd453e0c1e997dceaa00ef78aab7"
 }
 ```
 
