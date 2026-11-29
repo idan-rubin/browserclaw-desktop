@@ -21,7 +21,7 @@
     "build": "npm run build:service && npm run build:app",
     "start": "npm run build:app && electron .",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.renderer.json --noEmit && tsc -p tsconfig.tools.json --noEmit",
-    "lint": "eslint src test scripts",
+    "lint": "eslint --max-warnings 0 src test scripts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test:e2e": "tsx test/e2e.ts",
