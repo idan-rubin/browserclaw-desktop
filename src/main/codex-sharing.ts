@@ -79,14 +79,13 @@ export function registerCodexSharing(): void {
   ipcMain.handle('codex:copy-command', () => clipboard.writeText(setupCommand(userData)));
   app.once('will-quit', (event) => {
     shutdown.abort();
+    if (!changing && sharedUrl === undefined) return;
     event.preventDefault();
-    void stop().then(
-      () => {
-        app.quit();
-      },
-      () => {
-        app.quit();
-      },
-    );
+    // Windows are already closed. Re-entering app.quit() while Electron is quitting
+    // can leave its main process running after the last window disappears.
+    const exit = (): void => {
+      app.exit(0);
+    };
+    void stop().then(exit, exit);
   });
 }
