@@ -85,3 +85,17 @@ void test('a late Chrome approval cannot revive a revoked share', async () => {
   assert.equal(reader.enabled, false);
   assert.equal(disconnects, 1);
 });
+
+void test('stopping ends even when Chrome has stopped answering', { timeout: 15_000 }, async () => {
+  const never = new Promise<never>(() => undefined);
+  const browser = Object.assign(new EventEmitter(), {
+    isConnected: () => true,
+    newBrowserCDPSession: () => Promise.resolve({ send: () => never }),
+    close: () => never,
+  }) as unknown as Browser;
+  const reader = new SharedPageReader(() => Promise.resolve(browser));
+  await reader.enable('https://example.com/inbox');
+  void reader.read().catch(() => undefined);
+  await reader.disable();
+  assert.equal(reader.enabled, false);
+});

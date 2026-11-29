@@ -3,6 +3,10 @@ import type { Browser, CDPSession } from 'playwright-core';
 
 const READ_TIMEOUT_MS = 20_000;
 const CLEANUP_TIMEOUT_MS = 5_000;
+const POLL_MS = 150;
+const TEXT_SETTLED_MS = 1_000;
+const TEXT_SETTLED_WHILE_LOADING_MS = 3_000;
+const TEXT_SETTLE_LIMIT_MS = 8_000;
 
 interface PageText {
   title: string;
@@ -71,6 +75,29 @@ interface Reply {
   result?: Record<string, unknown>;
 }
 
+interface LifecycleEvent {
+  method?: string;
+  params?: { frameId: string; name: string };
+}
+
+function trackNetworkIdle(cdp: CDPSession, sessionId: string) {
+  const idleFrames = new Set<string>();
+  const track = (event: { sessionId: string; message: string }): void => {
+    if (event.sessionId !== sessionId) return;
+    const { method, params } = JSON.parse(event.message) as LifecycleEvent;
+    if (method !== 'Page.lifecycleEvent' || params === undefined) return;
+    if (params.name === 'init') idleFrames.delete(params.frameId);
+    if (params.name === 'networkIdle') idleFrames.add(params.frameId);
+  };
+  cdp.on('Target.receivedMessageFromTarget', track);
+  return {
+    idleFrames,
+    stop: (): void => {
+      cdp.off('Target.receivedMessageFromTarget', track);
+    },
+  };
+}
+
 // Playwright exposes a browser-level CDP session. A nested CDP session lets us send
 // commands to this one target without looking through the user's other pages for it.
 function targetCommands(cdp: CDPSession, sessionId: string, signal: AbortSignal) {
@@ -118,23 +145,33 @@ async function readTarget(grant: Grant): Promise<PageText> {
     { url: 'about:blank', background: true },
     { timeout: READ_TIMEOUT_MS },
   );
+  let network: ReturnType<typeof trackNetworkIdle> | undefined;
   try {
     signal.throwIfAborted();
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: false }, { signal });
     const command = targetCommands(cdp, sessionId, signal);
+    network = trackNetworkIdle(cdp, sessionId);
+    await command('Page.enable', {});
+    await command('Page.setLifecycleEventsEnabled', { enabled: true });
+    // Hidden tabs do not run frame callbacks.
+    await command('Emulation.setFocusEmulationEnabled', { enabled: true });
     const nav = await command('Page.navigate', { url: url.href });
-    if (typeof nav.errorText === 'string' || nav.isDownload === true || typeof nav.frameId !== 'string') {
+    const frameId = nav.frameId;
+    if (typeof nav.errorText === 'string' || nav.isDownload === true || typeof frameId !== 'string') {
       throw new Error('Chrome could not open the shared page.');
     }
 
     const expression = `(${extractText.toString()})(${JSON.stringify(url.origin)})`;
+    let text: string | undefined;
+    let changedAt = 0;
+    let firstReadAt: number | undefined;
     for (;;) {
       signal.throwIfAborted();
       // Redirects can replace the execution context between these two requests.
       let value: unknown;
       try {
         const world = await command('Page.createIsolatedWorld', {
-          frameId: nav.frameId,
+          frameId,
           worldName: 'browserclaw-reader',
         });
         const evaluated = await command('Runtime.evaluate', {
@@ -162,11 +199,21 @@ async function readTarget(grant: Grant): Promise<PageText> {
         'text' in value &&
         typeof value.text === 'string'
       ) {
-        return { title: value.title, text: value.text };
+        const now = Date.now();
+        if (value.text !== text) {
+          text = value.text;
+          changedAt = now;
+        }
+        firstReadAt ??= now;
+        const settledAfter = network.idleFrames.has(frameId) ? TEXT_SETTLED_MS : TEXT_SETTLED_WHILE_LOADING_MS;
+        if (now - changedAt >= settledAfter || now - firstReadAt >= TEXT_SETTLE_LIMIT_MS) {
+          return { title: value.title, text };
+        }
       }
-      await delay(150, undefined, { signal });
+      await delay(POLL_MS, undefined, { signal });
     }
   } finally {
+    network?.stop();
     await cdp.send('Target.closeTarget', { targetId }, { timeout: CLEANUP_TIMEOUT_MS });
   }
 }
@@ -225,11 +272,13 @@ export class SharedPageReader {
     this.grant = undefined;
     if (!grant) return;
     grant.lifetime.abort();
+    // For connectOverCDP this disconnects our transport and leaves personal Chrome running.
+    const cleanup = Promise.allSettled([grant.pending]).then(() => grant.browser.close());
+    const patience = new AbortController();
     try {
-      await grant.pending?.catch(() => undefined);
+      await Promise.race([cleanup, delay(CLEANUP_TIMEOUT_MS, undefined, { signal: patience.signal })]);
     } finally {
-      // For connectOverCDP this disconnects our transport and leaves personal Chrome running.
-      await grant.browser.close();
+      patience.abort();
     }
   }
 }

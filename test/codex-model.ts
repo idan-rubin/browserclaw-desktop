@@ -109,6 +109,8 @@ export async function runCodexRead({ cwd, codexHome, expectedText, onToolCall }:
       'exec',
       '--ephemeral',
       '--skip-git-repo-check',
+      '--disable',
+      'plugins',
       '--sandbox',
       'read-only',
       '-c',

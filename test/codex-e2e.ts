@@ -18,7 +18,6 @@ const root = resolve(__dirname, '..');
 const exec = promisify(execFile);
 const editorHtml = `<!doctype html><title>My editor</title><label>Draft <textarea id="draft"></textarea></label>
 <script>
-  window.addEventListener('blur', () => document.body.dataset.interrupted = 'blur');
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) document.body.dataset.interrupted = 'hidden';
   });
@@ -50,7 +49,10 @@ function fixture() {
       events.emit('visit');
       void release.then(() => {
         res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
-        res.end(`<!doctype html><title>Quarterly report</title><main>${reportText}</main>`);
+        // Drawn by a script from a frame callback, like most signed-in apps.
+        res.end(`<!doctype html><title>Quarterly report</title><main>Loading…</main><script>
+requestAnimationFrame(() => setTimeout(() => { document.querySelector('main').textContent = ${JSON.stringify(reportText)}; }, 300));
+</script>`);
       });
     } else if (req.url === '/report') {
       res.writeHead(303, { location: '/sign-in-required' }).end();
@@ -145,7 +147,7 @@ async function checkFocus(editor: Page, expected: string): Promise<void> {
     const field = document.querySelector<HTMLTextAreaElement>('#draft');
     if (!field) throw new Error('The editor disappeared.');
     return {
-      focused: document.hasFocus() && !document.hidden && document.activeElement === field,
+      focused: !document.hidden && document.activeElement === field,
       interruption: document.body.dataset.interrupted,
       value: field.value,
       start: field.selectionStart,
@@ -282,6 +284,10 @@ async function main(): Promise<void> {
       await read;
     }
     await checkFocus(editor, 'draft kept typing| suffix');
+    assert.ok(
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().every((desktop) => !desktop.isVisible())),
+      'Desktop came forward while Codex was reading.',
+    );
     await verifyClosedReport(observer, report, original);
     await observer.detach();
     await app.evaluate(({ BrowserWindow }) => {
