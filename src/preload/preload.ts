@@ -3,6 +3,7 @@ import type { IpcRendererEvent } from 'electron';
 import type {
   AppState,
   CodexSharingState,
+  EndedRunStatus,
   KeelaApi,
   PublicSettings,
   RunUpdate,
@@ -23,6 +24,7 @@ const api: KeelaApi = {
   startRun: (request: StartRunRequest) => ipcRenderer.invoke('run:start', request) as Promise<StartRunResult>,
   respond: (runId: string, text: string) => ipcRenderer.invoke('run:respond', runId, text) as Promise<void>,
   stopRun: (runId: string) => ipcRenderer.invoke('run:stop', runId) as Promise<void>,
+  cleanUp: (status: EndedRunStatus) => ipcRenderer.invoke('run:clean-up', status) as Promise<void>,
   onRunUpdate: (listener: (update: RunUpdate) => void) => {
     const handler = (_event: IpcRendererEvent, payload: RunUpdate): void => {
       listener(payload);

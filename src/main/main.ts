@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain } from 'electron';
 import { join } from 'node:path';
 import type {
   AppState,
+  EndedRunStatus,
   PublicSettings,
   RunUpdate,
   ServiceState,
@@ -18,6 +19,7 @@ import { SettingsStore } from './settings';
 const MAX_PROMPT_CHARS = 10_000;
 const MAX_REPLY_CHARS = 10_000;
 const RUN_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+const ENDED_STATUSES: readonly EndedRunStatus[] = ['done', 'failed', 'stopped'];
 
 if (process.env.BROWSERCLAW_KEELA_TEST === '1') {
   const dir = process.env.BROWSERCLAW_KEELA_USER_DATA;
@@ -35,6 +37,8 @@ function send(channel: string, payload: unknown): void {
 const service = new AgentService();
 const runs = new RunManager(service, (event) => {
   send('run:update', event);
+  const waiting = runs.getState().runs.filter((run) => run.status === 'needs-you').length;
+  app.dock?.setBadge(waiting === 0 ? '' : String(waiting));
 });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -51,6 +55,12 @@ function requireText(value: unknown, name: string, maxChars: number): string {
 function requireRunId(value: unknown): string {
   if (typeof value !== 'string' || !RUN_ID_PATTERN.test(value)) throw new Error('Unknown task.');
   return value;
+}
+
+function requireEndedStatus(value: unknown): EndedRunStatus {
+  const status = ENDED_STATUSES.find((entry) => entry === value);
+  if (status === undefined) throw new Error('Unknown task group.');
+  return status;
 }
 
 function optionalHttpUrl(value: unknown): string | undefined {
@@ -107,6 +117,10 @@ function registerIpc(settings: SettingsStore): void {
   ipcMain.handle('run:stop', async (_event, runId: unknown): Promise<void> => {
     await runs.stop(requireRunId(runId));
   });
+
+  ipcMain.handle('run:clean-up', (_event, status: unknown): void => {
+    runs.cleanUp(requireEndedStatus(status));
+  });
 }
 
 function createWindow(): void {
@@ -157,6 +171,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(() => {
+    if (!app.isPackaged) app.dock?.setIcon(join(__dirname, '..', '..', 'resources', 'icon.png'));
     registerIpc(new SettingsStore());
     registerCodexSharing();
     service.onState((state) => {

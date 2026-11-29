@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright-core';
+import type { ElectronApplication } from 'playwright-core';
 import type { KeelaApi } from '../src/shared/api';
 
 const root = resolve(__dirname, '..');
@@ -130,6 +131,10 @@ async function assertLoopbackOnly(port: number): Promise<void> {
   console.log(`PASS: the agent service answers on 127.0.0.1 only (${String(others.length)} other address(es) checked)`);
 }
 
+function dockBadge(app: ElectronApplication): Promise<string | undefined> {
+  return app.evaluate(({ app: keela }) => keela.dock?.getBadge());
+}
+
 async function main(): Promise<void> {
   mkdirSync(outDir, { recursive: true });
   const site = createServer((_request, response) => {
@@ -193,6 +198,8 @@ async function main(): Promise<void> {
     }
     const waiting = page.locator(waitingSelector);
     await waiting.waitFor();
+    assert.equal(await page.locator('.group[data-status="needs-you"] .run').count(), 1);
+    if (process.platform === 'darwin') assert.equal(await dockBadge(app), '1');
     assert.equal(await waiting.locator('.ask p').first().textContent(), 'May I continue?');
     assert.ok(await page.locator('#run').isDisabled(), 'Another task must wait for the active one');
     const rejection = await page.evaluate(async () => {
@@ -219,6 +226,10 @@ async function main(): Promise<void> {
     const shown = (await answer.textContent()) ?? '';
     await page.screenshot({ path: join(outDir, 'app.png') });
     if (!shown.includes(`Hello ${NAME}`)) throw new Error(`The app showed an unexpected answer: ${shown}`);
+    if (process.platform === 'darwin') assert.equal(await dockBadge(app), '');
+    await page.locator('.group[data-status="done"]').getByRole('button', { name: 'Clean up' }).click();
+    await page.locator('#empty').waitFor();
+    assert.equal(await page.locator('.run').count(), 0);
     console.log(`PASS: the task completed and the app shows "${shown}"`);
   } catch (err) {
     await page.screenshot({ path: join(outDir, 'failure.png') }).catch(() => undefined);

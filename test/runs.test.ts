@@ -52,6 +52,11 @@ void test('a pending or active task owns the browser until completion or confirm
   await writer.close();
   assert.equal(manager.getState().busy, false);
   assert.equal(manager.getState().runs[0]?.status, 'stopped');
+
+  manager.cleanUp('done');
+  assert.equal(manager.getState().runs.length, 1);
+  manager.cleanUp('stopped');
+  assert.deepEqual(manager.getState().runs, []);
 });
 
 void test('failed creation releases the browser and reports idle to the window', async (t) => {
