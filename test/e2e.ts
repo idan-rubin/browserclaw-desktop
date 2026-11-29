@@ -185,6 +185,7 @@ async function main(): Promise<void> {
     if (process.platform === 'darwin') {
       await app.evaluate(({ BrowserWindow }) => {
         const window = BrowserWindow.getAllWindows()[0];
+        if (window === undefined) throw new Error('The app has no window to close.');
         return new Promise<void>((resolve) => {
           window.once('closed', resolve);
           window.close();

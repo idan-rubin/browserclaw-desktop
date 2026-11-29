@@ -57,7 +57,12 @@ export class RunManager {
   }
 
   private publish(run?: RunSnapshot, removedId?: string): void {
-    this.emit({ revision: ++this.revision, busy: this.isBusy(), run, removedId });
+    this.emit({
+      revision: ++this.revision,
+      busy: this.isBusy(),
+      ...(run !== undefined ? { run } : {}),
+      ...(removedId !== undefined ? { removedId } : {}),
+    });
   }
 
   private headers(): Record<string, string> {

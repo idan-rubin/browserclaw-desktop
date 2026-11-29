@@ -40,18 +40,18 @@ void test('a pending or active task owns the browser until completion or confirm
   const waiting = once(changes, 'needs-you');
   await writer.write(new TextEncoder().encode('event: ask_user\ndata: {"question":"Continue?"}\n\n'));
   await waiting;
-  assert.equal(manager.getState().runs[0].question, 'Continue?');
+  assert.equal(manager.getState().runs[0]?.question, 'Continue?');
   await assert.rejects(manager.start(request, llm), /finish or stop/i);
   assert.equal(createCalls, 1);
 
   await assert.rejects(manager.stop('first'), /Try again/);
   assert.ok(manager.getState().busy);
-  assert.equal(manager.getState().runs[0].status, 'needs-you');
+  assert.equal(manager.getState().runs[0]?.status, 'needs-you');
   stopStatus = 200;
   await manager.stop('first');
   await writer.close();
   assert.equal(manager.getState().busy, false);
-  assert.equal(manager.getState().runs[0].status, 'stopped');
+  assert.equal(manager.getState().runs[0]?.status, 'stopped');
 });
 
 void test('failed creation releases the browser and reports idle to the window', async (t) => {
