@@ -53,7 +53,7 @@ function decide(conversation: string): Record<string, unknown> {
   if (textbox !== null && !conversation.includes(REPLY)) {
     return { action: 'ask_user', reasoning: 'Confirm before filling the form.', text: 'May I continue?' };
   }
-  if (textbox !== null && !textbox[2].includes(NAME)) {
+  if (textbox !== null && textbox[2]?.includes(NAME) !== true) {
     return { action: 'type', reasoning: 'Fill in the name.', ref: textbox[1], text: NAME };
   }
   const button = /button "Go"[^\n]*\[ref=(e\d+)\]/.exec(conversation);
