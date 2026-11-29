@@ -26,6 +26,8 @@
     "format:check": "prettier --check .",
     "test:unit": "node --experimental-test-module-mocks --import tsx --test test/settings.ts test/runs.test.ts",
     "test:e2e": "tsx test/e2e.ts",
+    "test:sharing": "node --test dist/tools/test/codex-bridge.js dist/tools/test/shared-page.test.js",
+    "test:codex": "tsx test/codex-e2e.ts",
     "dist:mac": "electron-builder --mac --publish never",
     "dist:dir": "electron-builder --dir --publish never"
   },

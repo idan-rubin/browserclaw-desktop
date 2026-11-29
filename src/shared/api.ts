@@ -49,6 +49,11 @@ export interface StartRunResult {
   runId: string;
 }
 
+export interface CodexSharingState {
+  sharing: boolean;
+  url?: string;
+}
+
 export type RunStatus = 'running' | 'needs-you' | 'done' | 'failed' | 'stopped';
 
 export interface RunSnapshot {
@@ -77,6 +82,10 @@ export interface RunUpdate {
 /** The API the preload script exposes to the renderer as `window.browserclaw`. */
 export interface DesktopApi {
   getState(): Promise<AppState>;
+  getCodexState(): Promise<CodexSharingState>;
+  shareCodexPage(url: string): Promise<CodexSharingState>;
+  stopCodexSharing(): Promise<CodexSharingState>;
+  copyCodexCommand(): Promise<void>;
   saveSettings(update: SettingsUpdate): Promise<PublicSettings>;
   startRun(request: StartRunRequest): Promise<StartRunResult>;
   respond(runId: string, text: string): Promise<void>;

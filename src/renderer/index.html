@@ -43,6 +43,42 @@
       </section>
 
       <section class="tasks" aria-labelledby="tasks-heading">
+        <form id="codex-form" class="card codex-sharing" aria-labelledby="sharing-heading">
+          <h2 id="sharing-heading">Share a page with Codex</h2>
+          <p class="hint" id="sharing-help">
+            Give Codex read-only access to the text of one Chrome page, including content visible to your signed-in
+            account. Keep BrowserClaw Desktop open while you share.
+          </p>
+          <details class="codex-setup">
+            <summary>Set up Codex and Chrome</summary>
+            <ol>
+              <li>
+                Copy the setup command, run it once in Terminal, then start a new Codex session.
+                <button id="copy-codex-command" type="button">Copy setup command</button>
+                <span id="codex-copy-status" role="status" class="hint"></span>
+              </li>
+              <li>
+                In Chrome 144 or later, open <code>chrome://inspect/#remote-debugging</code> and enable remote
+                debugging. Approve Chrome's connection prompt when sharing.
+              </li>
+            </ol>
+          </details>
+          <label for="shared-url">Page URL</label>
+          <input
+            id="shared-url"
+            type="url"
+            placeholder="https://"
+            spellcheck="false"
+            required
+            aria-describedby="sharing-help"
+          />
+          <div class="sharing-actions">
+            <button id="share-page" type="submit" disabled>Share page</button>
+            <button id="stop-sharing" type="button" hidden>Stop sharing</button>
+          </div>
+          <p id="sharing-status" role="status" class="hint">Checking sharing status…</p>
+          <p id="sharing-error" role="alert" class="error" hidden></p>
+        </form>
         <h2 id="tasks-heading">Tasks</h2>
         <p id="empty" class="empty">No tasks yet. Describe one and the agent runs it in a Chrome window.</p>
         <ol id="runs" class="runs"></ol>

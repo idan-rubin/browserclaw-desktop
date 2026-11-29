@@ -1,4 +1,5 @@
 import type {
+  CodexSharingState,
   DesktopApi,
   ProviderOption,
   PublicSettings,
@@ -331,3 +332,88 @@ async function init(): Promise<void> {
 }
 
 void init();
+
+function initCodexSharing(): void {
+  const form = element('codex-form', HTMLFormElement);
+  const url = element('shared-url', HTMLInputElement);
+  const share = element('share-page', HTMLButtonElement);
+  const stop = element('stop-sharing', HTMLButtonElement);
+  const status = element('sharing-status', HTMLParagraphElement);
+  const error = element('sharing-error', HTMLParagraphElement);
+  const copy = element('copy-codex-command', HTMLButtonElement);
+  const copyStatus = element('codex-copy-status', HTMLSpanElement);
+  let sharing = false;
+  let pending = false;
+  let revision = 0;
+
+  function render(state: CodexSharingState): void {
+    sharing = state.sharing;
+    url.readOnly = sharing;
+    if (sharing && state.url !== undefined) url.value = state.url;
+    share.hidden = sharing;
+    stop.hidden = !sharing;
+    status.textContent = sharing ? 'Sharing this page. Ask Codex to read it with BrowserClaw.' : 'Page sharing is off.';
+  }
+
+  async function refresh(): Promise<void> {
+    if (pending) return;
+    const before = revision;
+    try {
+      const state = await api.getCodexState();
+      if (before === revision) render(state);
+    } catch (err) {
+      if (before === revision) status.textContent = `Sharing status unavailable. ${messageOf(err)}`;
+    } finally {
+      if (before === revision) share.disabled = false;
+    }
+  }
+
+  async function changeSharing(shouldShare: boolean): Promise<void> {
+    if (pending) return;
+    revision++;
+    pending = true;
+    share.disabled = true;
+    stop.disabled = true;
+    clearError(error);
+    status.textContent = shouldShare ? 'Connecting to Chrome…' : 'Stopping sharing…';
+    try {
+      render(shouldShare ? await api.shareCodexPage(url.value.trim()) : await api.stopCodexSharing());
+    } catch (err) {
+      showError(error, messageOf(err));
+      try {
+        render(await api.getCodexState());
+      } catch {
+        status.textContent = 'Sharing status unavailable.';
+      }
+    } finally {
+      pending = false;
+      share.disabled = false;
+      stop.disabled = false;
+    }
+  }
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!sharing) void changeSharing(true);
+  });
+  stop.addEventListener('click', () => void changeSharing(false));
+  copy.addEventListener('click', () => {
+    copy.disabled = true;
+    copyStatus.textContent = '';
+    api
+      .copyCodexCommand()
+      .then(() => {
+        copyStatus.textContent = 'Copied. Paste into Terminal to register BrowserClaw with Codex.';
+      })
+      .catch((err: unknown) => {
+        copyStatus.textContent = messageOf(err);
+      })
+      .finally(() => {
+        copy.disabled = false;
+      });
+  });
+  window.addEventListener('focus', () => void refresh());
+  void refresh();
+}
+
+initCodexSharing();
