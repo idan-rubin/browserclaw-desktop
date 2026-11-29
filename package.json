@@ -31,6 +31,9 @@
     "dist:mac": "electron-builder --mac --publish never",
     "dist:dir": "electron-builder --dir --publish never"
   },
+  "dependencies": {
+    "playwright-core": "^1.65.0"
+  },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "electron": "^45.5.0",
@@ -38,7 +41,6 @@
     "eslint": "^10.1.0",
     "eslint-config-prettier": "^10.1.8",
     "jiti": "^2.6.1",
-    "playwright-core": "^1.63.0",
     "prettier": "^3.8.1",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",

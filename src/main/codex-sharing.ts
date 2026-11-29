@@ -1,15 +1,12 @@
 import { app, clipboard, ipcMain } from 'electron';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import type { Browser, BrowserType } from 'playwright-core';
+import { chromium } from 'playwright-core';
+import type { Browser } from 'playwright-core';
 import type { CodexSharingState } from '../shared/api';
 import { CodexBridge } from './codex-bridge';
 import { SharedPageReader } from './shared-page';
 
 function connectChrome(): Promise<Browser> {
-  const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), '.stage');
-  const fromService = createRequire(join(resources, 'service', 'package.json'));
-  const { chromium } = fromService('playwright-core') as { chromium: BrowserType };
   // The packaged test uses a disposable Chrome profile with a pre-approved local connection.
   const fixture =
     process.env.BROWSERCLAW_DESKTOP_TEST === '1' ? process.env.BROWSERCLAW_DESKTOP_TEST_CHROME_WS : undefined;
