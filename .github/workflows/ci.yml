@@ -107,6 +107,16 @@ jobs:
           codesign --display --verbose=2 release/mac-arm64/browserclaw.app
       - name: Install Codex CLI for the end-to-end tests
         run: npm install --global @openai/codex@0.172.0
+      - name: Probe Codex sandbox loopback access (temporary)
+        run: |
+          python3 -m http.server 18765 --bind 127.0.0.1 >/dev/null 2>&1 &
+          sleep 2
+          export CODEX_HOME="$RUNNER_TEMP/codex-probe"
+          mkdir -p "$CODEX_HOME"
+          echo "outside: $(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/ || true)"
+          echo "default sandbox: $(codex sandbox -- curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/ 2>&1 || true)"
+          echo "workspace-write: $(codex sandbox -c 'sandbox_mode="workspace-write"' -- curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/ 2>&1 || true)"
+          echo "network on: $(codex sandbox -c 'sandbox_mode="workspace-write"' -c sandbox_workspace_write.network_access=true -- curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/ 2>&1 || true)"
       - name: Read a signed-in page with Codex and the packaged app
         env:
           BROWSERCLAW_KEELA_EXECUTABLE: ${{ github.workspace }}/release/mac-arm64/browserclaw.app/Contents/MacOS/browserclaw
