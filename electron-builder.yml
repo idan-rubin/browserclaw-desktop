@@ -11,15 +11,9 @@ files:
   - dist/web/**
   - package.json
   - '!**/*.map'
-# The agent service ships outside app.asar so its node_modules resolve like any Node project.
 extraResources:
   - from: dist/tools/scripts/codex-mcp.cjs
     to: codex-mcp.cjs
-  # From the parent folder: electron-builder drops a node_modules folder at the root of a file set.
-  - from: .stage
-    to: .
-    filter:
-      - service/**/*
 npmRebuild: false
 publish: null
 mac:

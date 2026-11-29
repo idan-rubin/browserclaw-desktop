@@ -13,76 +13,45 @@
   <body>
     <header class="bar">
       <h1 class="brand">browser<span>claw</span> keela</h1>
-      <p id="service" class="service" role="status" aria-live="polite" data-status="starting">Starting…</p>
     </header>
 
     <main class="layout">
-      <section class="side" aria-label="New task and model">
-        <form id="task-form" class="card">
-          <h2>New task</h2>
-          <label for="prompt">What should the agent do?</label>
-          <textarea id="prompt" rows="4" placeholder="Open example.com and tell me the page title"></textarea>
-          <label for="start-url">Start page <span class="optional">optional</span></label>
-          <input id="start-url" type="text" inputmode="url" placeholder="https://" spellcheck="false" />
-          <p id="task-error" class="error" role="alert" hidden></p>
-          <button id="run" type="submit" class="primary" disabled>Run task</button>
-        </form>
-
-        <form id="model-form" class="card">
-          <h2>Model</h2>
-          <label for="provider">Provider</label>
-          <select id="provider"></select>
-          <label for="model">Model</label>
-          <select id="model"></select>
-          <label for="api-key">API key</label>
-          <input id="api-key" type="password" autocomplete="off" spellcheck="false" />
-          <p id="key-status" class="hint"></p>
-          <p id="model-error" class="error" role="alert" hidden></p>
-          <button id="save-model" type="submit">Save key</button>
-        </form>
-      </section>
-
-      <section class="tasks" aria-labelledby="tasks-heading">
-        <form id="codex-form" class="card codex-sharing" aria-labelledby="sharing-heading">
-          <h2 id="sharing-heading">Share a page with Codex</h2>
-          <p class="hint" id="sharing-help">
-            Give Codex read-only access to the text of one Chrome page, including content visible to your signed-in
-            account. Keep browserclaw keela open while you share.
-          </p>
-          <details class="codex-setup">
-            <summary>Set up Codex and Chrome</summary>
-            <ol>
-              <li>
-                Copy the setup command, run it once in Terminal, then start a new Codex session.
-                <button id="copy-codex-command" type="button">Copy setup command</button>
-                <span id="codex-copy-status" role="status" class="hint"></span>
-              </li>
-              <li>
-                In Chrome 144 or later, open <code>chrome://inspect/#remote-debugging</code> and enable remote
-                debugging. Approve Chrome's connection prompt when sharing.
-              </li>
-            </ol>
-          </details>
-          <label for="shared-url">Page URL</label>
-          <input
-            id="shared-url"
-            type="url"
-            placeholder="https://"
-            spellcheck="false"
-            required
-            aria-describedby="sharing-help"
-          />
-          <div class="sharing-actions">
-            <button id="share-page" type="submit" disabled>Share page</button>
-            <button id="stop-sharing" type="button" hidden>Stop sharing</button>
-          </div>
-          <p id="sharing-status" role="status" class="hint">Checking sharing status…</p>
-          <p id="sharing-error" role="alert" class="error" hidden></p>
-        </form>
-        <h2 id="tasks-heading">Tasks</h2>
-        <p id="empty" class="empty">No tasks yet. Describe one and the agent runs it in a Chrome window.</p>
-        <div id="runs" class="groups"></div>
-      </section>
+      <form id="codex-form" class="card codex-sharing" aria-labelledby="sharing-heading">
+        <h2 id="sharing-heading">Share a page with Codex</h2>
+        <p class="hint" id="sharing-help">
+          Give Codex read-only access to the text of one Chrome page, including content visible to your signed-in
+          account. Keep browserclaw keela open while you share.
+        </p>
+        <details class="codex-setup">
+          <summary>Set up Codex and Chrome</summary>
+          <ol>
+            <li>
+              Copy the setup command, run it once in Terminal, then start a new Codex session.
+              <button id="copy-codex-command" type="button">Copy setup command</button>
+              <span id="codex-copy-status" role="status" class="hint"></span>
+            </li>
+            <li>
+              In Chrome 144 or later, open <code>chrome://inspect/#remote-debugging</code> and enable remote debugging.
+              Approve Chrome's connection prompt when sharing.
+            </li>
+          </ol>
+        </details>
+        <label for="shared-url">Page URL</label>
+        <input
+          id="shared-url"
+          type="url"
+          placeholder="https://"
+          spellcheck="false"
+          required
+          aria-describedby="sharing-help"
+        />
+        <div class="sharing-actions">
+          <button id="share-page" type="submit" disabled>Share page</button>
+          <button id="stop-sharing" type="button" hidden>Stop sharing</button>
+        </div>
+        <p id="sharing-status" role="status" class="hint">Checking sharing status…</p>
+        <p id="sharing-error" role="alert" class="error" hidden></p>
+      </form>
     </main>
 
     <script type="module" src="renderer.js"></script>
