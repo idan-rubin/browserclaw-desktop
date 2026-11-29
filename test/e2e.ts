@@ -47,7 +47,7 @@ function decide(conversation: string): Record<string, unknown> {
     return { action: 'done', reasoning: 'The button now greets the user.', answer: `Hello ${NAME}` };
   }
   const textbox = /textbox "Name"[^\n]*\[ref=(e\d+)\]([^\n]*)/.exec(conversation);
-  if (textbox !== null && !textbox[2].includes(NAME)) {
+  if (textbox !== null && textbox[2]?.includes(NAME) !== true) {
     return { action: 'type', reasoning: 'Fill in the name.', ref: textbox[1], text: NAME };
   }
   const button = /button "Go"[^\n]*\[ref=(e\d+)\]/.exec(conversation);
