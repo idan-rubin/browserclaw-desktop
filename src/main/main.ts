@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type {
   AppState,
   PublicSettings,
-  RunEvent,
+  RunUpdate,
   ServiceState,
   SettingsUpdate,
   StartRunRequest,
@@ -26,7 +26,7 @@ if (process.env.BROWSERCLAW_DESKTOP_TEST === '1') {
 
 let window: BrowserWindow | null = null;
 
-function send(channel: 'run:event', payload: RunEvent): void;
+function send(channel: 'run:update', payload: RunUpdate): void;
 function send(channel: 'service:state', payload: ServiceState): void;
 function send(channel: string, payload: unknown): void {
   if (window !== null && !window.isDestroyed()) window.webContents.send(channel, payload);
@@ -34,7 +34,7 @@ function send(channel: string, payload: unknown): void {
 
 const service = new AgentService();
 const runs = new RunManager(service, (event) => {
-  send('run:event', event);
+  send('run:update', event);
 });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -68,12 +68,16 @@ function optionalHttpUrl(value: unknown): string | undefined {
 }
 
 function registerIpc(settings: SettingsStore): void {
-  ipcMain.handle('app:get-state', async (): Promise<AppState> => ({
-    version: app.getVersion(),
-    service: service.getState(),
-    providers: PROVIDERS,
-    settings: await settings.getPublic(),
-  }));
+  ipcMain.handle('app:get-state', async (): Promise<AppState> => {
+    const publicSettings = await settings.getPublic();
+    return {
+      version: app.getVersion(),
+      service: service.getState(),
+      providers: PROVIDERS,
+      settings: publicSettings,
+      runs: runs.getState(),
+    };
+  });
 
   ipcMain.handle('settings:save', async (_event, raw: unknown): Promise<PublicSettings> => {
     if (!isRecord(raw) || !isProviderId(raw.provider) || typeof raw.model !== 'string') {

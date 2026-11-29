@@ -24,6 +24,7 @@
     "lint": "eslint --max-warnings 0 src test scripts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "test:unit": "node --experimental-test-module-mocks --import tsx --test test/settings.ts test/runs.test.ts",
     "test:e2e": "tsx test/e2e.ts",
     "dist:mac": "electron-builder --mac --publish never",
     "dist:dir": "electron-builder --dir --publish never"

@@ -1,4 +1,4 @@
-import type { RunEvent, StartRunRequest } from '../shared/api';
+import type { RunSnapshot, RunsState, RunUpdate, StartRunRequest } from '../shared/api';
 import type { AgentService } from './service';
 
 interface LlmConfig {
@@ -8,9 +8,13 @@ interface LlmConfig {
 }
 
 interface ActiveRun {
+  snapshot: RunSnapshot;
   controller: AbortController;
-  stopped: boolean;
+  stopRequest?: Promise<void>;
 }
+
+const MAX_RECENT_RUNS = 10;
+const MAX_STEPS = 100;
 
 type JsonObject = Record<string, unknown>;
 
@@ -34,12 +38,32 @@ function count(source: JsonObject, key: string): number {
  * src/Services/Browser/src/api-types.ts).
  */
 export class RunManager {
-  private readonly runs = new Map<string, ActiveRun>();
+  private readonly history: RunSnapshot[] = [];
+  private active: ActiveRun | null = null;
+  private starting = false;
+  private revision = 0;
 
   constructor(
-    private readonly service: AgentService,
-    private readonly emit: (event: RunEvent) => void,
+    private readonly service: Pick<AgentService, 'baseUrl' | 'token'>,
+    private readonly emit: (update: RunUpdate) => void,
   ) {}
+
+  getState(): RunsState {
+    return { revision: this.revision, busy: this.isBusy(), runs: this.history.slice() };
+  }
+
+  private isBusy(): boolean {
+    return this.starting || this.active !== null;
+  }
+
+  private publish(run?: RunSnapshot, removedId?: string): void {
+    this.emit({
+      revision: ++this.revision,
+      busy: this.isBusy(),
+      ...(run !== undefined ? { run } : {}),
+      ...(removedId !== undefined ? { removedId } : {}),
+    });
+  }
 
   private headers(): Record<string, string> {
     return { authorization: `Bearer ${this.service.token}`, 'content-type': 'application/json' };
@@ -52,6 +76,30 @@ export class RunManager {
   }
 
   async start(request: StartRunRequest, llm: LlmConfig): Promise<string> {
+    if (this.isBusy()) throw new Error('Finish or stop the current task before starting another.');
+    this.starting = true;
+    this.publish();
+    let runId: string;
+    try {
+      runId = await this.createSession(request, llm);
+    } catch (error) {
+      this.starting = false;
+      this.publish();
+      throw error;
+    }
+
+    this.starting = false;
+    const snapshot: RunSnapshot = { runId, prompt: request.prompt, status: 'running', steps: [] };
+    const run: ActiveRun = { snapshot, controller: new AbortController() };
+    this.active = run;
+    this.history.push(snapshot);
+    const removed = this.history.length > MAX_RECENT_RUNS ? this.history.shift() : undefined;
+    this.publish(snapshot, removed?.runId);
+    void this.follow(run);
+    return runId;
+  }
+
+  private async createSession(request: StartRunRequest, llm: LlmConfig): Promise<string> {
     const body: JsonObject = {
       prompt: request.prompt,
       llm_config: llm,
@@ -72,9 +120,6 @@ export class RunManager {
     const runId = isObject(created) ? text(created, 'session_id') : '';
     if (runId === '') throw new Error('The agent service did not return a run id.');
 
-    const run: ActiveRun = { controller: new AbortController(), stopped: false };
-    this.runs.set(runId, run);
-    void this.follow(runId, run);
     return runId;
   }
 
@@ -88,26 +133,40 @@ export class RunManager {
   }
 
   async stop(runId: string): Promise<void> {
-    const run = this.runs.get(runId);
-    if (run !== undefined) run.stopped = true;
-    try {
-      await fetch(`${this.service.baseUrl}/api/v1/sessions/${runId}`, { method: 'DELETE', headers: this.headers() });
-    } finally {
-      run?.controller.abort();
+    const run = this.active;
+    if (run?.snapshot.runId !== runId) throw new Error('This task has already ended.');
+    run.stopRequest ??= this.cancel(run).finally(() => {
+      delete run.stopRequest;
+    });
+    await run.stopRequest;
+  }
+
+  private async cancel(run: ActiveRun): Promise<void> {
+    const response = await fetch(`${this.service.baseUrl}/api/v1/sessions/${run.snapshot.runId}`, {
+      method: 'DELETE',
+      headers: this.headers(),
+    });
+    if (!response.ok) throw new Error(await this.errorMessage(response));
+    if (this.active === run) {
+      run.snapshot.status = 'stopped';
+      this.finish(run);
     }
   }
 
   stopAll(): void {
-    for (const run of this.runs.values()) {
-      run.stopped = true;
-      run.controller.abort();
-    }
+    this.active?.controller.abort();
   }
 
-  private async follow(runId: string, run: ActiveRun): Promise<void> {
-    let finished = false;
+  private finish(run: ActiveRun): void {
+    this.active = null;
+    run.controller.abort();
+    this.publish(run.snapshot);
+  }
+
+  private async follow(run: ActiveRun): Promise<void> {
+    let error = 'The run ended without a result.';
     try {
-      const response = await fetch(`${this.service.baseUrl}/api/v1/sessions/${runId}/stream`, {
+      const response = await fetch(`${this.service.baseUrl}/api/v1/sessions/${run.snapshot.runId}/stream`, {
         headers: this.headers(),
         signal: run.controller.signal,
       });
@@ -119,79 +178,86 @@ export class RunManager {
         buffer += decoder.decode(chunk, { stream: true });
         let boundary = buffer.indexOf('\n\n');
         while (boundary >= 0) {
-          const event = this.parse(runId, buffer.slice(0, boundary));
+          const block = buffer.slice(0, boundary);
           buffer = buffer.slice(boundary + 2);
           boundary = buffer.indexOf('\n\n');
-          if (event === null) continue;
-          this.emit(event);
-          if (event.type === 'completed' || event.type === 'failed') finished = true;
+          if (this.active !== run) return;
+          if (!this.applyEvent(run.snapshot, block)) continue;
+          if (run.snapshot.status === 'done' || run.snapshot.status === 'failed') {
+            this.finish(run);
+            return;
+          }
+          this.publish(run.snapshot);
         }
-        if (finished) break;
       }
     } catch (err) {
-      if (!run.stopped && !finished) {
-        finished = true;
-        this.emit({ runId, type: 'failed', error: err instanceof Error ? err.message : String(err) });
-      }
-    } finally {
-      this.runs.delete(runId);
-      run.controller.abort();
+      error = err instanceof Error ? err.message : String(err);
     }
 
-    if (finished) return;
-    if (run.stopped) this.emit({ runId, type: 'stopped' });
-    else this.emit({ runId, type: 'failed', error: 'The run ended without a result.' });
+    // The service closes the event stream before acknowledging a successful DELETE.
+    await run.stopRequest?.catch(() => undefined);
+    if (this.active === run) {
+      run.snapshot.status = 'failed';
+      run.snapshot.error = error;
+      this.finish(run);
+    }
   }
 
-  private parse(runId: string, block: string): RunEvent | null {
+  private applyEvent(run: RunSnapshot, block: string): boolean {
     let name = '';
     let data = '';
     for (const line of block.split('\n')) {
       if (line.startsWith('event: ')) name = line.slice('event: '.length).trim();
       else if (line.startsWith('data: ')) data += line.slice('data: '.length);
     }
-    if (name === '' || data === '') return null;
+    if (name === '' || data === '') return false;
 
     let payload: unknown;
     try {
       payload = JSON.parse(data);
     } catch {
-      return null;
+      return false;
     }
-    if (!isObject(payload)) return null;
+    if (!isObject(payload)) return false;
 
     switch (name) {
       case 'thinking':
-        return { runId, type: 'thinking', step: count(payload, 'step'), message: text(payload, 'message') };
-      case 'step':
-        return {
-          runId,
-          type: 'step',
-          step: count(payload, 'step'),
-          action: text(payload, 'action'),
-          reasoning: text(payload, 'reasoning'),
-          url: text(payload, 'url'),
-        };
-      case 'step_error':
-        return { runId, type: 'step_error', step: count(payload, 'step'), error: text(payload, 'error') };
-      case 'ask_user':
-        return { runId, type: 'ask_user', step: count(payload, 'step'), question: text(payload, 'question') };
-      case 'user_response':
-        return { runId, type: 'user_response', text: text(payload, 'text') };
-      case 'completed':
-        return {
-          runId,
-          type: 'completed',
-          answer: text(payload, 'answer'),
-          steps: count(payload, 'steps_completed'),
-          durationMs: count(payload, 'duration_ms'),
-        };
-      case 'failed': {
-        const error = text(payload, 'error');
-        return { runId, type: 'failed', error: error !== '' ? error : 'The run failed.' };
+        run.steps.push({ text: text(payload, 'message') });
+        break;
+      case 'step': {
+        const action = text(payload, 'action');
+        const reasoning = text(payload, 'reasoning');
+        run.steps.push({ text: reasoning === '' ? action : `${action}: ${reasoning}`, kind: 'action' });
+        break;
       }
+      case 'step_error':
+        run.steps.push({ text: text(payload, 'error'), kind: 'problem' });
+        break;
+      case 'ask_user':
+        run.status = 'needs-you';
+        run.question = text(payload, 'question');
+        break;
+      case 'user_response':
+        run.status = 'running';
+        delete run.question;
+        run.steps.push({ text: 'Reply sent.' });
+        break;
+      case 'completed': {
+        run.status = 'done';
+        run.answer = text(payload, 'answer') || 'Done.';
+        const steps = String(count(payload, 'steps_completed'));
+        const seconds = (count(payload, 'duration_ms') / 1000).toFixed(1);
+        run.steps.push({ text: `Finished in ${steps} steps, ${seconds} s` });
+        break;
+      }
+      case 'failed':
+        run.status = 'failed';
+        run.error = text(payload, 'error') || 'The run failed.';
+        break;
       default:
-        return null;
+        return false;
     }
+    if (run.steps.length > MAX_STEPS) run.steps.shift();
+    return true;
   }
 }

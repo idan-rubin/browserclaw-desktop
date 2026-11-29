@@ -1,12 +1,18 @@
-import type { DesktopApi, ProviderOption, PublicSettings, RunEvent, ServiceState } from '../shared/api';
+import type {
+  DesktopApi,
+  ProviderOption,
+  PublicSettings,
+  RunSnapshot,
+  RunStatus,
+  RunUpdate,
+  ServiceState,
+} from '../shared/api';
 
 declare global {
   interface Window {
     browserclaw: DesktopApi;
   }
 }
-
-type RunStatus = 'running' | 'needs-you' | 'done' | 'failed' | 'stopped';
 
 const STATUS_LABEL: Record<RunStatus, string> = {
   running: 'Running',
@@ -54,6 +60,9 @@ const runViews = new Map<string, RunView>();
 let providers: ProviderOption[] = [];
 let settings: PublicSettings | null = null;
 let serviceReady = false;
+let runsBusy = false;
+let runsRevision = -1;
+let submitting = false;
 
 /** Electron prefixes errors that cross the IPC bridge; show only the message itself. */
 function messageOf(err: unknown): string {
@@ -72,7 +81,8 @@ function clearError(target: HTMLElement): void {
 }
 
 function updateRunButton(): void {
-  runButton.disabled = !serviceReady || settings?.hasApiKey !== true;
+  runButton.disabled = !serviceReady || settings?.hasApiKey !== true || submitting || runsBusy;
+  runButton.textContent = runsBusy || submitting ? 'Task in progress' : 'Run task';
 }
 
 function renderService(state: ServiceState): void {
@@ -136,14 +146,6 @@ function setStatus(view: RunView, status: RunStatus): void {
   if (status !== 'needs-you') view.ask.hidden = true;
 }
 
-function addStep(view: RunView, line: string, className?: string): void {
-  const item = document.createElement('li');
-  item.textContent = line;
-  if (className !== undefined) item.className = className;
-  view.steps.append(item);
-  view.steps.scrollTop = view.steps.scrollHeight;
-}
-
 function createRunView(runId: string, prompt: string): RunView {
   const root = document.createElement('li');
   root.className = 'run';
@@ -171,12 +173,19 @@ function createRunView(runId: string, prompt: string): RunView {
   const replyInput = document.createElement('input');
   replyInput.type = 'text';
   replyInput.setAttribute('aria-label', 'Your reply');
+  replyInput.autocomplete = 'off';
+  const replyHelp = document.createElement('p');
+  replyHelp.className = 'hint';
+  replyHelp.id = `reply-help-${runId}`;
+  replyHelp.textContent =
+    'Enter passwords and verification codes directly in the browser. Then reply here to continue.';
+  replyInput.setAttribute('aria-describedby', replyHelp.id);
   const replyButton = document.createElement('button');
   replyButton.type = 'submit';
   replyButton.className = 'primary';
   replyButton.textContent = 'Send';
   replyForm.append(replyInput, replyButton);
-  ask.append(question, replyForm);
+  ask.append(question, replyHelp, replyForm);
 
   const answer = document.createElement('p');
   answer.className = 'answer';
@@ -189,6 +198,7 @@ function createRunView(runId: string, prompt: string): RunView {
   const view: RunView = { root, chip, stop, steps, ask, question, answer, error };
 
   stop.addEventListener('click', () => {
+    clearError(error);
     stop.disabled = true;
     api.stopRun(runId).catch((err: unknown) => {
       stop.disabled = false;
@@ -200,6 +210,7 @@ function createRunView(runId: string, prompt: string): RunView {
     event.preventDefault();
     const reply = replyInput.value.trim();
     if (reply === '') return;
+    clearError(error);
     replyButton.disabled = true;
     api
       .respond(runId, reply)
@@ -221,65 +232,56 @@ function createRunView(runId: string, prompt: string): RunView {
   return view;
 }
 
-function handleRunEvent(event: RunEvent): void {
-  const view = runViews.get(event.runId);
-  if (view === undefined) return;
+function renderRun(run: RunSnapshot): void {
+  const view = runViews.get(run.runId) ?? createRunView(run.runId, run.prompt);
+  setStatus(view, run.status);
+  view.question.textContent = run.question ?? '';
+  view.ask.hidden = run.status !== 'needs-you';
+  view.answer.textContent = run.answer ?? '';
+  view.answer.hidden = run.answer === undefined;
+  if (run.error !== undefined) showError(view.error, run.error);
+  view.steps.replaceChildren(
+    ...run.steps.map((step) => {
+      const item = document.createElement('li');
+      item.textContent = step.text;
+      if (step.kind !== undefined) item.className = step.kind;
+      return item;
+    }),
+  );
+  view.steps.scrollTop = view.steps.scrollHeight;
+}
 
-  switch (event.type) {
-    case 'thinking':
-      addStep(view, event.message);
-      break;
-    case 'step':
-      addStep(view, event.reasoning !== '' ? `${event.action}: ${event.reasoning}` : event.action, 'action');
-      break;
-    case 'step_error':
-      addStep(view, event.error, 'problem');
-      break;
-    case 'ask_user':
-      view.question.textContent = event.question;
-      view.ask.hidden = false;
-      setStatus(view, 'needs-you');
-      view.ask.hidden = false;
-      break;
-    case 'user_response':
-      addStep(view, `You: ${event.text}`);
-      setStatus(view, 'running');
-      break;
-    case 'completed': {
-      const seconds = (event.durationMs / 1000).toFixed(1);
-      addStep(view, `Finished in ${String(event.steps)} steps, ${seconds} s`);
-      view.answer.textContent = event.answer !== '' ? event.answer : 'Done.';
-      view.answer.hidden = false;
-      setStatus(view, 'done');
-      break;
-    }
-    case 'failed':
-      showError(view.error, event.error);
-      setStatus(view, 'failed');
-      break;
-    case 'stopped':
-      setStatus(view, 'stopped');
-      break;
+function applyUpdate(update: RunUpdate): void {
+  if (update.revision <= runsRevision) return;
+  runsRevision = update.revision;
+  if (update.removedId !== undefined) {
+    runViews.get(update.removedId)?.root.remove();
+    runViews.delete(update.removedId);
   }
+  if (update.run !== undefined) renderRun(update.run);
+  runsBusy = update.busy;
+  updateRunButton();
 }
 
 async function startTask(): Promise<void> {
+  if (runsBusy || submitting) return;
   clearError(taskError);
   const prompt = promptInput.value.trim();
   if (prompt === '') {
     showError(taskError, 'Describe the task first.');
     return;
   }
-  runButton.disabled = true;
+  submitting = true;
+  updateRunButton();
   try {
     const url = startUrlInput.value.trim();
-    const { runId } = await api.startRun({ prompt, ...(url !== '' ? { url } : {}) });
-    createRunView(runId, prompt);
+    await api.startRun({ prompt, ...(url !== '' ? { url } : {}) });
     promptInput.value = '';
     startUrlInput.value = '';
   } catch (err) {
     showError(taskError, messageOf(err));
   } finally {
+    submitting = false;
     updateRunButton();
   }
 }
@@ -305,14 +307,27 @@ modelSelect.addEventListener('change', () => {
 });
 
 async function init(): Promise<void> {
-  api.onServiceState(renderService);
-  api.onRunEvent(handleRunEvent);
+  let pending: RunUpdate[] | null = [];
+  let liveService: ServiceState | undefined;
+  api.onServiceState((next) => {
+    liveService = next;
+    renderService(next);
+  });
+  api.onRunUpdate((update) => {
+    if (pending === null) applyUpdate(update);
+    else pending.push(update);
+  });
 
   const state = await api.getState();
   providers = state.providers;
   providerSelect.replaceChildren(...providers.map((provider) => new Option(provider.label, provider.value)));
   renderSettings(state.settings, true);
-  renderService(state.service);
+  for (const run of state.runs.runs) renderRun(run);
+  runsRevision = state.runs.revision;
+  runsBusy = state.runs.busy;
+  renderService(liveService ?? state.service);
+  for (const update of pending) applyUpdate(update);
+  pending = null;
 }
 
 void init();

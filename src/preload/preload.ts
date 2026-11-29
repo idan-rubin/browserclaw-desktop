@@ -4,7 +4,7 @@ import type {
   AppState,
   DesktopApi,
   PublicSettings,
-  RunEvent,
+  RunUpdate,
   ServiceState,
   SettingsUpdate,
   StartRunRequest,
@@ -19,13 +19,13 @@ const api: DesktopApi = {
   startRun: (request: StartRunRequest) => ipcRenderer.invoke('run:start', request) as Promise<StartRunResult>,
   respond: (runId: string, text: string) => ipcRenderer.invoke('run:respond', runId, text) as Promise<void>,
   stopRun: (runId: string) => ipcRenderer.invoke('run:stop', runId) as Promise<void>,
-  onRunEvent: (listener: (event: RunEvent) => void) => {
-    const handler = (_event: IpcRendererEvent, payload: RunEvent): void => {
+  onRunUpdate: (listener: (update: RunUpdate) => void) => {
+    const handler = (_event: IpcRendererEvent, payload: RunUpdate): void => {
       listener(payload);
     };
-    ipcRenderer.on('run:event', handler);
+    ipcRenderer.on('run:update', handler);
     return () => {
-      ipcRenderer.removeListener('run:event', handler);
+      ipcRenderer.removeListener('run:update', handler);
     };
   },
   onServiceState: (listener: (state: ServiceState) => void) => {
