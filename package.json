@@ -3,7 +3,7 @@
   "productName": "browserclaw",
   "version": "0.1.0",
   "private": true,
-  "description": "browserclaw keela app: let your coding agent read pages in your own Chrome",
+  "description": "browserclaw keela app: let your coding agent read and act on pages in Chrome",
   "author": "Idan Rubin",
   "license": "MIT",
   "homepage": "https://github.com/idan-rubin/browserclaw-desktop#readme",
@@ -22,16 +22,21 @@
     "lint": "eslint --max-warnings 0 src test scripts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test:sharing": "node --test dist/tools/test/codex-bridge.js dist/tools/test/shared-page.test.js",
+    "test": "c8 node --enable-source-maps --test dist/tools/test/*.test.js",
     "test:codex": "tsx test/codex-e2e.ts",
+    "test:agent": "tsx test/agent-e2e.ts",
     "dist:mac": "electron-builder --mac --publish never",
     "dist:dir": "electron-builder --dir --publish never"
   },
   "dependencies": {
-    "playwright-core": "^1.65.0"
+    "playwright-core": "^1.65.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/ws": "^8.18.2",
+    "browserclaw": "^0.21.1",
+    "c8": "^12.0.0",
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
     "eslint": "^10.1.0",
@@ -43,7 +48,8 @@
     "typescript-eslint": "^8.57.2"
   },
   "overrides": {
-    "minimatch@>=7.0.0 <11.0.1": "^11.0.1"
+    "minimatch@>=7.0.0 <11.0.1": "^11.0.1",
+    "glob@>=9.0.0 <14.0.2": "^14.0.2"
   },
   "engines": {
     "node": ">=22"

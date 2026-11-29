@@ -1,0 +1,17 @@
+{
+  "all": true,
+  "src": ["src", "scripts"],
+  "include": ["src/main/**", "scripts/codex-mcp.cts"],
+  "exclude": ["src/main/main.ts", "src/main/codex-sharing.ts", "src/main/agent-browser-ipc.ts"],
+  "extension": [".ts", ".cts"],
+  "exclude-after-remap": true,
+  "reporter": ["text"],
+  "reports-dir": "dist/coverage",
+  "temp-directory": "dist/coverage/tmp",
+  "check-coverage": true,
+  "per-file": true,
+  "lines": 98,
+  "statements": 98,
+  "functions": 100,
+  "branches": 95
+}

@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import type { Server } from 'node:http';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { _electron as electron } from 'playwright-core';
+import type { ElectronApplication, Page } from 'playwright-core';
+
+export const root = resolve(__dirname, '..');
+export const exec = promisify(execFile);
+export const codexCli = process.env.CODEX_CLI ?? 'codex';
+
+export async function listen(server: Server): Promise<string> {
+  await new Promise<void>((done, fail) => {
+    server.once('error', fail);
+    server.listen(0, '127.0.0.1', done);
+  });
+  const address = server.address();
+  assert.ok(address !== null && typeof address !== 'string');
+  return `http://127.0.0.1:${String(address.port)}`;
+}
+
+export function close(server: Server): Promise<void> {
+  server.closeAllConnections();
+  return new Promise<void>((done) =>
+    server.close(() => {
+      done();
+    }),
+  );
+}
+
+// Launches keela from source, or the packaged app named by BROWSERCLAW_KEELA_EXECUTABLE.
+export function launchKeela(userData: string, env: Record<string, string> = {}): Promise<ElectronApplication> {
+  const packaged = process.env.BROWSERCLAW_KEELA_EXECUTABLE ?? '';
+  return electron.launch({
+    ...(packaged !== '' ? { executablePath: packaged } : {}),
+    cwd: root,
+    args: [
+      ...(packaged !== '' ? [] : [root]),
+      ...(process.platform === 'linux' ? ['--no-sandbox', '--password-store=basic'] : []),
+    ],
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter((pair): pair is [string, string] => pair[1] !== undefined),
+      ),
+      BROWSERCLAW_KEELA_TEST: '1',
+      BROWSERCLAW_KEELA_USER_DATA: userData,
+      ...env,
+    },
+  });
+}
+
+// Copies the setup command from keela and runs it, the way a person would in Terminal.
+export async function registerWithCodex(
+  app: ElectronApplication,
+  page: Page,
+  codexHome: string,
+  cwd: string,
+  userData: string,
+): Promise<void> {
+  await page.locator('#copy-codex-command').click();
+  await page
+    .locator('#codex-copy-status')
+    .filter({ hasText: /Copied/ })
+    .waitFor();
+  const { command, exe, resources, packaged } = await app.evaluate(async ({ app, clipboard }) => ({
+    command: await clipboard.readText(),
+    exe: process.execPath,
+    resources: process.resourcesPath,
+    packaged: app.isPackaged,
+  }));
+  const helper = packaged ? join(resources, 'codex-mcp.cjs') : join(root, 'dist', 'tools', 'scripts', 'codex-mcp.cjs');
+  const args = [
+    'mcp',
+    'add',
+    'browserclaw_keela',
+    '--env',
+    'ELECTRON_RUN_AS_NODE=1',
+    '--',
+    exe,
+    helper,
+    '--user-data',
+    userData,
+  ];
+  const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
+  assert.ok(
+    command ===
+      `codex mcp add browserclaw_keela --env ELECTRON_RUN_AS_NODE=1 -- ${quote(exe)} ${quote(helper)} --user-data ${quote(userData)}`,
+    'The copied command must register this keela executable and its bundled helper.',
+  );
+  await exec(codexCli, args, {
+    cwd,
+    env: { PATH: process.env.PATH, CODEX_HOME: codexHome },
+    timeout: 30_000,
+  });
+}

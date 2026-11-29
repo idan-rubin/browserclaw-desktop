@@ -1,19 +1,25 @@
-import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { promisify } from 'node:util';
+import { codexCli, exec } from './harness';
 
-const exec = promisify(execFile);
 const namespace = 'mcp__browserclaw_keela';
-const tool = 'read_shared_page';
 const callId = 'keela-fixture-call';
+const finalMessage = 'Done.';
 
 interface RunOptions {
   cwd: string;
   codexHome: string;
-  expectedText: string;
+  tool: string;
+  prompt: string;
   onToolCall?: () => Promise<void>;
+}
+
+interface Run {
+  // What the keela tool returned to Codex.
+  output: string;
+  // Everything Codex sent to the model, one entry per request.
+  modelInput: string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -38,10 +44,10 @@ async function requestBody(request: IncomingMessage): Promise<Record<string, unk
   return body;
 }
 
-export async function runCodexRead({ cwd, codexHome, expectedText, onToolCall }: RunOptions): Promise<void> {
-  if (expectedText === '') throw new Error('The test requires a nonempty marker.');
-  let requested = false;
-  const fixture = { verified: false };
+// Runs the real Codex CLI against a local model that calls one keela tool and then finishes.
+export async function callKeelaTool({ cwd, codexHome, tool, prompt, onToolCall }: RunOptions): Promise<Run> {
+  const modelInput: string[] = [];
+  let output: string | undefined;
   let failure: Error | undefined;
 
   async function respond(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -51,8 +57,8 @@ export async function runCodexRead({ cwd, codexHome, expectedText, onToolCall }:
     }
     const { input, tools } = await requestBody(request);
     if (!Array.isArray(input)) throw new Error('Codex omitted the conversation.');
-    if (!requested) {
-      if (JSON.stringify(input).includes(expectedText)) throw new Error('The prompt already contained the marker.');
+    modelInput.push(JSON.stringify(input));
+    if (modelInput.length === 1) {
       const group: unknown = Array.isArray(tools)
         ? tools.find((t: unknown) => isRecord(t) && t.name === namespace)
         : null;
@@ -61,10 +67,9 @@ export async function runCodexRead({ cwd, codexHome, expectedText, onToolCall }:
         !Array.isArray(group.tools) ||
         !group.tools.some((t: unknown) => isRecord(t) && t.name === tool)
       ) {
-        throw new Error('Codex did not discover the keela MCP read tool.');
+        throw new Error(`Codex did not discover the keela ${tool} tool.`);
       }
       await onToolCall?.();
-      requested = true;
       streamItem(
         response,
         { type: 'function_call', namespace, name: tool, call_id: callId, arguments: '{}' },
@@ -72,14 +77,11 @@ export async function runCodexRead({ cwd, codexHome, expectedText, onToolCall }:
       );
       return;
     }
-    const read: unknown = input.find(
+    const result: unknown = input.find(
       (i: unknown) => isRecord(i) && i.type === 'function_call_output' && i.call_id === callId,
     );
-    const received = JSON.stringify(isRecord(read) ? (read.output ?? null) : null);
-    if (!received.includes(expectedText)) {
-      throw new Error(`Codex received an MCP result without the signed-in report marker: ${received.slice(0, 300)}`);
-    }
-    fixture.verified = true;
+    if (!isRecord(result)) throw new Error(`Codex did not return the result of ${tool}.`);
+    output = JSON.stringify(result.output ?? null);
     streamItem(
       response,
       {
@@ -87,7 +89,7 @@ export async function runCodexRead({ cwd, codexHome, expectedText, onToolCall }:
         type: 'message',
         role: 'assistant',
         status: 'completed',
-        content: [{ type: 'output_text', text: expectedText, annotations: [] }],
+        content: [{ type: 'output_text', text: finalMessage, annotations: [] }],
       },
       'resp_2',
     );
@@ -126,7 +128,7 @@ export async function runCodexRead({ cwd, codexHome, expectedText, onToolCall }:
       `mcp_servers.browserclaw_keela.tools.${tool}.approval_mode="approve"`,
       '--model',
       'gpt-5.4',
-      'Read the shared report with browserclaw keela and return its verification marker.',
+      prompt,
     ];
     const accountFreeEnv = {
       PATH: process.env.PATH,
@@ -134,13 +136,14 @@ export async function runCodexRead({ cwd, codexHome, expectedText, onToolCall }:
       CODEX_HOME: codexHome,
       NO_PROXY: '127.0.0.1,localhost',
     };
-    const run = exec(process.env.CODEX_CLI ?? 'codex', args, { cwd, timeout: 60_000, env: accountFreeEnv });
+    const run = exec(codexCli, args, { cwd, timeout: 90_000, env: accountFreeEnv });
     run.child.stdin?.end();
     const { stdout } = await run.catch(() => {
-      throw failure ?? new Error('The offline Codex CLI exited before completing the read.');
+      throw failure ?? new Error(`The offline Codex CLI exited before completing ${tool}.`);
     });
-    if (!fixture.verified || stdout.trim() !== expectedText)
-      throw new Error('The Codex CLI did not return the signed-in report marker.');
+    if (output === undefined || stdout.trim() !== finalMessage)
+      throw new Error(`The Codex CLI did not finish after calling ${tool}.`);
+    return { output, modelInput };
   } finally {
     model.closeAllConnections();
     model.close();

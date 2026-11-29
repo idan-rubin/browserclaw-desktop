@@ -1,32 +1,52 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { join } from 'node:path';
-import { CLEANUP_TIMEOUT_MS, READ_TIMEOUT_MS } from './shared-page';
+import { writePrivateFile } from './private-file';
 
-const RESPONSE_TIMEOUT_MS = READ_TIMEOUT_MS + CLEANUP_TIMEOUT_MS + 3_000;
+export interface BridgeRoute {
+  timeoutMs: number;
+  // Resolves with the JSON reply, or undefined when there is nothing to serve.
+  handle(signal: AbortSignal): Promise<unknown>;
+}
 
 export class CodexBridge {
   private readonly discoveryFile: string;
+  private readonly routes = new Map<string, BridgeRoute>();
+  private readonly holders = new Set<string>();
   private server: Server | undefined;
   private lifecycle = Promise.resolve();
 
-  constructor(
-    private readonly userData: string,
-    private readonly read: () => Promise<{ title: string; text: string }>,
-  ) {
+  constructor(userData: string) {
     this.discoveryFile = join(userData, 'codex-bridge.json');
   }
 
-  start(): Promise<void> {
-    const operation = this.lifecycle.then(() => this.open());
-    this.lifecycle = operation.catch(() => undefined);
-    return operation;
+  route(path: string, route: BridgeRoute): void {
+    this.routes.set(path, route);
   }
 
-  stop(): Promise<void> {
-    const operation = this.lifecycle.then(() => this.close());
+  hold(holder: string): Promise<void> {
+    return this.change(async () => {
+      this.holders.add(holder);
+      try {
+        await this.open();
+      } catch (error) {
+        this.holders.delete(holder);
+        throw error;
+      }
+    });
+  }
+
+  release(holder: string): Promise<void> {
+    return this.change(async () => {
+      this.holders.delete(holder);
+      if (this.holders.size === 0) await this.close();
+    });
+  }
+
+  private change(step: () => Promise<void>): Promise<void> {
+    const operation = this.lifecycle.then(step);
     this.lifecycle = operation.catch(() => undefined);
     return operation;
   }
@@ -39,7 +59,8 @@ export class CodexBridge {
       void this.serve(req, res, server, authorization);
     });
     server.maxConnections = 16;
-    server.setTimeout(RESPONSE_TIMEOUT_MS + 2000, (socket) => socket.destroy());
+    const longest = Math.max(0, ...[...this.routes.values()].map((route) => route.timeoutMs));
+    server.setTimeout(longest + 2000, (socket) => socket.destroy());
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', () => {
@@ -47,17 +68,13 @@ export class CodexBridge {
         resolve();
       });
     });
-    const temporary = this.discoveryFile + '.' + randomBytes(12).toString('hex');
     try {
       const address = server.address();
       if (address === null || typeof address === 'string') throw new Error('Could not open the Codex connection.');
-      mkdirSync(this.userData, { recursive: true, mode: 0o700 });
-      writeFileSync(temporary, JSON.stringify({ port: address.port, token }), { flag: 'wx', mode: 0o600 });
-      renameSync(temporary, this.discoveryFile);
+      writePrivateFile(this.discoveryFile, JSON.stringify({ port: address.port, token }));
       this.server = server;
     } catch (error) {
       server.close();
-      rmSync(temporary, { force: true });
       throw error;
     }
   }
@@ -97,7 +114,8 @@ export class CodexBridge {
       res.writeHead(403).end();
       return;
     }
-    if (req.method !== 'GET' || req.url !== '/read-shared-page') {
+    const route = req.method === 'GET' && req.url !== undefined ? this.routes.get(req.url) : undefined;
+    if (route === undefined) {
       res.writeHead(404).end();
       return;
     }
@@ -105,19 +123,20 @@ export class CodexBridge {
       res.writeHead(400).end();
       return;
     }
-    const timeout = setTimeout(() => res.writeHead(504).end(), RESPONSE_TIMEOUT_MS);
+    const abandoned = new AbortController();
+    const timeout = setTimeout(() => res.writeHead(504).end(), route.timeoutMs);
     res.once('close', () => {
       clearTimeout(timeout);
+      abandoned.abort();
     });
+    const answered = (): boolean => res.destroyed || res.writableEnded;
     try {
-      const page = await this.read();
-      if (this.server === server && !res.destroyed && !res.writableEnded) {
-        res
-          .writeHead(200, { 'Content-Type': 'application/json' })
-          .end(JSON.stringify({ title: page.title.slice(0, 512), text: page.text.slice(0, 32_768) }));
-      }
+      const reply = await route.handle(abandoned.signal);
+      if (this.server !== server || answered()) return;
+      if (reply === undefined) res.writeHead(404).end();
+      else res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(reply));
     } catch {
-      if (!res.destroyed && !res.writableEnded) res.writeHead(409).end();
+      if (!answered()) res.writeHead(409).end();
     } finally {
       clearTimeout(timeout);
     }
