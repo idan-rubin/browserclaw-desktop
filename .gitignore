@@ -1,29 +1,19 @@
-# Dependencies
 node_modules/
 
-# Build output
 dist/
 
-# The agent service: fetched source and the staged production copy (npm run build:service)
-.stage/
-
-# electron-builder output
 release/
 
-# Environment
 .env
 .env*.local
 
-# OS and editors
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
 
-# Claude Code
 .claude/
 CLAUDE.md
 
-# Misc
 *.log
 *.tsbuildinfo

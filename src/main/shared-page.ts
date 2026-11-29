@@ -97,7 +97,6 @@ function trackNetworkIdle(cdp: CDPSession, sessionId: string) {
   };
 }
 
-// A nested CDP session reaches this one target without touching the user's other pages.
 function targetCommands(cdp: CDPSession, sessionId: string, signal: AbortSignal) {
   let sequence = 0;
   return async (method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
@@ -150,7 +149,6 @@ async function readTarget(grant: Grant): Promise<PageText> {
     network = trackNetworkIdle(cdp, sessionId);
     await command('Page.enable', {});
     await command('Page.setLifecycleEventsEnabled', { enabled: true });
-    // Hidden tabs do not run frame callbacks.
     await command('Emulation.setFocusEmulationEnabled', { enabled: true });
     const nav = await command('Page.navigate', { url: url.href });
     const frameId = nav.frameId;
@@ -164,7 +162,6 @@ async function readTarget(grant: Grant): Promise<PageText> {
     let firstReadAt: number | undefined;
     for (;;) {
       signal.throwIfAborted();
-      // Redirects can replace the execution context between these two requests.
       let value: unknown;
       try {
         const world = await command('Page.createIsolatedWorld', {
@@ -268,11 +265,10 @@ export class SharedPageReader {
     this.grant = undefined;
     if (!grant) return;
     grant.lifetime.abort();
-    // For connectOverCDP this disconnects our transport and leaves personal Chrome running.
-    const cleanup = Promise.allSettled([grant.pending]).then(() => grant.browser.close());
+    const disconnected = Promise.allSettled([grant.pending]).then(() => grant.browser.close());
     const patience = new AbortController();
     try {
-      await Promise.race([cleanup, delay(CLEANUP_TIMEOUT_MS, undefined, { signal: patience.signal })]);
+      await Promise.race([disconnected, delay(CLEANUP_TIMEOUT_MS, undefined, { signal: patience.signal })]);
     } finally {
       patience.abort();
     }

@@ -44,7 +44,6 @@ function fixture() {
     } else if (req.url === '/editor') {
       res.writeHead(200, { 'content-type': 'text/html' }).end(editorHtml);
     } else if (req.url === '/report' && req.headers.cookie?.split('; ').includes(cookie) === true) {
-      // Hold the authenticated request open until the test types into the unrelated tab.
       events.emit('visit');
       void release.then(() => {
         res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
@@ -275,14 +274,12 @@ async function main(): Promise<void> {
     let report: string;
     const read = runCodexRead({ codexHome, cwd, expectedText: site.reportText });
     try {
-      // Race failure as well as success: a broken MCP registration should surface immediately.
       await Promise.race([
         site.visit,
         read.then(() => {
           throw new Error('Codex finished without visiting the protected report.');
         }),
       ]);
-      // The fixture holds navigation open, so identify Chrome's new target by ID even before URL commit.
       const added = [...(await pageTargets(observer))].filter((id) => !original.has(id));
       assert.equal(added.length, 1, 'The protected request must open exactly one new page target.');
       const [opened] = added;

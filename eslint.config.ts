@@ -4,7 +4,7 @@ import tseslint from 'typescript-eslint';
 // Same rule set as the browserclaw-agent service.
 const config = tseslint.config(
   {
-    ignores: ['dist/', 'node_modules/', '.stage/', 'release/', 'eslint.config.ts'],
+    ignores: ['dist/', 'node_modules/', 'release/', 'eslint.config.ts'],
   },
   ...tseslint.configs.strictTypeChecked,
   ...tseslint.configs.stylisticTypeChecked,
