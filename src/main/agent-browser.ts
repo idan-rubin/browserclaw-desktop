@@ -69,8 +69,12 @@ export class AgentBrowser {
 
   handBack(): void {
     const running = this.required();
+    if (running.control === 'agent') return;
+    // Keep the gateway locked if publishing the new credential fails. The person can retry.
+    running.gateway.unlock((endpoint) => {
+      writePrivateFile(this.connectionFile, JSON.stringify(endpoint));
+    });
     running.control = 'agent';
-    running.gateway.unlock();
     this.announce();
   }
 
@@ -108,14 +112,13 @@ export class AgentBrowser {
   private async open(): Promise<void> {
     if (this.running !== undefined) return;
     const chrome = await this.launch();
-    const gateway = new AgentGateway(chrome.port, () => {
-      this.announce();
+    const gateway = new AgentGateway(chrome.transport, () => {
+      if (this.running !== undefined) this.announce();
     });
     try {
       writePrivateFile(this.connectionFile, JSON.stringify(await gateway.start()));
     } catch (error) {
-      await gateway.stop();
-      await chrome.stop();
+      await this.stopServices(gateway, chrome);
       throw error;
     }
     const running: Running = { chrome, gateway, control: 'agent' };
@@ -130,12 +133,22 @@ export class AgentBrowser {
     const running = this.running;
     if (running === undefined) return;
     this.running = undefined;
-    rmSync(this.connectionFile, { force: true });
-    this.announce();
     try {
-      await running.gateway.stop();
+      await this.stopServices(running.gateway, running.chrome);
     } finally {
-      await running.chrome.stop();
+      try {
+        rmSync(this.connectionFile, { force: true });
+      } finally {
+        this.announce();
+      }
+    }
+  }
+
+  private async stopServices(gateway: AgentGateway, chrome: AgentChrome): Promise<void> {
+    try {
+      await gateway.stop();
+    } finally {
+      await chrome.stop();
     }
   }
 

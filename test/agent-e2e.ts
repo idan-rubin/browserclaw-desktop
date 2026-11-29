@@ -2,16 +2,19 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { Server } from 'node:http';
-import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium } from 'playwright-core';
-import type { ElectronApplication, Page } from 'playwright-core';
+import type {
+  chromium as chromeBrowserType,
+  ConnectOverCDPTransport,
+  ElectronApplication,
+  Page,
+} from 'playwright-core';
+import type { AgentChrome } from '../src/main/agent-chrome';
 import { callKeelaTool } from './codex-model';
 import { eventually } from './eventually';
 import { close, codexCli, launchKeela, listen, registerWithCodex, root } from './harness';
@@ -30,6 +33,14 @@ const orderHtml = `<!doctype html><title>Order</title>
   });
 </script>`;
 const signInHtml = `<!doctype html><title>Sign in</title>
+<button id="check">Check order status</button>
+<p id="notice"></p>
+<script>
+  document.querySelector('#check').addEventListener('click', async () => {
+    const reply = await fetch('/order-status');
+    document.querySelector('#notice').textContent = await reply.text();
+  });
+</script>
 <form method="post" action="/session">
   <label>Password <input id="password" name="password" type="password"></label>
   <button>Sign in</button>
@@ -46,7 +57,9 @@ const accountHtml = `<!doctype html><title>Account</title>
 </script>`;
 
 // A shop where placing an order is open to anyone and confirming it needs a signed-in person.
-function shop(): { server: Server; password: string; seen: string[] } {
+function shop() {
+  const events = new EventEmitter();
+  const publish = once(events, 'publish');
   const password = `secret-${randomBytes(12).toString('hex')}`;
   const cookie = `shop_session=${randomBytes(20).toString('hex')}`;
   const seen: string[] = [];
@@ -63,6 +76,10 @@ function shop(): { server: Server; password: string; seen: string[] } {
       const signedIn = req.headers.cookie?.split('; ').includes(cookie) === true;
       const path = new URL(req.url ?? '/', 'http://shop.invalid').pathname;
       const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      if (path === '/order-status') {
+        void publish.then(() => res.writeHead(200, { 'content-type': 'text/plain' }).end('Order status updated.'));
+        return;
+      }
       let reply = { status: 404, headers: {}, body: '' };
       if (path === '/order') reply = page(orderHtml);
       else if (path === '/sign-in') reply = page(signInHtml);
@@ -76,7 +93,7 @@ function shop(): { server: Server; password: string; seen: string[] } {
       res.writeHead(reply.status, reply.headers).end(reply.body);
     });
   });
-  return { server, password, seen };
+  return { server, password, seen, publishOrderStatus: () => events.emit('publish') };
 }
 
 interface Agent {
@@ -141,23 +158,65 @@ function runAgent(connectionFile: string, cwd: string, codexHome: string, ...ste
   };
 }
 
-function listening(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = connect({ host: '127.0.0.1', port });
-    socket.once('connect', () => {
-      socket.destroy();
-      resolve(true);
-    });
-    socket.once('error', () => {
-      resolve(false);
-    });
+// Only the Electron main process in a test launch exposes Chrome's pipe to the simulated person.
+type MainWithTestChrome = typeof globalThis & { __keelaTestAgentChrome?: AgentChrome };
+
+async function chromePid(application: ElectronApplication): Promise<number> {
+  return application.evaluate(() => {
+    const chrome = (globalThis as MainWithTestChrome).__keelaTestAgentChrome;
+    if (!chrome) throw new Error('Chrome is not running.');
+    return chrome.pid;
   });
 }
 
-function chromePort(profile: string): number {
-  const [port] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
-  assert.match(port ?? '', /^\d+$/);
-  return Number(port);
+function hasExited(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
+    throw error;
+  }
+}
+
+async function signIn(application: ElectronApplication, base: string, password: string): Promise<void> {
+  await application.evaluate(
+    async ({ app }, fixture) => {
+      const chrome = (globalThis as MainWithTestChrome).__keelaTestAgentChrome;
+      if (!chrome) throw new Error('Chrome is not running.');
+      const requireFromApp = process.getBuiltinModule('node:module').createRequire(app.getAppPath() + '/package.json');
+      const { chromium } = requireFromApp('playwright-core') as { chromium: typeof chromeBrowserType };
+      const transport: ConnectOverCDPTransport = {
+        send(message) {
+          session.send(JSON.stringify(message));
+        },
+        close() {
+          session.close();
+          transport.onclose?.();
+        },
+      };
+      const session = await chrome.transport.connect(
+        (message) => transport.onmessage?.(JSON.parse(message) as object),
+        () => transport.onclose?.(),
+      );
+      const person = await chromium.connectOverCDP(transport, { noDefaults: true });
+      try {
+        const tab = person
+          .contexts()
+          .flatMap((context) => context.pages())
+          .find((page) => page.url() === fixture.base + '/sign-in');
+        if (!tab) throw new Error('The sign-in page the agent left must still be open.');
+        // An action the agent sent before takeover updated the page while its connections were blocked.
+        await tab.getByText('Order status updated.', { exact: true }).waitFor();
+        await tab.getByLabel('Password').fill(fixture.password);
+        await tab.getByLabel('Password').press('Enter');
+        await tab.waitForURL(fixture.base + '/account');
+      } finally {
+        await person.close();
+      }
+    },
+    { base, password },
+  );
 }
 
 const status = (window: Page, text: string): Promise<void> =>
@@ -177,6 +236,7 @@ async function main(): Promise<void> {
     callKeelaTool({ codexHome, cwd, tool, prompt, ...(onToolCall !== undefined ? { onToolCall } : {}) });
   const told: string[] = [];
   let app: ElectronApplication | undefined;
+  let working: Agent | undefined;
   try {
     app = await launchKeela(keelaData);
     const window = await app.firstWindow();
@@ -191,7 +251,8 @@ async function main(): Promise<void> {
     await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
     if (process.platform !== 'win32') assert.equal(statSync(connectionFile).mode & 0o777, 0o600);
     const { token } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
-    const port = chromePort(profile);
+    assert.equal(existsSync(join(profile, 'DevToolsActivePort')), false);
+    const pid = await chromePid(app);
 
     const open = await codex('browser_status', 'Check the agent browser with browserclaw keela.');
     assert.match(open.output, /The agent browser is open and yours to use\./);
@@ -205,16 +266,17 @@ async function main(): Promise<void> {
     assert.match(String(ordered.snapshot), /Order placed for Ada\./);
     assert.deepEqual(site.seen, ['204 /submitted?customer=Ada'], 'The agent must have typed and clicked in the page.');
 
-    const working = runAgent(connectionFile, cwd, codexHome, 'work-until-stopped', base + '/account');
+    working = runAgent(connectionFile, cwd, codexHome, 'work-until-stopped', base + '/account');
     const blocked = await working.next();
     assert.equal(blocked.url, base + '/sign-in', 'Confirming the order must need a signed-in person.');
     await status(window, 'Codex is connected and can act in this browser.');
 
     await window.locator('#take-control').click();
-    await status(window, 'You have control. Codex is stopped until you hand the browser back.');
+    await status(window, 'You have control. Codex can reconnect after you hand the browser back.');
+    site.publishOrderStatus();
     const stopped = await working.next();
-    await working.finished;
     for (const outcome of [stopped.interrupted, stopped.retried, stopped.reconnected]) {
+      assert.equal(typeof outcome, 'string');
       assert.notEqual(outcome, 'succeeded', 'Taking control must stop the agent and keep it out.');
     }
 
@@ -222,19 +284,10 @@ async function main(): Promise<void> {
     assert.match(taken.output, /The person has taken control of the agent browser\. Do not act in it\./);
     told.push(...taken.modelInput);
 
+    const keela = app;
     let handedBack: Promise<void> | undefined;
     const waited = await codex('wait_for_control', 'Wait until the agent browser is yours again.', async () => {
-      // The person signs in by hand, straight in the Chrome window.
-      const person = await chromium.connectOverCDP(`http://127.0.0.1:${String(port)}`, { noDefaults: true });
-      const tab = person
-        .contexts()
-        .flatMap((context) => context.pages())
-        .find((candidate) => candidate.url() === base + '/sign-in');
-      assert.ok(tab !== undefined, 'The page the agent left must still be open.');
-      await tab.locator('#password').fill(site.password);
-      await tab.locator('button').click();
-      await tab.waitForURL(base + '/account');
-      await person.close();
+      await signIn(keela, base, site.password);
       // Late enough that Codex is normally already waiting; either order must end the wait.
       handedBack = delay(1_500).then(() => window.locator('#hand-back').click());
     });
@@ -242,6 +295,14 @@ async function main(): Promise<void> {
     assert.match(waited.output, /The browser is yours again\./);
     told.push(...waited.modelInput);
     await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+
+    const { token: renewed } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
+    assert.ok(renewed !== token, 'Handback must issue a fresh credential.');
+    working.process.stdin.end('handed back');
+    const stale = await working.next();
+    await working.finished;
+    assert.equal(typeof stale.stale, 'string');
+    assert.notEqual(stale.stale, 'succeeded', 'Handback must require a new connection with the new credential.');
 
     const confirming = runAgent(connectionFile, cwd, codexHome, 'confirm');
     const confirmed = await confirming.next();
@@ -253,28 +314,30 @@ async function main(): Promise<void> {
     );
     assert.match(String(confirmed.snapshot), /Order confirmed\./);
     assert.deepEqual(site.seen, ['204 /submitted?customer=Ada', '204 /confirmed']);
-    for (const text of [...told, JSON.stringify([ordered, blocked, stopped, confirmed])]) {
+    for (const text of [...told, JSON.stringify([ordered, blocked, stopped, stale, confirmed])]) {
       assert.ok(!text.includes(site.password), 'The password the person typed must not reach Codex.');
-      assert.ok(!text.includes(token), 'The connection token must not reach the model.');
+      assert.ok(!text.includes(token) && !text.includes(renewed), 'The connection token must not reach the model.');
     }
 
     await window.locator('#close-agent-browser').click();
     await status(window, 'The agent browser is closed.');
     assert.equal(existsSync(connectionFile), false);
-    await eventually(async () => !(await listening(port)), 'Chrome has closed', 15_000);
+    await eventually(() => hasExited(pid), 'Chrome has closed', 15_000);
 
     await window.locator('#open-agent-browser').click();
     await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
-    const reopened = chromePort(profile);
-    assert.equal(await listening(reopened), true);
+    const reopened = await chromePid(app);
+    assert.equal(hasExited(reopened), false);
     await app.close();
     app = undefined;
-    await eventually(async () => !(await listening(reopened)), 'quitting keela has closed Chrome', 15_000);
+    await eventually(() => hasExited(reopened), 'quitting keela has closed Chrome', 15_000);
     assert.equal(existsSync(connectionFile), false);
     assert.equal(existsSync(join(keelaData, 'codex-bridge.json')), false);
     console.log('PASS: an agent acted in the agent browser, stopped while the person signed in, and resumed.');
   } finally {
+    if (working?.process.stdin.writable === true) working.process.stdin.end('finished');
     await app?.close();
+    await working?.finished.catch(() => undefined);
     await close(site.server);
     rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

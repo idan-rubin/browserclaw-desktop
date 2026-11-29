@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -42,7 +42,8 @@ async function fixture(t: TestContext, userData?: string): Promise<Fixture> {
     const launched = { stopped: false, quit };
     launches.push(launched);
     return Promise.resolve({
-      port: upstream.port,
+      pid: process.pid,
+      transport: upstream.transport,
       exited,
       stop: () => {
         launched.stopped = true;
@@ -94,7 +95,7 @@ void test('reports whether an agent is connected', async (t) => {
   const { browser, states, connection } = await fixture(t);
   await browser.start();
   const { endpoint, token } = connection();
-  const agent = await openSocket(endpoint, '/devtools/browser/8f1c-browser', handshake(token));
+  const agent = await openSocket(endpoint, '/devtools/browser/keela', handshake(token));
   assert.deepEqual(browser.state(), { ...OPEN, agentConnected: true });
   agent.socket.destroy();
   await eventually(() => states.length === 3, 'the agent is reported gone');
@@ -111,7 +112,7 @@ void test('taking control stops the agent until the browser is handed back', asy
   }, /Open the agent browser first/);
   await browser.start();
   const { endpoint, token, authorized } = connection();
-  const agent = await openSocket(endpoint, '/devtools/browser/8f1c-browser', handshake(token));
+  const agent = await openSocket(endpoint, '/devtools/browser/keela', handshake(token));
 
   browser.takeControl();
   browser.takeControl();
@@ -120,10 +121,31 @@ void test('taking control stops the agent until the browser is handed back', asy
   assert.equal((await request(endpoint, '/json/version', authorized)).status, 423);
 
   browser.handBack();
+  const fresh = connection();
   browser.handBack();
   assert.deepEqual(browser.state(), OPEN);
-  assert.equal((await request(endpoint, '/json/version', authorized)).status, 200);
+  assert.notEqual(fresh.token, token);
+  assert.equal(connection().token, fresh.token);
+  assert.equal((await request(endpoint, '/json/version', authorized)).status, 403);
+  assert.equal((await request(endpoint, '/json/version', fresh.authorized)).status, 200);
   assert.deepEqual(states, [OPEN, { ...OPEN, agentConnected: true }, TAKEN, OPEN]);
+});
+
+void test('keeps control with the person if new credentials cannot be published', async (t) => {
+  const { browser, file, connection } = await fixture(t);
+  await browser.start();
+  const old = connection();
+  browser.takeControl();
+  rmSync(file);
+  mkdirSync(file);
+  assert.throws(() => {
+    browser.handBack();
+  });
+  assert.deepEqual(browser.state(), TAKEN);
+  assert.notEqual((await request(old.endpoint, '/json/version', old.authorized)).status, 200);
+  rmSync(file, { recursive: true });
+  browser.handBack();
+  assert.equal((await request(old.endpoint, '/json/version', connection().authorized)).status, 200);
 });
 
 void test('waiting for control ends when the browser is handed back, closed, or the wait runs out', async (t) => {
@@ -194,6 +216,20 @@ void test('closes when Chrome quits', async (t) => {
   await eventually(() => !browser.busy, 'the browser has finished closing');
   assert.deepEqual(states, [OPEN, CLOSED]);
   assert.equal(existsSync(file), false);
+});
+
+void test('closing still disconnects the agent and stops Chrome if removing the connection file fails', async (t) => {
+  const { browser, file, states, launches, connection } = await fixture(t);
+  await browser.start();
+  const { endpoint, token, authorized } = connection();
+  const agent = await openSocket(endpoint, '/devtools/browser/keela', handshake(token));
+  rmSync(file);
+  mkdirSync(file);
+  await assert.rejects(browser.stop());
+  await agent.closed;
+  assert.deepEqual(states.at(-1), CLOSED);
+  assert.equal(launches[0]?.stopped, true);
+  await assert.rejects(request(endpoint, '/json/version', authorized), { code: 'ECONNREFUSED' });
 });
 
 void test('stays closed when Chrome fails to start', async (t) => {

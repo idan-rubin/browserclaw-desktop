@@ -14,7 +14,7 @@ const BROWSER_CLOSED =
 const USER_HAS_CONTROL =
   'The person has taken control of the agent browser. Do not act in it. Call wait_for_control, and continue once it reports that the browser is yours again.';
 const CONTROL_RETURNED =
-  'The browser is yours again. Reconnect and take a fresh snapshot before acting: the person may have changed the page.';
+  'The browser is yours again. Run await oldBrowser.stop() on each previous browser handle, or start a new Node process. Reread the connection file for the new credential and take a fresh snapshot before acting.';
 const STILL_WAITING = 'The person still has control of the agent browser. Call wait_for_control again.';
 
 interface ToolResult {
@@ -114,11 +114,11 @@ async function browserControl(dir: string, path: string, timeoutMs: number): Pro
   }
 }
 
-function connectInstructions(dir: string): string {
+function connectInstructions(dir: string, introduction: string): string {
   return [
-    'The agent browser is open and yours to use. It is a Chrome window that browserclaw keela owns.',
+    introduction,
     '',
-    'Drive it from a Node script with the browserclaw library (npm install browserclaw):',
+    'Use Node.js 22 or later with npm. Run npm install browserclaw in the script’s project, then use this in an .mjs file.',
     '',
     "import { readFileSync } from 'node:fs';",
     "import { BrowserClaw } from 'browserclaw';",
@@ -130,20 +130,22 @@ function connectInstructions(dir: string): string {
     'await browser.stop(); // disconnects; the window stays open',
     '',
     'Read the token inside the script and keep it out of your messages. The endpoint is on 127.0.0.1, so the script needs local network access.',
-    'If a call fails because the connection closed, the person may have taken control: call browser_status again.',
+    'If a call fails because the connection closed, call browser_status again. The person may have taken control.',
   ].join('\n');
 }
 
 async function browserStatus(dir: string): Promise<ToolResult> {
   const control = await browserControl(dir, '/browser-status', 10_000);
   if (control === 'closed') return done(BROWSER_CLOSED);
-  return done(control === 'user' ? USER_HAS_CONTROL : connectInstructions(dir));
+  return done(
+    control === 'user' ? USER_HAS_CONTROL : connectInstructions(dir, 'The agent browser is open and yours to use.'),
+  );
 }
 
 async function waitForControl(dir: string): Promise<ToolResult> {
   const control = await browserControl(dir, '/wait-for-control', 40_000);
   if (control === 'closed') return done(BROWSER_CLOSED);
-  return done(control === 'user' ? STILL_WAITING : CONTROL_RETURNED);
+  return done(control === 'user' ? STILL_WAITING : connectInstructions(dir, CONTROL_RETURNED));
 }
 
 const NO_ARGUMENTS = { type: 'object', properties: {}, additionalProperties: false };

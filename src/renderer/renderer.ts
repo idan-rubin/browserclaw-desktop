@@ -108,7 +108,7 @@ function initAgentBrowser(): void {
 
   function describe(state: AgentBrowserState): string {
     if (!state.running) return 'The agent browser is closed.';
-    if (state.control === 'user') return 'You have control. Codex is stopped until you hand the browser back.';
+    if (state.control === 'user') return 'You have control. Codex can reconnect after you hand the browser back.';
     return state.agentConnected
       ? 'Codex is connected and can act in this browser.'
       : 'Open. Ask Codex to use the browser with browserclaw keela.';

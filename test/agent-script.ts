@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { BrowserClaw } from 'browserclaw';
 import type { CrawlPage } from 'browserclaw';
@@ -49,13 +50,16 @@ async function main(connectionFile: string, step: string, ...args: string[]): Pr
     const [url] = args;
     if (url === undefined) throw new Error('Usage: work-until-stopped <url>');
     await page.goto(url);
+    await page.click(await ref(page, 'button', 'Check order status'));
     report({ url: await page.url(), snapshot: (await page.snapshot()).snapshot });
     report({
       interrupted: await failure(page.evaluate('new Promise((resolve) => setTimeout(resolve, 60000))')),
       retried: await failure(page.snapshot()),
       reconnected: await failure(connect(connectionFile)),
     });
-    return;
+    // Keep this handle alive through handback and try its next read with its original credentials.
+    await once(process.stdin, 'data');
+    report({ stale: await failure(page.snapshot()) });
   } else if (step === 'confirm') {
     const before = { url: await page.url(), snapshot: (await page.snapshot()).snapshot };
     await page.click(await ref(page, 'button', 'Confirm order'));

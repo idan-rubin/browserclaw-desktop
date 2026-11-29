@@ -25,7 +25,7 @@ Early. What works today:
 
 - **Read a shared page.** Share one signed-in Chrome page with a local Codex CLI session. Codex reads its title and visible text in a background tab, using its own model access. keela asks for no API key.
 - **Agents that act.** Codex attaches through the browserclaw library to a Chrome window that keela owns, so it can click and type as well as read.
-- **Take control and resume.** Step in at any moment. Codex is stopped until you hand the browser back, then continues on the page you left open.
+- **Take control and resume.** Disconnect Codex while you use the window. When you hand it back, Codex makes a new connection and reads the page you left open.
 
 Not built yet:
 
@@ -39,7 +39,7 @@ The [ego(lite) parity review](./docs/ego-lite-parity.md) tracks the remaining ca
 
 There are no releases yet. Every run of the [CI workflow](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml) on `main` uploads an Apple Silicon build as the `browserclaw-mac-arm64` artifact (GitHub sign-in required to download).
 
-You need an Apple Silicon Mac, Chrome 144 or later, and the Codex CLI.
+You need an Apple Silicon Mac, Chrome 144 or later, and the Codex CLI. To let Codex act in the agent browser, you also need Node.js 22 or later, npm, and the browserclaw library in the project that runs the script.
 
 The build is ad-hoc signed for now, so macOS will not open a downloaded copy on a double-click. After moving the app to Applications, either allow it under System Settings → Privacy & Security → Open Anyway, or run:
 
@@ -60,17 +60,17 @@ Each read opens the approved address in a temporary background tab with your exi
 
 ## Let Codex act in a browser
 
-1. Copy the Codex setup command from keela and run it once in your terminal, as above.
-2. In keela, choose **Open agent browser**. keela opens a Chrome window with its own profile, apart from your everyday Chrome. Sign in there to whatever Codex should use.
-3. Start Codex with local network access, then ask it, for example, “Use the browserclaw keela browser to add the report to my reading list.”
+1. Copy the Codex setup command from keela and run it once in your terminal, as above. In the project where you will start Codex, run `npm install browserclaw` so a Node.js script in that project can import the library.
+2. In keela, choose **Open agent browser**. keela opens a Chrome window with its own profile, apart from your everyday Chrome. Choose **Take control** before signing in.
+3. When the page is ready, choose **Hand back to Codex** if you took control. Start Codex with local network access, then ask it, for example, “Use the browserclaw keela browser to add the report to my reading list.”
 
    ```bash
    codex --sandbox workspace-write -c sandbox_workspace_write.network_access=true
    ```
 
-   Codex drives the window from a script it writes with the [browserclaw](https://github.com/idan-rubin/browserclaw) library. The script reaches keela on `127.0.0.1`, which Codex's sandbox blocks unless network access is on.
+   Codex drives the window from a script it writes with the [browserclaw](https://github.com/idan-rubin/browserclaw) library. The command enables network access throughout Codex’s workspace-write sandbox, including the script’s connection to keela on `127.0.0.1`.
 
-4. Choose **Take control** whenever you want the browser to yourself, to sign in or to correct a step. Codex is cut off, even in the middle of an action, and kept out until you choose **Hand back to Codex**. It then carries on with the page you left open. Codex does not see what you type while you have control; after you hand back, it can read whatever the page shows.
+4. Choose **Take control** whenever you want the browser to yourself, to sign in or to correct a step. keela disconnects agent clients, revokes their credential, and blocks new connections while you have control. Work already started in the page can still finish, including a form submission or a timer. When you choose **Hand back to Codex**, Codex reads a new credential, connects again, and takes a fresh snapshot. It can then see what the page shows.
 5. **Close agent browser** or quit keela to end access.
 
 ## Run from source
@@ -95,7 +95,7 @@ npm run build && npm test
 The end-to-end tests launch the real app and drive Codex through a local model fixture, so they need the Codex CLI and Chrome but no account:
 
 - `npm run test:codex` shares a signed-in report from a disposable Chrome profile and has Codex read it.
-- `npm run test:agent` opens the agent browser, has an agent place an order with the browserclaw library, takes control while a person signs in, hands back, and checks that the agent resumes on the same page without ever receiving the password.
+- `npm run test:agent` opens the agent browser, uses a BrowserClaw script to place an order, then takes control while a simulated person signs in. It checks that work already started in the page can finish, the old script loses access, and a fresh connection resumes on the same page. The test checks captured Codex inputs and script output for the password and connection tokens.
 
 On Linux, run them under a display: `xvfb-run -a npm run test:agent`. To test a packaged build, point them at the binary:
 
@@ -115,8 +115,7 @@ npm run dist:mac   # release/browserclaw-<version>-arm64.dmg and .zip
 
 - **The page** that draws the UI has no Node access. It runs sandboxed with context isolation and can only call the handful of functions in [`src/shared/api.ts`](./src/shared/api.ts).
 - **The Codex connection** exists only while a page is shared or the agent browser is open. It listens on `127.0.0.1`, on a port picked when it opens, and accepts only requests carrying a token generated at that moment. The port and token sit in a file only your user can read.
-- **The agent browser** is Chrome, started by keela on its own profile. An agent reaches it through a second address on `127.0.0.1` that keela serves, with its own token, and keela passes the traffic on to Chrome. That is where **Take control** acts: keela closes the agent's connections and refuses new ones until you hand back. The address and token sit in `agent-browser.json`, readable only by your user, and the agent's script reads them there, so the token stays out of the model's input.
-- **What take control does not cover.** Chrome's own debugging port is open on `127.0.0.1` without a token while the agent browser runs; Chrome offers no way to protect it. Take control stops an agent that connects the way keela tells it to. It is not a barrier against other software running under your account.
+- **The agent browser** runs Chrome with its own profile. Chrome exchanges debugging messages with keela through a private pipe. The agent connects to keela’s authenticated address on `127.0.0.1`. Its script reads the address and current token from `agent-browser.json`, a file readable only by your user. Taking control ends existing client sessions. Handing back issues a fresh token.
 - **App data** lives in the OS app-data folder (`~/Library/Application Support/browserclaw` on macOS), including the agent browser's profile. keela does not store the pages Codex reads.
 
 ## Layout

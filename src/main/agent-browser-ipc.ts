@@ -10,7 +10,7 @@ const HOLDER = 'agent-browser';
 async function launch(userData: string): Promise<AgentChrome> {
   const testing = process.env.BROWSERCLAW_KEELA_TEST === '1';
   const fixture = testing ? (process.env.BROWSERCLAW_TEST_CHROME_EXECUTABLE ?? '') : '';
-  return launchAgentChrome({
+  const chrome = await launchAgentChrome({
     executable: fixture !== '' ? fixture : findChrome(),
     profile: join(userData, 'agent-browser-profile'),
     extraArgs: testing
@@ -23,6 +23,15 @@ async function launch(userData: string): Promise<AgentChrome> {
         ]
       : [],
   });
+  if (testing) {
+    // The E2E harness drives the person's window through Electron's main-process test session.
+    const main = globalThis as typeof globalThis & { __keelaTestAgentChrome?: AgentChrome };
+    main.__keelaTestAgentChrome = chrome;
+    void chrome.exited.then(() => {
+      if (main.__keelaTestAgentChrome === chrome) delete main.__keelaTestAgentChrome;
+    });
+  }
+  return chrome;
 }
 
 // Returns the work to finish before quitting, if there is any.
@@ -30,23 +39,26 @@ export function registerAgentBrowser(bridge: CodexBridge): () => Promise<void> |
   const userData = app.getPath('userData');
   const browser = new AgentBrowser(
     userData,
-    () => launch(userData),
+    async () => {
+      await bridge.hold(HOLDER);
+      try {
+        const chrome = await launch(userData);
+        void chrome.exited.then(() => bridge.release(HOLDER)).catch(() => undefined);
+        return chrome;
+      } catch (error) {
+        await bridge.release(HOLDER);
+        throw error;
+      }
+    },
     (state) => {
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send('agent-browser:state', state);
-      if (!state.running) void bridge.release(HOLDER).catch(() => undefined);
     },
   );
   for (const [path, route] of Object.entries(browser.routes())) bridge.route(path, route);
 
   ipcMain.handle('agent-browser:get-state', () => browser.state());
   ipcMain.handle('agent-browser:open', async () => {
-    await bridge.hold(HOLDER);
-    try {
-      await browser.start();
-    } catch (error) {
-      await bridge.release(HOLDER);
-      throw error;
-    }
+    await browser.start();
     return browser.state();
   });
   ipcMain.handle('agent-browser:close', async () => {

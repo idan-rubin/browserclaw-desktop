@@ -1,31 +1,65 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { WebSocket } from 'ws';
 import { AgentGateway, USER_HAS_CONTROL } from '../src/main/agent-gateway';
+import type { AgentEndpoint } from '../src/main/agent-gateway';
 import { eventually } from './eventually';
-import { fakeChrome, handshake, openSocket, request, SOCKET_KEY } from './fake-chrome';
+import { fakeChrome, handshake, openSocket, request } from './fake-chrome';
 import type { FakeChrome } from './fake-chrome';
 
-interface Fixture {
+const BROWSER_PATH = '/devtools/browser/keela';
+
+interface Fixture extends AgentEndpoint {
   chrome: FakeChrome;
   gateway: AgentGateway;
-  endpoint: string;
-  token: string;
   authorized: Record<string, string>;
-  // Every value of `gateway.connected` reported through the change callback.
   changes: boolean[];
 }
 
 async function fixture(t: TestContext): Promise<Fixture> {
   const chrome = await fakeChrome();
   const changes: boolean[] = [];
-  const gateway = new AgentGateway(chrome.port, () => changes.push(gateway.connected));
+  const gateway = new AgentGateway(chrome.transport, () => changes.push(gateway.connected));
   t.after(async () => {
     await gateway.stop();
     await chrome.close();
   });
   const { endpoint, token } = await gateway.start();
   return { chrome, gateway, endpoint, token, authorized: { authorization: 'Bearer ' + token }, changes };
+}
+
+function restore(gateway: AgentGateway): AgentEndpoint {
+  let fresh: AgentEndpoint | undefined;
+  gateway.unlock((credentials) => {
+    fresh = credentials;
+  });
+  assert.ok(fresh);
+  return fresh;
+}
+
+function eventGate(): { wait: Promise<void>; release(): void } {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { wait, release };
+}
+
+async function connect(endpoint: string, path: string, token: string): Promise<WebSocket> {
+  const socket = new WebSocket(endpoint.replace('http:', 'ws:') + path, {
+    headers: { Authorization: 'Bearer ' + token },
+  });
+  await once(socket, 'open', { signal: AbortSignal.timeout(5000) });
+  return socket;
+}
+
+async function sendCommand(socket: WebSocket, id: number, method: string): Promise<unknown> {
+  const replied = once(socket, 'message', { signal: AbortSignal.timeout(5000) });
+  socket.send(JSON.stringify({ id, method }));
+  const [reply] = (await replied) as [Buffer];
+  return JSON.parse(reply.toString('utf8')) as unknown;
 }
 
 void test('discovery answers only the token holder on the local address', async (t) => {
@@ -50,184 +84,263 @@ void test('discovery answers only the token holder on the local address', async 
   assert.equal((await request(endpoint, '/json/version', authorized)).status, 200);
 });
 
-void test('discovery advertises sockets on the gateway and hides Chrome', async (t) => {
-  const { chrome, endpoint, authorized } = await fixture(t);
-  const gatewayHost = new URL(endpoint).host;
+void test('discovery advertises the private Chrome through the gateway', async (t) => {
+  const { endpoint, authorized } = await fixture(t);
+  const socketBase = endpoint.replace('http:', 'ws:');
   for (const path of ['/json/version', '/json/version/']) {
     const version = await request(endpoint, path, authorized);
-    assert.deepEqual(JSON.parse(version.body), {
-      Browser: 'Chrome/153.0.0.0',
-      'Protocol-Version': '1.3',
-      webSocketDebuggerUrl: `ws://${gatewayHost}/devtools/browser/8f1c-browser`,
-    });
+    assert.equal(version.status, 200);
+    const metadata = JSON.parse(version.body) as Record<string, unknown>;
+    assert.equal(metadata.Browser, 'Chrome/153.0.0.0');
+    assert.equal(metadata['Protocol-Version'], '1.3');
+    assert.equal(metadata.webSocketDebuggerUrl, socketBase + BROWSER_PATH);
   }
   const list = await request(endpoint, '/json/list', authorized);
   assert.equal(list.status, 200);
-  assert.deepEqual(JSON.parse(list.body), [
-    {
-      id: 'PAGE1',
-      type: 'page',
-      title: 'Example',
-      url: 'https://example.org/',
-      webSocketDebuggerUrl: `ws://${gatewayHost}/devtools/page/PAGE1`,
-    },
-    { id: 'WORKER', type: 'service_worker' },
-    { id: 'BARE', type: 'other' },
-  ]);
-  assert.ok(!list.body.includes(String(chrome.port)), 'Discovery must not reveal the port Chrome listens on.');
+  const entries = JSON.parse(list.body) as Record<string, unknown>[];
+  assert.ok(
+    entries.some(
+      (entry) =>
+        entry.id === 'PAGE1' &&
+        entry.type === 'page' &&
+        entry.title === 'Example' &&
+        entry.url === 'https://example.org/' &&
+        entry.webSocketDebuggerUrl === socketBase + '/devtools/page/PAGE1',
+    ),
+  );
 });
 
-void test('discovery reports a gateway error when Chrome misbehaves', async (t) => {
+void test('discovery reports a gateway error when Chrome cannot answer', async (t) => {
   const { chrome, endpoint, authorized } = await fixture(t);
-  for (const reply of [
-    { status: 500, body: '{}' },
-    { status: 200, body: 'not json' },
-    { status: 200, body: '"text"' },
-    { status: 200, body: '[1]' },
-    { status: 200, body: JSON.stringify({ padding: 'x'.repeat(1024 * 1024) }) },
-  ]) {
-    chrome.discovery = reply;
-    assert.equal((await request(endpoint, '/json/version', authorized)).status, 502);
-  }
   await chrome.close();
   assert.equal((await request(endpoint, '/json/version', authorized)).status, 502);
 });
 
-void test('a socket relays bytes both ways and forwards only the handshake', async (t) => {
-  const { chrome, gateway, endpoint, token, changes } = await fixture(t);
+void test('discovery refuses malformed target lists and oversized replies', async (t) => {
+  const { chrome, endpoint, authorized } = await fixture(t);
+  for (const reply of [
+    {},
+    { targetInfos: [null] },
+    { targetInfos: [{ type: 'page' }] },
+    { targetInfos: [{ targetId: 'PAGE1', title: 't'.repeat(1024 * 1024) }] },
+  ]) {
+    const query = t.mock.method(chrome.transport, 'query', () => Promise.resolve(reply));
+    assert.equal((await request(endpoint, '/json/list', authorized)).status, 502);
+    query.mock.restore();
+  }
+});
+
+void test('a target that closed before attachment returns a gateway error', async (t) => {
+  const { chrome, endpoint, token, gateway } = await fixture(t);
+  const gone = await openSocket(endpoint, '/devtools/page/GONE', handshake(token));
+  assert.equal(gone.status, 'HTTP/1.1 502 Bad Gateway');
+  await gone.closed;
+  assert.equal(chrome.active.size, 0);
   assert.equal(gateway.connected, false);
-  const agent = await openSocket(
-    endpoint,
-    '/devtools/browser/8f1c-browser',
-    { ...handshake(token), Cookie: 'session=1', 'Sec-WebSocket-Extensions': 'permessage-deflate' },
-    'first',
-  );
-  assert.equal(agent.status, 'HTTP/1.1 101 Switching Protocols');
-  assert.equal(await agent.read(10), 'echo:first');
-  agent.socket.write('second');
-  assert.equal(await agent.read(21), 'echo:firstecho:second');
-  assert.equal(gateway.connected, true);
-  assert.deepEqual(changes, [true]);
-  assert.deepEqual(chrome.upgrades, [
-    {
-      url: '/devtools/browser/8f1c-browser',
-      headers: {
-        host: `127.0.0.1:${String(chrome.port)}`,
-        upgrade: 'websocket',
-        connection: 'Upgrade',
-        'sec-websocket-key': SOCKET_KEY,
-        'sec-websocket-version': '13',
-      },
-    },
-  ]);
-
-  agent.socket.destroy();
-  await eventually(() => !gateway.connected, 'the gateway notices the agent left');
-  assert.deepEqual(changes, [true, false]);
 });
 
-void test('a socket closes when Chrome closes it', async (t) => {
-  const { chrome, gateway, endpoint, token, changes } = await fixture(t);
-  const agent = await openSocket(endpoint, '/devtools/page/PAGE1', handshake(token));
-  assert.equal(gateway.connected, true);
-  chrome.dropSockets();
-  await agent.closed;
-  await eventually(() => !gateway.connected, 'the gateway notices Chrome left');
-  assert.deepEqual(changes, [true, false]);
-});
-
-void test('a socket Chrome refuses never counts as connected', async (t) => {
-  const { gateway, endpoint, token, changes } = await fixture(t);
-  const agent = await openSocket(endpoint, '/devtools/page/GONE', handshake(token));
-  assert.equal(agent.status, 'HTTP/1.1 404 Not Found');
-  await agent.closed;
-  assert.equal(gateway.connected, false);
-  assert.deepEqual(changes, []);
-});
-
-void test('a socket is refused without the token, a known path or a valid handshake', async (t) => {
+void test('an unusable command ends only that client session', async (t) => {
   const { chrome, endpoint, token } = await fixture(t);
-  const path = '/devtools/browser/8f1c-browser';
-  const valid = handshake(token);
-  const refusals: [string, string, Record<string, string>][] = [
-    ['HTTP/1.1 403 Forbidden', path, { ...valid, Authorization: 'Bearer wrong' }],
-    ['HTTP/1.1 403 Forbidden', path, { ...valid, Origin: 'https://example.org' }],
-    ['HTTP/1.1 403 Forbidden', path, { ...valid, Host: 'localhost' }],
-    ['HTTP/1.1 404 Not Found', '/devtools/inspector.html', valid],
-    ['HTTP/1.1 404 Not Found', path + '/../x', valid],
-    ['HTTP/1.1 400 Bad Request', path, { ...valid, 'Sec-WebSocket-Key': 'short' }],
-    ['HTTP/1.1 400 Bad Request', path, { ...valid, 'Sec-WebSocket-Version': '8' }],
-    ['HTTP/1.1 400 Bad Request', path, { Authorization: valid.Authorization ?? '' }],
-  ];
-  for (const [status, target, headers] of refusals) {
-    const refused = await openSocket(endpoint, target, headers);
-    assert.equal(refused.status, status);
+  const other = await connect(endpoint, BROWSER_PATH, token);
+  for (const command of [Buffer.from('binary'), 'incomplete JSON']) {
+    const client = await connect(endpoint, BROWSER_PATH, token);
+    const closed = once(client, 'close', { signal: AbortSignal.timeout(5000) });
+    client.send(command);
+    await closed;
+    assert.equal(chrome.active.size, 1);
+  }
+  assert.deepEqual(await sendCommand(other, 3, 'Page.enable'), { id: 3, result: { command: 'Page.enable' } });
+  other.close();
+});
+
+void test('browser and page clients can send their first command immediately after the handshake', async (t) => {
+  const { chrome, gateway, endpoint, token, changes } = await fixture(t);
+  for (const [path, target] of [
+    [BROWSER_PATH, undefined],
+    ['/devtools/page/PAGE1', 'PAGE1'],
+  ] as const) {
+    const client = await connect(endpoint, path, token);
+    assert.deepEqual(await sendCommand(client, 1, 'Runtime.enable'), { id: 1, result: { command: 'Runtime.enable' } });
+    assert.deepEqual(await sendCommand(client, 2, 'Runtime.disable'), {
+      id: 2,
+      result: { command: 'Runtime.disable' },
+    });
+    assert.equal(gateway.connected, true);
+    assert.equal(chrome.targets.at(-1), target);
+    client.close();
+    await eventually(() => !gateway.connected && chrome.active.size === 0, 'disconnecting detaches the session');
+  }
+  assert.deepEqual(changes, [true, false, true, false]);
+});
+
+void test('Chrome shutdown closes its WebSocket clients', async (t) => {
+  const { chrome, gateway, endpoint, token } = await fixture(t);
+  const client = await connect(endpoint, BROWSER_PATH, token);
+  const ended = once(client, 'close');
+  await chrome.close();
+  await ended;
+  await eventually(() => !gateway.connected, 'Chrome left');
+});
+
+void test('a socket requires the token, a supported path and a valid handshake', async (t) => {
+  const { chrome, endpoint, token } = await fixture(t);
+  const headers = handshake(token);
+  for (const [code, path, fields] of [
+    [403, BROWSER_PATH, { ...headers, Authorization: 'Bearer wrong' }],
+    [403, BROWSER_PATH, { ...headers, Origin: 'https://example.org' }],
+    [403, BROWSER_PATH, { ...headers, Host: 'localhost' }],
+    [404, '/devtools/inspector.html', headers],
+    [404, BROWSER_PATH + '/../x', headers],
+    [400, BROWSER_PATH, { ...headers, 'Sec-WebSocket-Key': 'short' }],
+    [400, BROWSER_PATH, { ...headers, 'Sec-WebSocket-Version': '7' }],
+  ] as const) {
+    const refused = await openSocket(endpoint, path, fields);
+    assert.ok(refused.status.startsWith('HTTP/1.1 ' + String(code)), refused.status);
     await refused.closed;
   }
-  assert.deepEqual(chrome.upgrades, []);
+  assert.equal(chrome.active.size, 0);
 });
 
-void test('taking control drops the agent and refuses it until control returns', async (t) => {
-  const { chrome, gateway, endpoint, token, authorized, changes } = await fixture(t);
-  const path = '/devtools/browser/8f1c-browser';
-  const first = await openSocket(endpoint, path, handshake(token));
-  const second = await openSocket(endpoint, '/devtools/page/PAGE1', handshake(token));
-  assert.equal(gateway.connected, true);
-
+void test('taking control drops every session and handback grants only the newly published token', async (t) => {
+  const { chrome, gateway, endpoint, token, authorized } = await fixture(t);
+  gateway.unlock(() => assert.fail('Already handed back.'));
+  const clients = await Promise.all([
+    connect(endpoint, BROWSER_PATH, token),
+    connect(endpoint, '/devtools/page/PAGE1', token),
+  ]);
+  const ended = clients.map((client) => once(client, 'close'));
   gateway.lock();
   assert.equal(gateway.connected, false);
-  await Promise.all([first.closed, second.closed]);
-  assert.deepEqual(changes, [true, true, false]);
+  await Promise.all(ended);
+  assert.equal(chrome.active.size, 0);
   const refused = await request(endpoint, '/json/version', authorized);
   assert.equal(refused.status, 423);
   assert.deepEqual(JSON.parse(refused.body), { error: USER_HAS_CONTROL });
-  const refusedSocket = await openSocket(endpoint, path, handshake(token));
+  const refusedSocket = await openSocket(endpoint, BROWSER_PATH, handshake(token));
   assert.equal(refusedSocket.status, 'HTTP/1.1 423 Locked');
   await refusedSocket.closed;
-  assert.equal(chrome.upgrades.length, 2);
   assert.equal((await request(endpoint, '/json/version', {})).status, 403);
 
-  gateway.lock();
-  gateway.unlock();
-  assert.equal((await request(endpoint, '/json/version', authorized)).status, 200);
-  const resumed = await openSocket(endpoint, path, handshake(token), 'again');
-  assert.equal(await resumed.read(10), 'echo:again');
-  assert.equal(gateway.connected, true);
-  resumed.socket.destroy();
+  assert.throws(() => {
+    gateway.unlock(() => {
+      throw new Error('File unavailable.');
+    });
+  }, /File unavailable/);
+  assert.notEqual((await request(endpoint, '/json/version', authorized)).status, 200);
+  const fresh = restore(gateway);
+  assert.equal(fresh.endpoint, endpoint);
+  assert.notEqual(fresh.token, token);
+  assert.equal((await request(endpoint, '/json/version', authorized)).status, 403);
+  const old = await openSocket(endpoint, BROWSER_PATH, handshake(token));
+  assert.equal(old.status, 'HTTP/1.1 403 Forbidden');
+  await old.closed;
+  const client = await connect(endpoint, BROWSER_PATH, fresh.token);
+  assert.deepEqual(await sendCommand(client, 1, 'Page.enable'), { id: 1, result: { command: 'Page.enable' } });
+  client.close();
 });
 
-void test('taking control refuses a discovery request that is already waiting on Chrome', async (t) => {
-  const { chrome, gateway, endpoint, authorized } = await fixture(t);
-  let release = (): void => undefined;
-  chrome.discovery = {
-    status: 200,
-    body: '{}',
-    hold: new Promise<void>((resolve) => {
-      release = resolve;
-    }),
-  };
-  const pending = request(endpoint, '/json/version', authorized);
-  await eventually(() => chrome.discovery === undefined, 'Chrome receives the request');
+void test('a pending discovery cannot return data across a takeover or handback', async (t) => {
+  const { chrome, gateway, endpoint, token } = await fixture(t);
+  let current = token;
+  for (const handBackBeforeReply of [false, true]) {
+    const queried = eventGate();
+    const resume = eventGate();
+    const query = chrome.transport.query.bind(chrome.transport);
+    const mock = t.mock.method(chrome.transport, 'query', async (method: 'Target.getTargets') => {
+      queried.release();
+      await resume.wait;
+      return query(method);
+    });
+    const pending = request(endpoint, '/json/list', { authorization: 'Bearer ' + current });
+    await queried.wait;
+    gateway.lock();
+    if (handBackBeforeReply) current = restore(gateway).token;
+    resume.release();
+    const reply = await pending;
+    assert.ok(reply.status === 423 || reply.status === 403);
+    assert.ok(!reply.body.includes('PAGE1'));
+    mock.mock.restore();
+    if (!handBackBeforeReply) current = restore(gateway).token;
+  }
+});
+
+void test('attachments completing after takeover cannot join the next session', async (t) => {
+  const { chrome, gateway, endpoint, token } = await fixture(t);
+  const attaching = eventGate();
+  const resume = eventGate();
+  const attached = eventGate();
+  const connectPipe = chrome.transport.connect.bind(chrome.transport);
+  t.mock.method(chrome.transport, 'connect', async (...args: Parameters<typeof connectPipe>) => {
+    attaching.release();
+    await resume.wait;
+    const session = await connectPipe(...args);
+    attached.release();
+    return session;
+  });
+  const stale = openSocket(endpoint, BROWSER_PATH, handshake(token)).then(
+    async (socket) => {
+      await socket.closed;
+    },
+    () => undefined,
+  );
+  await attaching.wait;
   gateway.lock();
-  release();
-  assert.equal((await pending).status, 423);
+  const fresh = restore(gateway);
+  resume.release();
+  await Promise.all([attached.wait, stale]);
+  await eventually(() => !gateway.connected && chrome.active.size === 0, 'the superseded session is detached');
+  const current = await connect(endpoint, BROWSER_PATH, fresh.token);
+  assert.deepEqual(await sendCommand(current, 1, 'Page.enable'), { id: 1, result: { command: 'Page.enable' } });
+  current.close();
+});
+
+void test('a delayed event from the detached session cannot reach the new agent', async (t) => {
+  const { chrome, gateway, endpoint, token } = await fixture(t);
+  let emitOld: ((text: string) => void) | undefined;
+  const connectPipe = chrome.transport.connect.bind(chrome.transport);
+  const hook = t.mock.method(chrome.transport, 'connect', (...args: Parameters<typeof connectPipe>) => {
+    [emitOld] = args;
+    return connectPipe(...args);
+  });
+  const original = await connect(endpoint, BROWSER_PATH, token);
+  const ended = once(original, 'close');
+  gateway.lock();
+  await ended;
+  hook.mock.restore();
+  const fresh = restore(gateway);
+  const resumed = await connect(endpoint, BROWSER_PATH, fresh.token);
+  assert.ok(emitOld);
+  emitOld(JSON.stringify({ method: 'Page.loadEventFired' }));
+  assert.deepEqual(await sendCommand(resumed, 1, 'Page.enable'), { id: 1, result: { command: 'Page.enable' } });
+  resumed.close();
+});
+
+void test('closing the gateway while a target attachment fails leaves no session or listener', async (t) => {
+  const { chrome, gateway, endpoint, token } = await fixture(t);
+  const attaching = eventGate();
+  const finish = eventGate();
+  t.mock.method(chrome.transport, 'connect', async () => {
+    attaching.release();
+    await finish.wait;
+    throw new Error('Chrome closed during attach.');
+  });
+  const interrupted = openSocket(endpoint, BROWSER_PATH, handshake(token));
+  const ended = assert.rejects(interrupted, /closed before the handshake/);
+  await attaching.wait;
+  await gateway.stop();
+  finish.release();
+  await ended;
+  assert.equal(gateway.connected, false);
+  assert.equal(chrome.active.size, 0);
 });
 
 void test('stopping closes every socket and the listener', async (t) => {
-  const { gateway, endpoint, token, authorized, changes } = await fixture(t);
+  const { gateway, endpoint, token, authorized } = await fixture(t);
   await assert.rejects(gateway.start(), /already open/);
-  const agent = await openSocket(endpoint, '/devtools/browser/8f1c-browser', handshake(token));
+  const agent = await connect(endpoint, BROWSER_PATH, token);
+  const ended = once(agent, 'close');
   const stopping = gateway.stop();
   assert.equal(gateway.connected, false);
-  await Promise.all([stopping, gateway.stop(), agent.closed]);
-  assert.deepEqual(changes, [true, false]);
+  await Promise.all([stopping, gateway.stop(), ended]);
   await assert.rejects(request(endpoint, '/json/version', authorized), { code: 'ECONNREFUSED' });
-});
-
-void test('a socket opened while Chrome is gone closes quietly', async (t) => {
-  const { chrome, gateway, endpoint, token, changes } = await fixture(t);
-  await chrome.close();
-  await assert.rejects(openSocket(endpoint, '/devtools/browser/8f1c-browser', handshake(token)), /closed first/);
-  assert.equal(gateway.connected, false);
-  assert.deepEqual(changes, []);
 });

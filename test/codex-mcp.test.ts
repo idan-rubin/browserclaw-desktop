@@ -196,6 +196,7 @@ void test('browser_status tells Codex how to connect, or who has control', async
   assert.ok(instructions.includes(`readFileSync(${JSON.stringify(join(dir, 'agent-browser.json'))}, 'utf8')`));
   assert.ok(instructions.includes('await BrowserClaw.connect(endpoint, { authToken: token })'));
   assert.ok(instructions.includes('keep it out of your messages'));
+  assert.ok(instructions.includes('Node.js 22 or later with npm'));
 
   state = { running: true, control: 'user', agentConnected: false };
   assert.match(
@@ -219,7 +220,10 @@ void test('wait_for_control reports when the browser is handed back', async (t) 
     isError: false,
   });
   state = { running: true, control: 'agent', agentConnected: false };
-  assert.match((await call(dir, 'wait_for_control')).text ?? '', /^The browser is yours again\./);
+  const resumed = (await call(dir, 'wait_for_control')).text ?? '';
+  assert.match(resumed, /^The browser is yours again\./);
+  assert.ok(resumed.includes('take a fresh snapshot'));
+  assert.ok(resumed.includes(join(dir, 'agent-browser.json')));
   state = { running: false };
   assert.deepEqual(await call(dir, 'wait_for_control'), { text: BROWSER_CLOSED, isError: false });
 });

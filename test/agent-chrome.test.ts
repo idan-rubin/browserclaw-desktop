@@ -9,16 +9,24 @@ import { eventually } from './eventually';
 
 // Stands in for the Chrome binary. Its file name selects how it misbehaves.
 const FAKE_CHROME = `
-const { writeFileSync } = require('node:fs');
+const { createReadStream, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const behaviour = process.argv[1].split('-').pop();
 const profile = process.argv.find((arg) => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
-const publish = (text) => writeFileSync(join(profile, 'DevToolsActivePort'), text);
+const reader = createReadStream('', { fd: 3 });
+let incoming = '';
+reader.on('data', (chunk) => {
+  incoming += chunk.toString();
+  let end;
+  while ((end = incoming.indexOf('\\0')) !== -1) {
+    const {id} = JSON.parse(incoming.slice(0, end));
+    incoming = incoming.slice(end + 1);
+    if (behaviour !== 'silent') writeFileSync(4, JSON.stringify({id, result: {product: 'Fake Chrome'}}) + '\\0');
+  }
+});
 writeFileSync(join(profile, 'launch.json'), JSON.stringify({ pid: process.pid, args: process.argv.slice(2) }));
 if (behaviour === 'exits') process.exit(0);
 if (behaviour === 'stubborn') process.on('SIGTERM', () => writeFileSync(join(profile, 'asked-to-stop'), ''));
-if (behaviour === 'garbled') publish('45');
-if (behaviour !== 'silent') setTimeout(() => publish('45678\\n/devtools/browser/8f1c-browser'), 100);
 setInterval(() => undefined, 1000);
 `;
 
@@ -45,16 +53,17 @@ function alive(pid: number): boolean {
   }
 }
 
-void test('launches Chrome on its own profile and reports the port it publishes', async (t) => {
+void test('launches Chrome on its own profile with only inherited pipes for debugging', async (t) => {
   const { executable, profile } = fixture(t, 'ready');
   mkdirSync(profile);
-  writeFileSync(join(profile, 'DevToolsActivePort'), '1\n/devtools/browser/left-by-an-earlier-run');
   const chrome = await launchAgentChrome({ executable, profile, extraArgs: ['--use-mock-keychain'] });
-  assert.equal(chrome.port, 45678);
+  assert.deepEqual(await chrome.transport.query('Browser.getVersion'), { product: 'Fake Chrome' });
   const { pid, args } = launched(profile);
+  assert.equal(chrome.pid, pid);
+  assert.equal(existsSync(join(profile, 'DevToolsActivePort')), false);
   assert.deepEqual(args, [
     `--user-data-dir=${profile}`,
-    '--remote-debugging-port=0',
+    '--remote-debugging-pipe',
     '--no-first-run',
     '--no-default-browser-check',
     '--use-mock-keychain',
@@ -66,11 +75,10 @@ void test('launches Chrome on its own profile and reports the port it publishes'
   assert.ok(!alive(pid));
 });
 
-void test('creates a private profile and waits for a complete port file', async (t) => {
-  const { executable, profile } = fixture(t, 'garbled');
+void test('creates a private profile', async (t) => {
+  const { executable, profile } = fixture(t, 'ready');
   const chrome = await launchAgentChrome({ executable, profile });
   t.after(() => chrome.stop());
-  assert.equal(chrome.port, 45678);
   if (process.platform !== 'win32') assert.equal(statSync(profile).mode & 0o777, 0o700);
 });
 
@@ -84,10 +92,10 @@ void test('reports when Chrome quits on its own', async (t) => {
 
 void test('fails when Chrome closes before it is ready', async (t) => {
   const { executable, profile } = fixture(t, 'exits');
-  await assert.rejects(launchAgentChrome({ executable, profile }), /Chrome closed before the agent browser was ready/);
+  await assert.rejects(launchAgentChrome({ executable, profile }), /Quit any remaining agent browser instance/);
   await assert.rejects(
     launchAgentChrome({ executable: executable + '-missing', profile }),
-    /Chrome closed before the agent browser was ready/,
+    /Chrome could not be started/,
   );
 });
 
@@ -95,7 +103,7 @@ void test('stops a Chrome that never becomes ready', async (t) => {
   const { executable, profile } = fixture(t, 'silent');
   await assert.rejects(
     launchAgentChrome({ executable, profile, startupTimeoutMs: 400 }),
-    /Chrome took too long to open the agent browser/,
+    /Chrome did not become ready/,
   );
   assert.ok(!alive(launched(profile).pid));
 });

@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
+import { ChromePipe } from './chrome-transport';
+import type { ChromeTransport } from './chrome-transport';
 
 const MAC_CHROME = 'Google Chrome.app/Contents/MacOS/Google Chrome';
-const POLL_MS = 50;
 
 export interface ChromeLaunch {
   executable: string;
@@ -16,7 +18,8 @@ export interface ChromeLaunch {
 }
 
 export interface AgentChrome {
-  port: number;
+  readonly pid: number;
+  readonly transport: ChromeTransport;
   exited: Promise<void>;
   stop(): Promise<void>;
 }
@@ -34,18 +37,6 @@ export function findChrome(
   return found;
 }
 
-function publishedPort(profile: string): number | undefined {
-  let published: string;
-  try {
-    published = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8');
-  } catch {
-    return undefined;
-  }
-  const [port, path] = published.trim().split('\n');
-  if (port === undefined || path === undefined || !/^\d{1,5}$/.test(port)) return undefined;
-  return Number(port);
-}
-
 export async function launchAgentChrome({
   executable,
   profile,
@@ -54,18 +45,17 @@ export async function launchAgentChrome({
   stopTimeoutMs = 5_000,
 }: ChromeLaunch): Promise<AgentChrome> {
   mkdirSync(profile, { recursive: true, mode: 0o700 });
-  rmSync(join(profile, 'DevToolsActivePort'), { force: true });
   const chrome = spawn(
     executable,
     [
       `--user-data-dir=${profile}`,
-      '--remote-debugging-port=0',
+      '--remote-debugging-pipe',
       '--no-first-run',
       '--no-default-browser-check',
       ...extraArgs,
       'about:blank',
     ],
-    { stdio: 'ignore' },
+    { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] },
   );
   const life = { over: false };
   const exited = new Promise<void>((resolve) => {
@@ -76,8 +66,20 @@ export async function launchAgentChrome({
     chrome.once('exit', end);
     chrome.once('error', end);
   });
+  // A failed spawn reports its error asynchronously and has no process to signal.
+  const pid = chrome.pid;
+  if (pid === undefined) {
+    await exited;
+    throw new Error('Google Chrome could not be started. Check that it is installed and try again.');
+  }
 
-  async function stop(): Promise<void> {
+  let stopping: Promise<void> | undefined;
+  function stop(): Promise<void> {
+    stopping ??= shutdown();
+    return stopping;
+  }
+
+  async function shutdown(): Promise<void> {
     if (!life.over) chrome.kill('SIGTERM');
     const patience = new AbortController();
     try {
@@ -89,20 +91,20 @@ export async function launchAgentChrome({
     await exited;
   }
 
-  const deadline = Date.now() + startupTimeoutMs;
-  for (;;) {
-    const port = publishedPort(profile);
-    if (port !== undefined && !life.over) return { port, exited, stop };
-    if (life.over) {
-      // A second Chrome on the same profile hands off to the first one and exits.
-      throw new Error(
-        'Chrome closed before the agent browser was ready. If an agent browser window is still open, close it and try again.',
-      );
-    }
-    if (Date.now() >= deadline) {
-      await stop();
-      throw new Error('Chrome took too long to open the agent browser. Try again.');
-    }
-    await delay(POLL_MS);
+  // Chrome reads fd 3 and writes fd 4. These inherited pipes have no address another process can dial.
+  const transport = new ChromePipe(chrome.stdio[4] as Readable, chrome.stdio[3] as Writable, () => {
+    void stop();
+  });
+  void exited.then(() => {
+    transport.close();
+  });
+  try {
+    await transport.query('Browser.getVersion', startupTimeoutMs);
+    return { pid, transport, exited, stop };
+  } catch (error) {
+    await stop();
+    throw new Error('Chrome did not become ready. Quit any remaining agent browser instance and try again.', {
+      cause: error,
+    });
   }
 }
