@@ -22,16 +22,19 @@ The app is an Electron shell. It starts the agent service as a child process on 
 Early. What works today:
 
 - Start a task with a prompt and an optional start page. The agent drives a visible Chrome window.
-- Watch the steps live, stop a task, and answer the agent when it asks for something (an MFA code, for example).
+- Watch the steps live, stop a task, and answer the agent when it asks a question. Enter passwords and verification codes directly in the browser.
+- Run one task at a time. On macOS, closing and reopening the Desktop window restores recent task cards and any pending question while the app stays running.
 - Pick a provider and model: Anthropic, OpenAI or Google Gemini. Your API key is encrypted with the system keychain and never reaches the page that draws the UI.
 - Share one signed-in Chrome page with a local Codex CLI session. Codex reads it in a background tab using its own model access.
 
 Not built yet:
 
-- **Profile selection.** The built-in agent uses a BrowserClaw-managed profile. The signed-in reader uses the existing Chrome connection you approve. Choosing from several work and personal profiles remains open.
+- **Profile selection.** Normal tasks use the default BrowserClaw-managed profile, which can retain site logins across launches and can also be used by other BrowserClaw tools. The signed-in reader uses the existing Chrome connection you approve. Desktop does not yet import your everyday browser profile or let you select or clear a managed profile.
 - **Skills.** The agent's skill, lesson and trajectory stores speak S3 only, so the app runs without a skill catalog and skips post-processing. Local-disk stores come next.
 - **External agent actions.** The Codex integration currently reads one shared page. Interactive actions, multi-page tasks and integrations tested with Claude Code and Cursor remain open.
 - **Releases.** Developer ID signing, notarization, auto-update, an app icon, Intel Macs and Windows.
+
+The [ego(lite) parity review](./docs/ego-lite-parity.md) tracks the remaining capabilities and the user workflows that will verify them.
 
 ## Try it
 
@@ -70,7 +73,7 @@ npm start
 
 ## The agent service
 
-The app ships one specific version of browserclaw-agent. [`agent-service.json`](./agent-service.json) pins it by commit:
+The app ships browserclaw-agent 0.8.9 with browserclaw 0.21.0. [`agent-service.json`](./agent-service.json) pins the agent by commit:
 
 ```json
 {
@@ -91,7 +94,7 @@ BROWSERCLAW_AGENT_DIR=../browserclaw-agent npm run build:service
 ## Test
 
 ```bash
-npm run lint && npm run format:check && npm run typecheck
+npm run lint && npm run format:check && npm run typecheck && npm run test:unit
 npm run test:e2e
 ```
 
@@ -120,7 +123,7 @@ npm run dist:mac   # release/browserclaw-<version>-arm64.dmg and .zip
 - **The agent service** listens on `127.0.0.1` only, on a port picked at launch, and accepts only requests carrying a token generated for that launch.
 - **The page** that draws the UI has no Node access. It runs sandboxed with context isolation and can only call the handful of functions in [`src/shared/api.ts`](./src/shared/api.ts).
 - **Your API key** is encrypted with the system keychain, stays in the main process, and is sent only to the local agent service when a task starts.
-- **App data** lives in the OS app-data folder (`~/Library/Application Support/browserclaw` on macOS): settings, the service log and prompt logs.
+- **App data** lives in the OS app-data folder (`~/Library/Application Support/browserclaw` on macOS). It includes settings, a service lifecycle log and the pinned agent’s prompt logs. Prompt logs can contain the original task text and URLs. Task cards stay in memory until the app quits.
 
 ## Layout
 

@@ -37,6 +37,7 @@ export interface AppState {
   service: ServiceState;
   providers: ProviderOption[];
   settings: PublicSettings;
+  runs: RunsState;
 }
 
 export interface StartRunRequest {
@@ -53,15 +54,30 @@ export interface CodexSharingState {
   url?: string;
 }
 
-export type RunEvent =
-  | { runId: string; type: 'thinking'; step: number; message: string }
-  | { runId: string; type: 'step'; step: number; action: string; reasoning: string; url: string }
-  | { runId: string; type: 'step_error'; step: number; error: string }
-  | { runId: string; type: 'ask_user'; step: number; question: string }
-  | { runId: string; type: 'user_response'; text: string }
-  | { runId: string; type: 'completed'; answer: string; steps: number; durationMs: number }
-  | { runId: string; type: 'failed'; error: string }
-  | { runId: string; type: 'stopped' };
+export type RunStatus = 'running' | 'needs-you' | 'done' | 'failed' | 'stopped';
+
+export interface RunSnapshot {
+  runId: string;
+  prompt: string;
+  status: RunStatus;
+  steps: { text: string; kind?: 'action' | 'problem' }[];
+  question?: string;
+  answer?: string;
+  error?: string;
+}
+
+export interface RunsState {
+  revision: number;
+  busy: boolean;
+  runs: RunSnapshot[];
+}
+
+export interface RunUpdate {
+  revision: number;
+  busy: boolean;
+  run?: RunSnapshot;
+  removedId?: string;
+}
 
 /** The API the preload script exposes to the renderer as `window.browserclaw`. */
 export interface DesktopApi {
@@ -74,6 +90,6 @@ export interface DesktopApi {
   startRun(request: StartRunRequest): Promise<StartRunResult>;
   respond(runId: string, text: string): Promise<void>;
   stopRun(runId: string): Promise<void>;
-  onRunEvent(listener: (event: RunEvent) => void): () => void;
+  onRunUpdate(listener: (update: RunUpdate) => void): () => void;
   onServiceState(listener: (state: ServiceState) => void): () => void;
 }

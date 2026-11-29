@@ -95,9 +95,11 @@ export class SettingsStore {
 
   /** The provider, model and key the next run will use, or null when no key is saved. */
   async getLlmConfig(): Promise<{ provider: ProviderId; model: string; api_key: string } | null> {
-    const apiKey = await this.getApiKey(this.data.provider);
+    // The user can switch providers while the OS is retrieving the key.
+    const { provider, model } = this.data;
+    const apiKey = await this.getApiKey(provider);
     if (apiKey === null) return null;
-    return { provider: this.data.provider, model: this.data.model, api_key: apiKey };
+    return { provider, model, api_key: apiKey };
   }
 
   async update(update: SettingsUpdate): Promise<PublicSettings> {
