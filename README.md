@@ -7,6 +7,8 @@ A desktop app that runs [browserclaw](https://github.com/idan-rubin/browserclaw)
 
 You describe a task. The agent opens a Chrome window, works through it step by step while you watch, and asks you when it needs something only you have.
 
+![keela with a task paused on a question for the user](./docs/screenshots/task-question.png)
+
 ## Where it fits
 
 Three layers, each in its own repo:
@@ -55,7 +57,9 @@ You need the local Codex CLI and Chrome 144 or later. Start Chrome and sign in t
 1. In Chrome, open `chrome://inspect/#remote-debugging` and enable remote debugging. Chrome will ask you to allow the keela connection when you share a page.
 2. Open keela and use **Share a page with Codex**. Enter the full URL of a report or other page and approve the Chrome prompt. Pick a page whose visible text you want to send to Codex.
 3. Copy the Codex setup command from keela and run it once in your terminal. Start a new Codex session so it loads the tool.
-4. Ask Codex, for example, “Read my shared report with BrowserClaw and tell me the invoice total.” You can keep typing in your usual tab. **Stop sharing** or quit keela to end access.
+4. Ask Codex, for example, “Read my shared report with browserclaw keela and tell me the invoice total.” You can keep typing in your usual tab. **Stop sharing** or quit keela to end access.
+
+<img src="./docs/screenshots/codex-sharing.png" width="728" alt="The Share a page with Codex card while a page is shared" />
 
 Each read opens the approved address in a temporary background tab with your existing site session. Unsaved edits in an already-open tab are outside the reader. The tool returns the page title and a bounded amount of visible text. The built-in agent's model key is optional for this workflow.
 

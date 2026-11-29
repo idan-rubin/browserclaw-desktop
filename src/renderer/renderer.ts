@@ -349,7 +349,9 @@ function initCodexSharing(): void {
     if (sharing && state.url !== undefined) url.value = state.url;
     share.hidden = sharing;
     stop.hidden = !sharing;
-    status.textContent = sharing ? 'Sharing this page. Ask Codex to read it with BrowserClaw.' : 'Page sharing is off.';
+    status.textContent = sharing
+      ? 'Sharing this page. Ask Codex to read it with browserclaw keela.'
+      : 'Page sharing is off.';
   }
 
   async function refresh(): Promise<void> {
@@ -400,7 +402,7 @@ function initCodexSharing(): void {
     api
       .copyCodexCommand()
       .then(() => {
-        copyStatus.textContent = 'Copied. Paste into Terminal to register BrowserClaw with Codex.';
+        copyStatus.textContent = 'Copied. Paste into Terminal to register browserclaw keela with Codex.';
       })
       .catch((err: unknown) => {
         copyStatus.textContent = messageOf(err);
