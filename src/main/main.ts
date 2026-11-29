@@ -10,6 +10,7 @@ import type {
   StartRunResult,
 } from '../shared/api';
 import { isProviderId, PROVIDERS } from './catalog';
+import { registerCodexSharing } from './codex-sharing';
 import { RunManager } from './runs';
 import { AgentService } from './service';
 import { SettingsStore } from './settings';
@@ -148,13 +149,14 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  app.on('before-quit', () => {
+  app.once('before-quit', () => {
     runs.stopAll();
     service.stop();
   });
 
   void app.whenReady().then(() => {
     registerIpc(new SettingsStore());
+    registerCodexSharing();
     service.onState((state) => {
       send('service:state', state);
     });

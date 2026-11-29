@@ -24,12 +24,13 @@ Early. What works today:
 - Start a task with a prompt and an optional start page. The agent drives a visible Chrome window.
 - Watch the steps live, stop a task, and answer the agent when it asks for something (an MFA code, for example).
 - Pick a provider and model: Anthropic, OpenAI or Google Gemini. Your API key is encrypted with the system keychain and never reaches the page that draws the UI.
+- Share one signed-in Chrome page with a local Codex CLI session. Codex reads it in a background tab using its own model access.
 
 Not built yet:
 
-- **Your signed-in Chrome.** Each task still launches Chrome with a fresh profile. Attaching to the Chrome you are signed in to, or a persistent app profile, comes next.
+- **Profile selection.** The built-in agent uses a BrowserClaw-managed profile. The signed-in reader uses the existing Chrome connection you approve. Choosing from several work and personal profiles remains open.
 - **Skills.** The agent's skill, lesson and trajectory stores speak S3 only, so the app runs without a skill catalog and skips post-processing. Local-disk stores come next.
-- **External agents.** Claude Code, Codex and Cursor connecting to the app's browser through the browserclaw skill.
+- **External agent actions.** The Codex integration currently reads one shared page. Interactive actions, multi-page tasks and integrations tested with Claude Code and Cursor remain open.
 - **Releases.** Developer ID signing, notarization, auto-update, an app icon, Intel Macs and Windows.
 
 ## Try it
@@ -43,6 +44,17 @@ The build is ad-hoc signed for now, so macOS will not open a downloaded copy on 
 ```bash
 xattr -dr com.apple.quarantine /Applications/browserclaw.app
 ```
+
+## Read a signed-in page from Codex
+
+You need the local Codex CLI and Chrome 144 or later. Start Chrome and sign in to the site as usual.
+
+1. In Chrome, open `chrome://inspect/#remote-debugging` and enable remote debugging. Chrome will ask you to allow the Desktop connection when you share a page.
+2. Open Desktop and use **Share a page with Codex**. Enter the full URL of a report or other page and approve the Chrome prompt. Pick a page whose visible text you want to send to Codex.
+3. Copy the Codex setup command from Desktop and run it once in your terminal. Start a new Codex session so it loads the tool.
+4. Ask Codex, for example, “Read my shared report with BrowserClaw and tell me the invoice total.” You can keep typing in your usual tab. **Stop sharing** or quit Desktop to end access.
+
+Each read opens the approved address in a temporary background tab with your existing site session. Unsaved edits in an already-open tab are outside the reader. The tool returns the page title and a bounded amount of visible text. The built-in agent's model key is optional for this workflow.
 
 ## Run from source
 
@@ -84,6 +96,8 @@ npm run test:e2e
 ```
 
 The end-to-end test launches the real app, saves a key through the UI, runs one task against a local page in a real Chrome window, and checks the answer the app shows. It also checks that the agent service answers on loopback and on no other network interface. A local stub stands in for the model, so it needs no API key.
+
+After building, `npm run test:sharing` checks the signed-in reader and Codex bridge. With Codex CLI installed, `npm run test:codex` exercises a signed-in report using a disposable Chrome profile and a local model fixture. CI runs it in the packaged Mac app and from source on Linux.
 
 On Linux, run it under a display: `xvfb-run -a npm run test:e2e`.
 

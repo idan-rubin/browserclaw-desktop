@@ -231,6 +231,46 @@ button:disabled {
   overflow-y: auto;
 }
 
+.codex-sharing {
+  margin-bottom: 18px;
+}
+
+.codex-setup {
+  margin: 6px 0;
+}
+
+.codex-setup summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 550;
+}
+
+.codex-setup ol {
+  padding-left: 20px;
+  margin: 8px 0 0;
+}
+
+.codex-setup li + li {
+  margin-top: 8px;
+}
+
+.codex-setup button,
+.sharing-actions button {
+  margin-top: 2px;
+}
+
+.codex-setup code,
+#sharing-status {
+  overflow-wrap: anywhere;
+}
+
+.sharing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0;
+}
+
 .empty {
   margin-top: 12px;
   color: var(--muted-foreground);

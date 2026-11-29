@@ -48,6 +48,11 @@ export interface StartRunResult {
   runId: string;
 }
 
+export interface CodexSharingState {
+  sharing: boolean;
+  url?: string;
+}
+
 export type RunEvent =
   | { runId: string; type: 'thinking'; step: number; message: string }
   | { runId: string; type: 'step'; step: number; action: string; reasoning: string; url: string }
@@ -61,6 +66,10 @@ export type RunEvent =
 /** The API the preload script exposes to the renderer as `window.browserclaw`. */
 export interface DesktopApi {
   getState(): Promise<AppState>;
+  getCodexState(): Promise<CodexSharingState>;
+  shareCodexPage(url: string): Promise<CodexSharingState>;
+  stopCodexSharing(): Promise<CodexSharingState>;
+  copyCodexCommand(): Promise<void>;
   saveSettings(update: SettingsUpdate): Promise<PublicSettings>;
   startRun(request: StartRunRequest): Promise<StartRunResult>;
   respond(runId: string, text: string): Promise<void>;
