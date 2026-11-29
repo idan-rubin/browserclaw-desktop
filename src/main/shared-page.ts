@@ -173,7 +173,7 @@ async function readTarget(grant: Grant): Promise<PageText> {
 
 /** Holds a user-approved URL and attached Chrome connection in memory for this app session. */
 export class SharedPageReader {
-  private grant?: Grant;
+  private grant: Grant | undefined;
   private generation = 0;
 
   constructor(private readonly connect: () => Promise<Browser>) {}

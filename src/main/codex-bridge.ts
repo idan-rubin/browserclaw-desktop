@@ -9,7 +9,7 @@ const READ_TIMEOUT_MS = 28_000;
 
 export class CodexBridge {
   private readonly discoveryFile: string;
-  private server?: Server;
+  private server: Server | undefined;
   private lifecycle = Promise.resolve();
 
   constructor(

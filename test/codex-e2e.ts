@@ -87,7 +87,8 @@ async function chromeEndpoint(dir: string, exited: () => boolean): Promise<strin
     if (exited()) throw new Error('Headed Chrome exited during startup.');
     if (existsSync(activePort)) {
       const [port, path] = readFileSync(activePort, 'utf8').trim().split('\n');
-      if (/^\d+$/.test(port) && /^\/devtools\/browser\/[\w-]+$/.test(path)) return `ws://127.0.0.1:${port}${path}`;
+      if (port !== undefined && path !== undefined && /^\d+$/.test(port) && /^\/devtools\/browser\/[\w-]+$/.test(path))
+        return `ws://127.0.0.1:${port}${path}`;
     }
     await delay(100);
   }
@@ -215,7 +216,9 @@ async function main(): Promise<void> {
     const endpoint = await chromeEndpoint(profile, () => chrome.exitCode !== null || chrome.signalCode !== null);
     browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
     const [context] = browser.contexts();
+    assert.ok(context, 'Chrome must expose its default context.');
     const [editor] = context.pages();
+    assert.ok(editor, 'Chrome must start with one page.');
     await editor.goto(base + '/login');
     assert.equal(editor.url(), base + '/editor');
     const packaged = process.env.BROWSERCLAW_DESKTOP_EXECUTABLE ?? '';
@@ -243,7 +246,7 @@ async function main(): Promise<void> {
     await window.locator('#stop-sharing').waitFor();
     // The user deliberately returns to Chrome after approving the share in Desktop.
     await app.evaluate(({ BrowserWindow }) => {
-      BrowserWindow.getAllWindows()[0].hide();
+      BrowserWindow.getAllWindows()[0]?.hide();
     });
     await editor.bringToFront();
     await editor.locator('#draft').click();
@@ -268,7 +271,9 @@ async function main(): Promise<void> {
       // The fixture holds navigation open, so identify Chrome's new target by ID even before URL commit.
       const added = [...(await pageTargets(observer))].filter((id) => !original.has(id));
       assert.equal(added.length, 1, 'The protected request must open exactly one new page target.');
-      [report] = added;
+      const [opened] = added;
+      assert.ok(opened !== undefined);
+      report = opened;
       await checkFocus(editor, 'draft | suffix');
       await editor.keyboard.insertText('kept typing');
       await checkFocus(editor, 'draft kept typing| suffix');
@@ -280,7 +285,7 @@ async function main(): Promise<void> {
     await verifyClosedReport(observer, report, original);
     await observer.detach();
     await app.evaluate(({ BrowserWindow }) => {
-      BrowserWindow.getAllWindows()[0].show();
+      BrowserWindow.getAllWindows()[0]?.show();
     });
     await window.locator('#stop-sharing').click();
     await window.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
