@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { _electron as electron, chromium } from 'playwright-core';
-import type { Browser, ElectronApplication, Page } from 'playwright-core';
+import type { Browser, CDPSession, ElectronApplication, Page } from 'playwright-core';
 import { runCodexRead } from './codex-model';
 
 const root = resolve(__dirname, '..');
@@ -157,6 +157,24 @@ async function checkFocus(editor: Page, expected: string): Promise<void> {
   assert.equal(state.end, state.start);
 }
 
+async function pageTargets(observer: CDPSession): Promise<Set<string>> {
+  const { targetInfos } = await observer.send('Target.getTargets', {}, { timeout: 2_000 });
+  return new Set(targetInfos.filter((target) => target.type === 'page').map((target) => target.targetId));
+}
+
+async function verifyClosedReport(observer: CDPSession, report: string, original: Set<string>): Promise<void> {
+  // Chrome acknowledges Target.closeTarget before all clients have observed its disappearance.
+  const deadline = Date.now() + 5_000;
+  let remaining = await pageTargets(observer);
+  while (remaining.has(report) && Date.now() < deadline) {
+    await delay(100);
+    remaining = await pageTargets(observer);
+  }
+  assert.ok(!remaining.has(report), 'The authenticated report target still exists five seconds after the read.');
+  const lost = [...original].filter((id) => !remaining.has(id));
+  assert.equal(lost.length, 0, 'Reading the report must preserve every pre-existing page target.');
+}
+
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), 'browserclaw-codex-'));
   const profile = join(temp, 'chrome');
@@ -235,6 +253,9 @@ async function main(): Promise<void> {
       delete document.body.dataset.interrupted;
     });
     await checkFocus(editor, 'draft | suffix');
+    const observer = await browser.newBrowserCDPSession();
+    const original = await pageTargets(observer);
+    let report: string;
     const read = runCodexRead({ codexHome, cwd, expectedText: site.reportText });
     try {
       // Race failure as well as success: a broken MCP registration should surface immediately.
@@ -244,6 +265,10 @@ async function main(): Promise<void> {
           throw new Error('Codex finished without visiting the protected report.');
         }),
       ]);
+      // The fixture holds navigation open, so identify Chrome's new target by ID even before URL commit.
+      const added = [...(await pageTargets(observer))].filter((id) => !original.has(id));
+      assert.equal(added.length, 1, 'The protected request must open exactly one new page target.');
+      [report] = added;
       await checkFocus(editor, 'draft | suffix');
       await editor.keyboard.insertText('kept typing');
       await checkFocus(editor, 'draft kept typing| suffix');
@@ -252,10 +277,8 @@ async function main(): Promise<void> {
       await read;
     }
     await checkFocus(editor, 'draft kept typing| suffix');
-    assert.ok(
-      context.pages().every((tab) => tab === editor),
-      'The report tab must close after the read.',
-    );
+    await verifyClosedReport(observer, report, original);
+    await observer.detach();
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows()[0].show();
     });
