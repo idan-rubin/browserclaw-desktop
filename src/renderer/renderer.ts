@@ -1,4 +1,4 @@
-import type { CodexSharingState, KeelaApi } from '../shared/api';
+import type { AgentBrowserState, CodexSharingState, KeelaApi } from '../shared/api';
 
 declare global {
   interface Window {
@@ -36,8 +36,6 @@ function initCodexSharing(): void {
   const stop = element('stop-sharing', HTMLButtonElement);
   const status = element('sharing-status', HTMLParagraphElement);
   const error = element('sharing-error', HTMLParagraphElement);
-  const copy = element('copy-codex-command', HTMLButtonElement);
-  const copyStatus = element('codex-copy-status', HTMLSpanElement);
   let sharing = false;
   let pending = false;
   let revision = 0;
@@ -95,6 +93,64 @@ function initCodexSharing(): void {
     if (!sharing) void changeSharing(true);
   });
   stop.addEventListener('click', () => void changeSharing(false));
+  window.addEventListener('focus', () => void refresh());
+  void refresh();
+}
+
+function initAgentBrowser(): void {
+  const open = element('open-agent-browser', HTMLButtonElement);
+  const take = element('take-control', HTMLButtonElement);
+  const hand = element('hand-back', HTMLButtonElement);
+  const close = element('close-agent-browser', HTMLButtonElement);
+  const status = element('agent-status', HTMLParagraphElement);
+  const error = element('agent-error', HTMLParagraphElement);
+  const buttons = [open, take, hand, close];
+
+  function describe(state: AgentBrowserState): string {
+    if (!state.running) return 'The agent browser is closed.';
+    if (state.control === 'user') return 'You have control. Codex is stopped until you hand the browser back.';
+    return state.agentConnected
+      ? 'Codex is connected and can act in this browser.'
+      : 'Open. Ask Codex to use the browser with browserclaw keela.';
+  }
+
+  function render(state: AgentBrowserState): void {
+    open.hidden = state.running;
+    take.hidden = !state.running || state.control === 'user';
+    hand.hidden = !state.running || state.control === 'agent';
+    close.hidden = !state.running;
+    status.textContent = describe(state);
+  }
+
+  async function run(action: () => Promise<AgentBrowserState>, progress?: string): Promise<void> {
+    for (const button of buttons) button.disabled = true;
+    clearError(error);
+    if (progress !== undefined) status.textContent = progress;
+    try {
+      render(await action());
+    } catch (err) {
+      showError(error, messageOf(err));
+      try {
+        render(await api.getAgentBrowserState());
+      } catch {
+        status.textContent = 'Agent browser status unavailable.';
+      }
+    } finally {
+      for (const button of buttons) button.disabled = false;
+    }
+  }
+
+  open.addEventListener('click', () => void run(() => api.openAgentBrowser(), 'Opening Chrome…'));
+  take.addEventListener('click', () => void run(() => api.takeControl()));
+  hand.addEventListener('click', () => void run(() => api.handBack()));
+  close.addEventListener('click', () => void run(() => api.closeAgentBrowser(), 'Closing Chrome…'));
+  api.onAgentBrowserState(render);
+  void run(() => api.getAgentBrowserState());
+}
+
+function initCodexSetup(): void {
+  const copy = element('copy-codex-command', HTMLButtonElement);
+  const copyStatus = element('codex-copy-status', HTMLParagraphElement);
   copy.addEventListener('click', () => {
     copy.disabled = true;
     copyStatus.textContent = '';
@@ -110,8 +166,8 @@ function initCodexSharing(): void {
         copy.disabled = false;
       });
   });
-  window.addEventListener('focus', () => void refresh());
-  void refresh();
 }
 
+initCodexSetup();
 initCodexSharing();
+initAgentBrowser();

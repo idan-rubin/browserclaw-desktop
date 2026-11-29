@@ -1,36 +1,23 @@
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
-import { _electron as electron, chromium } from 'playwright-core';
+import { chromium } from 'playwright-core';
 import type { Browser, CDPSession, ElectronApplication, Page } from 'playwright-core';
-import { runCodexRead } from './codex-model';
+import { callKeelaTool } from './codex-model';
+import { close, launchKeela, listen, registerWithCodex } from './harness';
 
-const root = resolve(__dirname, '..');
-const exec = promisify(execFile);
 const editorHtml = `<!doctype html><title>My editor</title><label>Draft <textarea id="draft"></textarea></label>
 <script>
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) document.body.dataset.interrupted = 'hidden';
   });
 </script>`;
-
-async function listen(server: Server): Promise<string> {
-  await new Promise<void>((done, fail) => {
-    server.once('error', fail);
-    server.listen(0, '127.0.0.1', done);
-  });
-  const address = server.address();
-  assert.ok(address !== null && typeof address !== 'string');
-  return `http://127.0.0.1:${String(address.port)}`;
-}
 
 function fixture() {
   const cookie = `fixture_session=${randomBytes(20).toString('hex')}`;
@@ -93,51 +80,6 @@ async function chromeEndpoint(dir: string, exited: () => boolean): Promise<strin
     await delay(100);
   }
   throw new Error('Headed Chrome did not publish its test endpoint.');
-}
-
-async function registerFromKeela(
-  app: ElectronApplication,
-  page: Page,
-  codexHome: string,
-  cwd: string,
-  data: string,
-): Promise<void> {
-  await page.locator('.codex-setup > summary').click();
-  await page.locator('#copy-codex-command').click();
-  await page
-    .locator('#codex-copy-status')
-    .filter({ hasText: /Copied/ })
-    .waitFor();
-  const { command, exe, resources, packaged } = await app.evaluate(async ({ app, clipboard }) => ({
-    command: await clipboard.readText(),
-    exe: process.execPath,
-    resources: process.resourcesPath,
-    packaged: app.isPackaged,
-  }));
-  const helper = packaged ? join(resources, 'codex-mcp.cjs') : join(root, 'dist', 'tools', 'scripts', 'codex-mcp.cjs');
-  const args = [
-    'mcp',
-    'add',
-    'browserclaw_keela',
-    '--env',
-    'ELECTRON_RUN_AS_NODE=1',
-    '--',
-    exe,
-    helper,
-    '--user-data',
-    data,
-  ];
-  const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
-  assert.ok(
-    command ===
-      `codex mcp add browserclaw_keela --env ELECTRON_RUN_AS_NODE=1 -- ${quote(exe)} ${quote(helper)} --user-data ${quote(data)}`,
-    'The copied command must register this keela executable and its bundled helper.',
-  );
-  await exec(process.env.CODEX_CLI ?? 'codex', args, {
-    cwd,
-    env: { PATH: process.env.PATH, CODEX_HOME: codexHome },
-    timeout: 30_000,
-  });
 }
 
 async function checkFocus(editor: Page, expected: string): Promise<void> {
@@ -235,26 +177,10 @@ async function main(): Promise<void> {
     assert.ok(editor, 'Chrome must start with one page.');
     await editor.goto(base + '/login');
     assert.equal(editor.url(), base + '/editor');
-    const packaged = process.env.BROWSERCLAW_KEELA_EXECUTABLE ?? '';
-    app = await electron.launch({
-      ...(packaged !== '' ? { executablePath: packaged } : {}),
-      cwd: root,
-      args: [
-        ...(packaged !== '' ? [] : [root]),
-        ...(process.platform === 'linux' ? ['--no-sandbox', '--password-store=basic'] : []),
-      ],
-      env: {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter((pair): pair is [string, string] => pair[1] !== undefined),
-        ),
-        BROWSERCLAW_KEELA_TEST: '1',
-        BROWSERCLAW_KEELA_USER_DATA: keelaData,
-        BROWSERCLAW_KEELA_TEST_CHROME_WS: endpoint,
-      },
-    });
+    app = await launchKeela(keelaData, { BROWSERCLAW_KEELA_TEST_CHROME_WS: endpoint });
     const window = await app.firstWindow();
     await window.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
-    await registerFromKeela(app, window, codexHome, cwd, keelaData);
+    await registerWithCodex(app, window, codexHome, cwd, keelaData);
     await window.locator('#shared-url').fill(base + '/report');
     await window.locator('#share-page').click();
     await window.locator('#stop-sharing').waitFor();
@@ -272,7 +198,15 @@ async function main(): Promise<void> {
     const observer = await browser.newBrowserCDPSession();
     const original = await pageTargets(observer);
     let report: string;
-    const read = runCodexRead({ codexHome, cwd, expectedText: site.reportText });
+    const read = callKeelaTool({
+      codexHome,
+      cwd,
+      tool: 'read_shared_page',
+      prompt: 'Read the shared report with browserclaw keela and return its verification marker.',
+    }).then(({ output, modelInput }) => {
+      assert.ok(modelInput[0]?.includes(site.reportText) !== true, 'The prompt already contained the marker.');
+      assert.ok(output.includes(site.reportText), 'Codex received a result without the signed-in report marker.');
+    });
     try {
       await Promise.race([
         site.visit,
@@ -322,12 +256,7 @@ async function main(): Promise<void> {
     while (chrome.pid !== undefined && processGroupExists(chrome.pid) && Date.now() < helpersDeadline) {
       await delay(10);
     }
-    site.server.closeAllConnections();
-    await new Promise<void>((done) =>
-      site.server.close(() => {
-        done();
-      }),
-    );
+    await close(site.server);
     rmSync(temp, { recursive: true, force: true });
   }
 }

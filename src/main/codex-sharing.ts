@@ -3,8 +3,10 @@ import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import type { Browser } from 'playwright-core';
 import type { CodexSharingState } from '../shared/api';
-import { CodexBridge } from './codex-bridge';
-import { SharedPageReader } from './shared-page';
+import type { CodexBridge } from './codex-bridge';
+import { SharedPageReader, sharedPageRoute } from './shared-page';
+
+const HOLDER = 'page-sharing';
 
 function connectChrome(): Promise<Browser> {
   const testEndpoint =
@@ -27,10 +29,11 @@ function setupCommand(userData: string): string {
   return `codex mcp add browserclaw_keela --env ELECTRON_RUN_AS_NODE=1 -- ${quote(process.execPath)} ${quote(server)} --user-data ${quote(userData)}`;
 }
 
-export function registerCodexSharing(): void {
+// Returns the work to finish before quitting, if there is any.
+export function registerCodexSharing(bridge: CodexBridge): () => Promise<void> | undefined {
   const userData = app.getPath('userData');
   const reader = new SharedPageReader(connectChrome);
-  const bridge = new CodexBridge(userData, () => reader.read());
+  bridge.route('/read-shared-page', sharedPageRoute(reader));
   let sharedUrl: string | undefined;
   let changing = false;
   const shutdown = new AbortController();
@@ -39,7 +42,7 @@ export function registerCodexSharing(): void {
 
   async function stop(): Promise<void> {
     sharedUrl = undefined;
-    await Promise.all([reader.disable(), bridge.stop()]);
+    await Promise.all([reader.disable(), bridge.release(HOLDER)]);
   }
 
   ipcMain.handle('codex:get-state', state);
@@ -51,7 +54,7 @@ export function registerCodexSharing(): void {
     try {
       await reader.enable(url.trim());
       shutdown.signal.throwIfAborted();
-      await bridge.start();
+      await bridge.hold(HOLDER);
       shutdown.signal.throwIfAborted();
       sharedUrl = url.trim();
       return state();
@@ -73,14 +76,8 @@ export function registerCodexSharing(): void {
     }
   });
   ipcMain.handle('codex:copy-command', () => clipboard.writeText(setupCommand(userData)));
-  app.once('will-quit', (event) => {
+  return () => {
     shutdown.abort();
-    if (!changing && sharedUrl === undefined) return;
-    event.preventDefault();
-    // app.quit() during a quit can leave the main process running after the last window closes.
-    const exit = (): void => {
-      app.exit(0);
-    };
-    void stop().then(exit, exit);
-  });
+    return changing || sharedUrl !== undefined ? stop() : undefined;
+  };
 }

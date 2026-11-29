@@ -1,5 +1,7 @@
 import { app, BrowserWindow } from 'electron';
 import { join } from 'node:path';
+import { registerAgentBrowser } from './agent-browser-ipc';
+import { CodexBridge } from './codex-bridge';
 import { registerCodexSharing } from './codex-sharing';
 
 if (process.env.BROWSERCLAW_KEELA_TEST === '1') {
@@ -12,7 +14,7 @@ let window: BrowserWindow | null = null;
 function createWindow(): void {
   const created = new BrowserWindow({
     width: 760,
-    height: 560,
+    height: 720,
     minWidth: 520,
     minHeight: 420,
     show: false,
@@ -53,7 +55,17 @@ if (!app.requestSingleInstanceLock()) {
 
   void app.whenReady().then(() => {
     if (!app.isPackaged) app.dock?.setIcon(join(__dirname, '..', '..', 'resources', 'icon.png'));
-    registerCodexSharing();
+    const bridge = new CodexBridge(app.getPath('userData'));
+    const cleanups = [registerCodexSharing(bridge), registerAgentBrowser(bridge)];
+    app.once('will-quit', (event) => {
+      const pending = cleanups.map((cleanup) => cleanup()).filter((work) => work !== undefined);
+      if (pending.length === 0) return;
+      event.preventDefault();
+      // app.quit() during a quit can leave the main process running after the last window closes.
+      void Promise.allSettled(pending).then(() => {
+        app.exit(0);
+      });
+    });
     createWindow();
 
     app.on('activate', () => {

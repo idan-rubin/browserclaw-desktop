@@ -8,6 +8,7 @@
     "rootDir": ".",
     "esModuleInterop": true,
     "skipLibCheck": true,
+    "sourceMap": true,
     "types": ["node"]
   },
   "include": ["test", "scripts"]

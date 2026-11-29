@@ -90,16 +90,18 @@ p {
 .layout {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   padding: 18px 20px;
   overflow-y: auto;
 }
 
-.codex-sharing {
+.card {
+  flex: none;
+  width: 100%;
   max-width: 720px;
   margin: 0 auto;
-}
-
-.card {
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -165,43 +167,33 @@ button:disabled {
   color: var(--muted-foreground);
 }
 
+.hint:empty {
+  display: none;
+}
+
 .error {
   font-size: 12.5px;
   color: var(--destructive);
 }
 
-.codex-setup {
-  margin: 6px 0;
-}
-
-.codex-setup summary {
-  width: fit-content;
-  cursor: pointer;
-  font-weight: 550;
-}
-
-.codex-setup ol {
-  padding-left: 20px;
-  margin: 8px 0 0;
-}
-
-.codex-setup li + li {
-  margin-top: 8px;
-}
-
-.codex-setup button,
-.sharing-actions button {
-  margin-top: 2px;
-}
-
-.codex-setup code,
+.hint code,
 #sharing-status {
   overflow-wrap: anywhere;
 }
 
-.sharing-actions {
+.actions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin: 4px 0;
+}
+
+.actions button {
+  margin-top: 2px;
+}
+
+.primary {
+  color: var(--primary-foreground);
+  background: var(--primary);
+  border-color: transparent;
 }

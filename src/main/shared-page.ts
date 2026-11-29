@@ -1,8 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Browser, CDPSession } from 'playwright-core';
+import type { BridgeRoute } from './codex-bridge';
 
-export const READ_TIMEOUT_MS = 20_000;
-export const CLEANUP_TIMEOUT_MS = 5_000;
+const READ_TIMEOUT_MS = 20_000;
+const CLEANUP_TIMEOUT_MS = 5_000;
 const POLL_MS = 150;
 const TEXT_SETTLED_MS = 1_000;
 const TEXT_SETTLED_WHILE_LOADING_MS = 3_000;
@@ -35,6 +36,8 @@ function approvedUrl(input: string): URL {
 }
 
 // The origin check and the DOM read share one evaluation, so a redirect cannot slip between them.
+// It runs inside the page, where the unit tests cannot measure it; the Codex end-to-end test covers it.
+/* c8 ignore start */
 function extractText(origin: string): PageText | 'pending' | 'redirected' {
   if (location.href === 'about:blank') return 'pending';
   if (location.origin !== origin) return 'redirected';
@@ -67,6 +70,7 @@ function extractText(origin: string): PageText | 'pending' | 'redirected' {
   }
   return { title: document.title.slice(0, 512), text: parts.join('\n') };
 }
+/* c8 ignore stop */
 
 interface Reply {
   id?: number;
@@ -273,4 +277,15 @@ export class SharedPageReader {
       patience.abort();
     }
   }
+}
+
+export function sharedPageRoute(reader: SharedPageReader): BridgeRoute {
+  return {
+    timeoutMs: READ_TIMEOUT_MS + CLEANUP_TIMEOUT_MS + 3_000,
+    handle: async () => {
+      if (!reader.enabled) return undefined;
+      const page = await reader.read();
+      return { title: page.title.slice(0, 512), text: page.text.slice(0, 32_768) };
+    },
+  };
 }

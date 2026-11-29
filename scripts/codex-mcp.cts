@@ -5,17 +5,24 @@ import type { IncomingMessage } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 
 const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-const TOOL = {
-  name: 'read_shared_page',
-  description: 'Read the title and visible text of the page explicitly shared in browserclaw keela.',
-  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  annotations: { readOnlyHint: true },
-};
 const MAX_FRAME_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 256 * 1024;
-class SharedPageError extends Error {}
 
 const NOT_SHARED = 'Open browserclaw keela and share the page with Codex, then try again.';
+const BROWSER_CLOSED =
+  'The agent browser is closed. Ask the person to open browserclaw keela and choose Open agent browser, then check again.';
+const USER_HAS_CONTROL =
+  'The person has taken control of the agent browser. Do not act in it. Call wait_for_control, and continue once it reports that the browser is yours again.';
+const CONTROL_RETURNED =
+  'The browser is yours again. Reconnect and take a fresh snapshot before acting: the person may have changed the page.';
+const STILL_WAITING = 'The person still has control of the agent browser. Call wait_for_control again.';
+
+interface ToolResult {
+  content: { type: 'text'; text: string }[];
+  isError?: true;
+}
+const done = (text: string): ToolResult => ({ content: [{ type: 'text', text }] });
+const failed = (text: string): ToolResult => ({ isError: true, ...done(text) });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -25,13 +32,13 @@ function readDiscovery(dir: string): { port: number; token: string } {
   const fd = openSync(join(dir, 'codex-bridge.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > 1024) throw new Error(NOT_SHARED);
+    if (!stat.isFile() || stat.size > 1024) throw new Error('Unusable discovery file.');
     if (process.getuid !== undefined && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0)) {
-      throw new Error(NOT_SHARED);
+      throw new Error('Unusable discovery file.');
     }
     const data = Buffer.alloc(1025);
     const length = readSync(fd, data, 0, data.length, 0);
-    if (length > 1024) throw new Error(NOT_SHARED);
+    if (length > 1024) throw new Error('Unusable discovery file.');
     const value: unknown = JSON.parse(data.toString('utf8', 0, length));
     if (
       !isRecord(value) ||
@@ -42,14 +49,14 @@ function readDiscovery(dir: string): { port: number; token: string } {
       typeof value.token !== 'string' ||
       !/^[a-f0-9]{64}$/.test(value.token)
     )
-      throw new Error(NOT_SHARED);
+      throw new Error('Unusable discovery file.');
     return { port: value.port, token: value.token };
   } finally {
     closeSync(fd);
   }
 }
 
-async function readSharedPage(dir: string): Promise<string> {
+async function ask(dir: string, path: string, timeoutMs: number): Promise<{ status: number; reply: unknown }> {
   const { port, token } = readDiscovery(dir);
   // A direct socket keeps the bearer token away from proxies and redirects.
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
@@ -57,36 +64,108 @@ async function readSharedPage(dir: string): Promise<string> {
       {
         hostname: '127.0.0.1',
         port,
-        path: '/read-shared-page',
+        path,
         agent: false,
         headers: { authorization: 'Bearer ' + token },
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(timeoutMs),
       },
       resolve,
     );
     request.once('error', reject);
   });
   try {
-    if (response.statusCode === 409)
-      throw new SharedPageError(
-        'Chrome could not read the shared page. Check the page in Chrome and share its final address.',
-      );
-    if (response.statusCode === 504) throw new SharedPageError('The shared page took too long to load. Try again.');
-    if (response.statusCode !== 200) throw new Error(NOT_SHARED);
+    const status = response.statusCode ?? 0;
+    if (status !== 200) return { status, reply: undefined };
     const parts: Buffer[] = [];
     let total = 0;
     for await (const chunk of response as AsyncIterable<Buffer>) {
       total += chunk.length;
-      if (total > MAX_RESPONSE_BYTES) throw new Error(NOT_SHARED);
+      if (total > MAX_RESPONSE_BYTES) throw new Error('The reply was too large.');
       parts.push(chunk);
     }
-    const page: unknown = JSON.parse(Buffer.concat(parts, total).toString('utf8'));
-    if (!isRecord(page) || typeof page.title !== 'string' || typeof page.text !== 'string') throw new Error(NOT_SHARED);
-    return JSON.stringify({ title: page.title, text: page.text });
+    return { status, reply: JSON.parse(Buffer.concat(parts, total).toString('utf8')) };
   } finally {
     response.destroy();
   }
 }
+
+async function readSharedPage(dir: string): Promise<ToolResult> {
+  let answer: { status: number; reply: unknown };
+  try {
+    answer = await ask(dir, '/read-shared-page', 30_000);
+  } catch {
+    return failed(NOT_SHARED);
+  }
+  const { status, reply } = answer;
+  if (status === 409)
+    return failed('Chrome could not read the shared page. Check the page in Chrome and share its final address.');
+  if (status === 504) return failed('The shared page took too long to load. Try again.');
+  if (!isRecord(reply) || typeof reply.title !== 'string' || typeof reply.text !== 'string') return failed(NOT_SHARED);
+  return done(JSON.stringify({ title: reply.title, text: reply.text }));
+}
+
+async function browserControl(dir: string, path: string, timeoutMs: number): Promise<'agent' | 'user' | 'closed'> {
+  try {
+    const { reply } = await ask(dir, path, timeoutMs);
+    if (!isRecord(reply) || reply.running !== true) return 'closed';
+    return reply.control === 'user' ? 'user' : 'agent';
+  } catch {
+    return 'closed';
+  }
+}
+
+function connectInstructions(dir: string): string {
+  return [
+    'The agent browser is open and yours to use. It is a Chrome window that browserclaw keela owns.',
+    '',
+    'Drive it from a Node script with the browserclaw library (npm install browserclaw):',
+    '',
+    "import { readFileSync } from 'node:fs';",
+    "import { BrowserClaw } from 'browserclaw';",
+    '',
+    `const { endpoint, token } = JSON.parse(readFileSync(${JSON.stringify(join(dir, 'agent-browser.json'))}, 'utf8'));`,
+    'const browser = await BrowserClaw.connect(endpoint, { authToken: token });',
+    'const page = await browser.currentPage();',
+    'const { snapshot } = await page.snapshot(); // then page.click(ref), page.type(ref, text), page.goto(url)',
+    'await browser.stop(); // disconnects; the window stays open',
+    '',
+    'Read the token inside the script and keep it out of your messages. The endpoint is on 127.0.0.1, so the script needs local network access.',
+    'If a call fails because the connection closed, the person may have taken control: call browser_status again.',
+  ].join('\n');
+}
+
+async function browserStatus(dir: string): Promise<ToolResult> {
+  const control = await browserControl(dir, '/browser-status', 10_000);
+  if (control === 'closed') return done(BROWSER_CLOSED);
+  return done(control === 'user' ? USER_HAS_CONTROL : connectInstructions(dir));
+}
+
+async function waitForControl(dir: string): Promise<ToolResult> {
+  const control = await browserControl(dir, '/wait-for-control', 40_000);
+  if (control === 'closed') return done(BROWSER_CLOSED);
+  return done(control === 'user' ? STILL_WAITING : CONTROL_RETURNED);
+}
+
+const NO_ARGUMENTS = { type: 'object', properties: {}, additionalProperties: false };
+const TOOLS = [
+  {
+    name: 'read_shared_page',
+    description: 'Read the title and visible text of the page explicitly shared in browserclaw keela.',
+    run: readSharedPage,
+  },
+  {
+    name: 'browser_status',
+    description:
+      'Check whether the browserclaw keela agent browser is open and who has control of it, and learn how to connect to it. Call it before acting in the browser.',
+    run: browserStatus,
+  },
+  {
+    name: 'wait_for_control',
+    description:
+      'Wait for the person to hand the browserclaw keela agent browser back. Call it when browser_status reports that the person has taken control.',
+    run: waitForControl,
+  },
+];
 
 type Id = string | number | null;
 const rpcError = (id: Id, code: number, message: string) => ({ jsonrpc: '2.0', id, error: { code, message } });
@@ -127,17 +206,22 @@ async function main(dir: string): Promise<void> {
     if (request.method !== 'tools/list' && request.method !== 'tools/call')
       return rpcError(id, -32601, 'Method not found');
     if (!initialized) return rpcError(id, -32002, 'Initialize first');
-    if (request.method === 'tools/list') return result(id, { tools: [TOOL] });
-    if (!isRecord(params) || params.name !== TOOL.name) return rpcError(id, -32602, 'Unknown tool');
+    if (request.method === 'tools/list') {
+      return result(id, {
+        tools: TOOLS.map(({ name, description }) => ({
+          name,
+          description,
+          inputSchema: NO_ARGUMENTS,
+          annotations: { readOnlyHint: true },
+        })),
+      });
+    }
+    const tool = isRecord(params) ? TOOLS.find(({ name }) => name === params.name) : undefined;
+    if (!isRecord(params) || tool === undefined) return rpcError(id, -32602, 'Unknown tool');
     const args = params.arguments;
     if (args !== undefined && (!isRecord(args) || Object.keys(args).length > 0))
       return rpcError(id, -32602, 'This tool accepts no arguments');
-    try {
-      return result(id, { content: [{ type: 'text', text: await readSharedPage(dir) }] });
-    } catch (error) {
-      const text = error instanceof SharedPageError ? error.message : NOT_SHARED;
-      return result(id, { isError: true, content: [{ type: 'text', text }] });
-    }
+    return result(id, await tool.run(dir));
   }
 
   let parts: Buffer[] = [];

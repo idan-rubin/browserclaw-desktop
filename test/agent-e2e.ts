@@ -1,0 +1,286 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { Server } from 'node:http';
+import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright-core';
+import type { ElectronApplication, Page } from 'playwright-core';
+import { callKeelaTool } from './codex-model';
+import { eventually } from './eventually';
+import { close, codexCli, launchKeela, listen, registerWithCodex, root } from './harness';
+
+const agentScript = join(root, 'dist', 'tools', 'test', 'agent-script.js');
+
+const orderHtml = `<!doctype html><title>Order</title>
+<label>Customer <input id="customer"></label>
+<button id="submit">Submit order</button>
+<p id="result"></p>
+<script>
+  document.querySelector('#submit').addEventListener('click', async () => {
+    const customer = document.querySelector('#customer').value;
+    await fetch('/submitted?customer=' + encodeURIComponent(customer));
+    document.querySelector('#result').textContent = 'Order placed for ' + customer + '.';
+  });
+</script>`;
+const signInHtml = `<!doctype html><title>Sign in</title>
+<form method="post" action="/session">
+  <label>Password <input id="password" name="password" type="password"></label>
+  <button>Sign in</button>
+</form>`;
+const accountHtml = `<!doctype html><title>Account</title>
+<h1>Signed in</h1>
+<button id="confirm">Confirm order</button>
+<p id="result"></p>
+<script>
+  document.querySelector('#confirm').addEventListener('click', async () => {
+    await fetch('/confirmed');
+    document.querySelector('#result').textContent = 'Order confirmed.';
+  });
+</script>`;
+
+// A shop where placing an order is open to anyone and confirming it needs a signed-in person.
+function shop(): { server: Server; password: string; seen: string[] } {
+  const password = `secret-${randomBytes(12).toString('hex')}`;
+  const cookie = `shop_session=${randomBytes(20).toString('hex')}`;
+  const seen: string[] = [];
+  const page = (html: string) => ({ status: 200, headers: { 'content-type': 'text/html' }, body: html });
+  const redirect = (location: string, headers: Record<string, string> = {}) => ({
+    status: 303,
+    headers: { location, ...headers },
+    body: '',
+  });
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const signedIn = req.headers.cookie?.split('; ').includes(cookie) === true;
+      const path = new URL(req.url ?? '/', 'http://shop.invalid').pathname;
+      const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      let reply = { status: 404, headers: {}, body: '' };
+      if (path === '/order') reply = page(orderHtml);
+      else if (path === '/sign-in') reply = page(signInHtml);
+      else if (path === '/session' && req.method === 'POST' && form.get('password') === password)
+        reply = redirect('/account', { 'set-cookie': `${cookie}; Path=/; HttpOnly; SameSite=Strict` });
+      else if (path === '/session') reply = redirect('/sign-in');
+      else if (path === '/account') reply = signedIn ? page(accountHtml) : redirect('/sign-in');
+      else if (path === '/submitted') reply = { status: 204, headers: {}, body: '' };
+      else if (path === '/confirmed') reply = { status: signedIn ? 204 : 403, headers: {}, body: '' };
+      if (path === '/submitted' || path === '/confirmed') seen.push(`${String(reply.status)} ${req.url ?? ''}`);
+      res.writeHead(reply.status, reply.headers).end(reply.body);
+    });
+  });
+  return { server, password, seen };
+}
+
+interface Agent {
+  process: ChildProcessWithoutNullStreams;
+  // Resolves with the next line the script reports.
+  next(): Promise<Record<string, unknown>>;
+  finished: Promise<void>;
+}
+
+// Starts the stand-in for the script Codex writes. On macOS it runs inside Codex's own sandbox, with the
+// network access that keela's setup notes ask for, to prove that those notes are enough.
+function runAgent(connectionFile: string, cwd: string, codexHome: string, ...step: string[]): Agent {
+  const script = [process.execPath, agentScript, connectionFile, ...step];
+  const [command, ...args] =
+    process.platform === 'darwin'
+      ? [
+          codexCli,
+          'sandbox',
+          '-c',
+          'sandbox_mode="workspace-write"',
+          '-c',
+          'sandbox_workspace_write.network_access=true',
+          '--',
+          ...script,
+        ]
+      : script;
+  assert.ok(command !== undefined);
+  const child = spawn(command, args, { cwd, env: { PATH: process.env.PATH, HOME: codexHome, CODEX_HOME: codexHome } });
+  let stdout = '';
+  let stderr = '';
+  const lines: Record<string, unknown>[] = [];
+  const waiting: ((line: Record<string, unknown>) => void)[] = [];
+  child.stdout.on('data', (chunk: Buffer) => {
+    stdout += chunk.toString('utf8');
+    for (;;) {
+      const end = stdout.indexOf('\n');
+      if (end < 0) break;
+      const line = JSON.parse(stdout.slice(0, end)) as Record<string, unknown>;
+      stdout = stdout.slice(end + 1);
+      const waiter = waiting.shift();
+      if (waiter !== undefined) waiter(line);
+      else lines.push(line);
+    }
+  });
+  child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
+  const finished = once(child, 'close').then(([code]) => {
+    assert.equal(code, 0, `The agent script failed: ${stderr.trim()}`);
+  });
+  return {
+    process: child,
+    finished,
+    next: () => {
+      const ready = lines.shift();
+      if (ready !== undefined) return Promise.resolve(ready);
+      return Promise.race([
+        new Promise<Record<string, unknown>>((resolve) => waiting.push(resolve)),
+        finished.then(() => {
+          throw new Error('The agent script ended without reporting.');
+        }),
+      ]);
+    },
+  };
+}
+
+function listening(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host: '127.0.0.1', port });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => {
+      resolve(false);
+    });
+  });
+}
+
+function chromePort(profile: string): number {
+  const [port] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
+  assert.match(port ?? '', /^\d+$/);
+  return Number(port);
+}
+
+const status = (window: Page, text: string): Promise<void> =>
+  window.locator('#agent-status').filter({ hasText: text }).waitFor();
+
+async function main(): Promise<void> {
+  const temp = mkdtempSync(join(tmpdir(), 'browserclaw-agent-'));
+  const keelaData = join(temp, 'keela data');
+  const codexHome = join(temp, 'codex');
+  const cwd = join(temp, 'project');
+  for (const dir of [keelaData, codexHome, cwd]) mkdirSync(dir);
+  const connectionFile = join(keelaData, 'agent-browser.json');
+  const profile = join(keelaData, 'agent-browser-profile');
+  const site = shop();
+  const base = await listen(site.server);
+  const codex = (tool: string, prompt: string, onToolCall?: () => Promise<void>) =>
+    callKeelaTool({ codexHome, cwd, tool, prompt, ...(onToolCall !== undefined ? { onToolCall } : {}) });
+  const told: string[] = [];
+  let app: ElectronApplication | undefined;
+  try {
+    app = await launchKeela(keelaData);
+    const window = await app.firstWindow();
+    await status(window, 'The agent browser is closed.');
+    await registerWithCodex(app, window, codexHome, cwd, keelaData);
+
+    const closed = await codex('browser_status', 'Check the agent browser with browserclaw keela.');
+    assert.match(closed.output, /The agent browser is closed\. Ask the person to open browserclaw keela/);
+    told.push(...closed.modelInput);
+
+    await window.locator('#open-agent-browser').click();
+    await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+    if (process.platform !== 'win32') assert.equal(statSync(connectionFile).mode & 0o777, 0o600);
+    const { token } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
+    const port = chromePort(profile);
+
+    const open = await codex('browser_status', 'Check the agent browser with browserclaw keela.');
+    assert.match(open.output, /The agent browser is open and yours to use\./);
+    assert.ok(open.output.includes(connectionFile), 'Codex must be told where the connection file is.');
+    told.push(...open.modelInput);
+
+    const ordering = runAgent(connectionFile, cwd, codexHome, 'order', base + '/order', 'Ada');
+    const ordered = await ordering.next();
+    await ordering.finished;
+    assert.equal(ordered.url, base + '/order');
+    assert.match(String(ordered.snapshot), /Order placed for Ada\./);
+    assert.deepEqual(site.seen, ['204 /submitted?customer=Ada'], 'The agent must have typed and clicked in the page.');
+
+    const working = runAgent(connectionFile, cwd, codexHome, 'work-until-stopped', base + '/account');
+    const blocked = await working.next();
+    assert.equal(blocked.url, base + '/sign-in', 'Confirming the order must need a signed-in person.');
+    await status(window, 'Codex is connected and can act in this browser.');
+
+    await window.locator('#take-control').click();
+    await status(window, 'You have control. Codex is stopped until you hand the browser back.');
+    const stopped = await working.next();
+    await working.finished;
+    for (const outcome of [stopped.interrupted, stopped.retried, stopped.reconnected]) {
+      assert.notEqual(outcome, 'succeeded', 'Taking control must stop the agent and keep it out.');
+    }
+
+    const taken = await codex('browser_status', 'Check the agent browser with browserclaw keela.');
+    assert.match(taken.output, /The person has taken control of the agent browser\. Do not act in it\./);
+    told.push(...taken.modelInput);
+
+    let handedBack: Promise<void> | undefined;
+    const waited = await codex('wait_for_control', 'Wait until the agent browser is yours again.', async () => {
+      // The person signs in by hand, straight in the Chrome window.
+      const person = await chromium.connectOverCDP(`http://127.0.0.1:${String(port)}`, { noDefaults: true });
+      const tab = person
+        .contexts()
+        .flatMap((context) => context.pages())
+        .find((candidate) => candidate.url() === base + '/sign-in');
+      assert.ok(tab !== undefined, 'The page the agent left must still be open.');
+      await tab.locator('#password').fill(site.password);
+      await tab.locator('button').click();
+      await tab.waitForURL(base + '/account');
+      await person.close();
+      // Late enough that Codex is normally already waiting; either order must end the wait.
+      handedBack = delay(1_500).then(() => window.locator('#hand-back').click());
+    });
+    await handedBack;
+    assert.match(waited.output, /The browser is yours again\./);
+    told.push(...waited.modelInput);
+    await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+
+    const confirming = runAgent(connectionFile, cwd, codexHome, 'confirm');
+    const confirmed = await confirming.next();
+    await confirming.finished;
+    assert.deepEqual(
+      (confirmed.before as { url?: unknown }).url,
+      base + '/account',
+      'The agent must resume on the page the person left open.',
+    );
+    assert.match(String(confirmed.snapshot), /Order confirmed\./);
+    assert.deepEqual(site.seen, ['204 /submitted?customer=Ada', '204 /confirmed']);
+    for (const text of [...told, JSON.stringify([ordered, blocked, stopped, confirmed])]) {
+      assert.ok(!text.includes(site.password), 'The password the person typed must not reach Codex.');
+      assert.ok(!text.includes(token), 'The connection token must not reach the model.');
+    }
+
+    await window.locator('#close-agent-browser').click();
+    await status(window, 'The agent browser is closed.');
+    assert.equal(existsSync(connectionFile), false);
+    await eventually(async () => !(await listening(port)), 'Chrome has closed', 15_000);
+
+    await window.locator('#open-agent-browser').click();
+    await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+    const reopened = chromePort(profile);
+    assert.equal(await listening(reopened), true);
+    await app.close();
+    app = undefined;
+    await eventually(async () => !(await listening(reopened)), 'quitting keela has closed Chrome', 15_000);
+    assert.equal(existsSync(connectionFile), false);
+    assert.equal(existsSync(join(keelaData, 'codex-bridge.json')), false);
+    console.log('PASS: an agent acted in the agent browser, stopped while the person signed in, and resumed.');
+  } finally {
+    await app?.close();
+    await close(site.server);
+    rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+}
+
+main().catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : 'Agent browser acceptance failed.');
+  process.exitCode = 1;
+});
