@@ -1,6 +1,6 @@
 {
   "name": "browserclaw-keela",
-  "productName": "browserclaw keela",
+  "productName": "browserclaw",
   "version": "0.1.0",
   "private": true,
   "description": "browserclaw keela app: run browser agents in your own Chrome",

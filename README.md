@@ -38,14 +38,14 @@ The [ego(lite) parity review](./docs/ego-lite-parity.md) tracks the remaining ca
 
 ## Try it
 
-There are no releases yet. Every run of the [CI workflow](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml) on `main` uploads an Apple Silicon build as the `browserclaw-keela-mac-arm64` artifact (GitHub sign-in required to download).
+There are no releases yet. Every run of the [CI workflow](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml) on `main` uploads an Apple Silicon build as the `browserclaw-mac-arm64` artifact (GitHub sign-in required to download).
 
 You need an Apple Silicon Mac, Chrome, Brave or Edge, and an API key from Anthropic, OpenAI or Google.
 
 The build is ad-hoc signed for now, so macOS will not open a downloaded copy on a double-click. After moving the app to Applications, either allow it under System Settings → Privacy & Security → Open Anyway, or run:
 
 ```bash
-xattr -dr com.apple.quarantine "/Applications/browserclaw keela.app"
+xattr -dr com.apple.quarantine /Applications/browserclaw.app
 ```
 
 ## Read a signed-in page from Codex
@@ -107,7 +107,7 @@ On Linux, run it under a display: `xvfb-run -a npm run test:e2e`.
 To test a packaged build, point it at the binary:
 
 ```bash
-BROWSERCLAW_KEELA_EXECUTABLE="$PWD/release/mac-arm64/browserclaw keela.app/Contents/MacOS/browserclaw keela" npm run test:e2e
+BROWSERCLAW_KEELA_EXECUTABLE="$PWD/release/mac-arm64/browserclaw.app/Contents/MacOS/browserclaw" npm run test:e2e
 ```
 
 CI runs all of this on Linux, then builds the macOS app, verifies its signature, and runs the same end-to-end test against the packaged app.
@@ -115,7 +115,7 @@ CI runs all of this on Linux, then builds the macOS app, verifies its signature,
 ## Package
 
 ```bash
-npm run dist:mac   # release/browserclaw-keela-<version>-arm64.dmg and .zip
+npm run dist:mac   # release/browserclaw-<version>-arm64.dmg and .zip
 ```
 
 ## How the pieces talk
@@ -123,7 +123,7 @@ npm run dist:mac   # release/browserclaw-keela-<version>-arm64.dmg and .zip
 - **The agent service** listens on `127.0.0.1` only, on a port picked at launch, and accepts only requests carrying a token generated for that launch.
 - **The page** that draws the UI has no Node access. It runs sandboxed with context isolation and can only call the handful of functions in [`src/shared/api.ts`](./src/shared/api.ts).
 - **Your API key** is encrypted with the system keychain, stays in the main process, and is sent only to the local agent service when a task starts.
-- **App data** lives in the OS app-data folder (`~/Library/Application Support/browserclaw keela` on macOS). It includes settings, a service lifecycle log and the pinned agent’s prompt logs. Prompt logs can contain the original task text and URLs. Task cards stay in memory until the app quits.
+- **App data** lives in the OS app-data folder (`~/Library/Application Support/browserclaw` on macOS). It includes settings, a service lifecycle log and the pinned agent’s prompt logs. Prompt logs can contain the original task text and URLs. Task cards stay in memory until the app quits.
 
 ## Layout
 
