@@ -65,7 +65,6 @@ let runsBusy = false;
 let runsRevision = -1;
 let submitting = false;
 
-/** Electron prefixes errors that cross the IPC bridge; show only the message itself. */
 function messageOf(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   return raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
@@ -105,7 +104,6 @@ function renderSettings(next: PublicSettings, clearKeyInput: boolean): void {
   settings = next;
   providerSelect.value = next.provider;
   fillModels(next.provider, next.model);
-  // Keep a key the user is still typing when only the provider or model changed.
   if (clearKeyInput) apiKeyInput.value = '';
   if (!next.hasApiKey) {
     keyStatus.textContent = 'No key saved for this provider. Add one to run tasks.';
@@ -297,7 +295,6 @@ modelForm.addEventListener('submit', (event) => {
   void saveSettings(true);
 });
 
-// Provider and model apply as soon as they are picked; Save is only needed for a new key.
 providerSelect.addEventListener('change', () => {
   fillModels(providerSelect.value, '');
   void saveSettings(false);

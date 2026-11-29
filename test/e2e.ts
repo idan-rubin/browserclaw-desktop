@@ -1,8 +1,3 @@
-// End-to-end smoke test. It launches the real app (from source, or a packaged build when
-// BROWSERCLAW_KEELA_EXECUTABLE is set), saves a model key through the UI, runs one task
-// against a local page in a real Chrome window, and checks the answer the app shows.
-// It also checks that the agent service answers on loopback and on no other interface.
-// A local stub stands in for the model, so the test needs no API key and no network.
 import { strict as assert } from 'node:assert';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -43,7 +38,6 @@ function readBody(request: IncomingMessage): Promise<string> {
   });
 }
 
-/** Picks the next reply from what the service sent, the way a model would from the snapshot. */
 function decide(conversation: string): Record<string, unknown> {
   if (conversation.includes('content moderation filter')) return { allowed: true };
   if (conversation.includes(`button "Hello ${NAME}"`)) {
@@ -99,7 +93,6 @@ function environment(extra: Record<string, string>): Record<string, string> {
   return { ...merged, ...extra };
 }
 
-/** The port the app started the agent service on, read from the app's own log line. */
 function servicePort(userData: string): number {
   const log = readFileSync(join(userData, 'logs', 'service.log'), 'utf8');
   for (const line of log.split('\n')) {
@@ -121,7 +114,6 @@ async function answers(url: string): Promise<boolean> {
   }
 }
 
-/** The agent API must answer on loopback and on no other network interface. */
 async function assertLoopbackOnly(port: number): Promise<void> {
   if (!(await answers(`http://127.0.0.1:${String(port)}/health`))) {
     throw new Error('The agent service does not answer on loopback.');

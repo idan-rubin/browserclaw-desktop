@@ -1,5 +1,3 @@
-// A local Responses API fixture drives the public Codex CLI through one real MCP call.
-// The marker enters the conversation only through the tool result.
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';

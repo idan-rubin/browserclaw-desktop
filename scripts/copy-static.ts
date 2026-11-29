@@ -1,4 +1,3 @@
-// Copies the renderer's static files next to its compiled script.
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 

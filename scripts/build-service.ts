@@ -1,9 +1,3 @@
-// Builds the browserclaw-agent service and stages a production copy in .stage/service:
-// compiled code plus production dependencies only. The app runs that copy from source,
-// and electron-builder ships it as Resources/service.
-//
-// The service comes from the browserclaw-agent commit pinned in agent-service.json.
-// To build from a local checkout instead, set BROWSERCLAW_AGENT_DIR to its path.
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -45,7 +39,6 @@ function checkedOutCommit(dir: string): string {
   }
 }
 
-/** Returns a browserclaw-agent checkout: the local override, or the pinned commit. */
 function agentCheckout(): string {
   const local = process.env.BROWSERCLAW_AGENT_DIR;
   if (local !== undefined && local !== '') {

@@ -51,7 +51,7 @@ function readDiscovery(dir: string): { port: number; token: string } {
 
 async function readSharedPage(dir: string): Promise<string> {
   const { port, token } = readDiscovery(dir);
-  // A direct socket keeps the local bearer credential out of configured HTTP proxies and redirects.
+  // A direct socket keeps the bearer token away from proxies and redirects.
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const request = get(
       {
@@ -104,7 +104,8 @@ async function main(dir: string): Promise<void> {
     if (!isRecord(request) || request.jsonrpc !== '2.0' || typeof request.method !== 'string') {
       return rpcError(null, -32600, 'Invalid request');
     }
-    if (request.id === undefined) return; // Notifications have no JSON-RPC response.
+    const isNotification = request.id === undefined;
+    if (isNotification) return;
     const id = request.id;
     if (typeof id !== 'string' && typeof id !== 'number') return rpcError(null, -32600, 'Invalid request id');
     if (request.method === 'ping') return result(id, {});
@@ -123,7 +124,7 @@ async function main(dir: string): Promise<void> {
         serverInfo: { name: 'browserclaw-keela', version: '0.1.0' },
       });
     }
-    // Newer clients may probe server/discover before falling back to the initialize handshake.
+    // Clients may probe methods such as server/discover before initialize.
     if (request.method !== 'tools/list' && request.method !== 'tools/call')
       return rpcError(id, -32601, 'Method not found');
     if (!initialized) return rpcError(id, -32002, 'Initialize first');
@@ -140,7 +141,6 @@ async function main(dir: string): Promise<void> {
     }
   }
 
-  // Accumulate at most one bounded newline-delimited frame, even if the sender omits newlines.
   let parts: Buffer[] = [];
   let size = 0;
   for await (const chunk of process.stdin as AsyncIterable<Buffer>) {

@@ -1,8 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Browser, CDPSession } from 'playwright-core';
 
-const READ_TIMEOUT_MS = 20_000;
-const CLEANUP_TIMEOUT_MS = 5_000;
+export const READ_TIMEOUT_MS = 20_000;
+export const CLEANUP_TIMEOUT_MS = 5_000;
 const POLL_MS = 150;
 const TEXT_SETTLED_MS = 1_000;
 const TEXT_SETTLED_WHILE_LOADING_MS = 3_000;
@@ -34,8 +34,7 @@ function approvedUrl(input: string): URL {
   return url;
 }
 
-// Executed only in the task tab's isolated world. Check the current origin in the same
-// evaluation that reads the DOM, so a redirect cannot turn a prior URL check stale.
+// The origin check and the DOM read share one evaluation, so a redirect cannot slip between them.
 function extractText(origin: string): PageText | 'pending' | 'redirected' {
   if (location.href === 'about:blank') return 'pending';
   if (location.origin !== origin) return 'redirected';
@@ -98,8 +97,7 @@ function trackNetworkIdle(cdp: CDPSession, sessionId: string) {
   };
 }
 
-// Playwright exposes a browser-level CDP session. A nested CDP session lets us send
-// commands to this one target without looking through the user's other pages for it.
+// A nested CDP session reaches this one target without touching the user's other pages.
 function targetCommands(cdp: CDPSession, sessionId: string, signal: AbortSignal) {
   let sequence = 0;
   return async (method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
@@ -138,8 +136,7 @@ function targetCommands(cdp: CDPSession, sessionId: string, signal: AbortSignal)
 async function readTarget(grant: Grant): Promise<PageText> {
   const { cdp, url } = grant;
   const signal = AbortSignal.any([grant.lifetime.signal, AbortSignal.timeout(READ_TIMEOUT_MS)]);
-  // Keep the result of target creation even if sharing is revoked while Chrome is
-  // handling it: the returned ID is needed to close exactly the tab we created.
+  // No abort signal: the returned ID is needed to close the tab even if sharing is revoked meanwhile.
   const { targetId } = await cdp.send(
     'Target.createTarget',
     { url: 'about:blank', background: true },
@@ -218,7 +215,6 @@ async function readTarget(grant: Grant): Promise<PageText> {
   }
 }
 
-/** Holds a user-approved URL and attached Chrome connection in memory for this app session. */
 export class SharedPageReader {
   private grant: Grant | undefined;
   private generation = 0;

@@ -3,9 +3,9 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { join } from 'node:path';
+import { CLEANUP_TIMEOUT_MS, READ_TIMEOUT_MS } from './shared-page';
 
-// The reader allows 20 seconds to load the page and up to five to close its background tab.
-const READ_TIMEOUT_MS = 28_000;
+const RESPONSE_TIMEOUT_MS = READ_TIMEOUT_MS + CLEANUP_TIMEOUT_MS + 3_000;
 
 export class CodexBridge {
   private readonly discoveryFile: string;
@@ -39,7 +39,7 @@ export class CodexBridge {
       void this.serve(req, res, server, authorization);
     });
     server.maxConnections = 16;
-    server.setTimeout(READ_TIMEOUT_MS + 2000, (socket) => socket.destroy());
+    server.setTimeout(RESPONSE_TIMEOUT_MS + 2000, (socket) => socket.destroy());
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', () => {
@@ -105,7 +105,7 @@ export class CodexBridge {
       res.writeHead(400).end();
       return;
     }
-    const timeout = setTimeout(() => res.writeHead(504).end(), READ_TIMEOUT_MS);
+    const timeout = setTimeout(() => res.writeHead(504).end(), RESPONSE_TIMEOUT_MS);
     res.once('close', () => {
       clearTimeout(timeout);
     });

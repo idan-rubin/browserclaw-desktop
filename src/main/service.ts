@@ -13,7 +13,6 @@ const HEALTH_TIMEOUT_MS = 30_000;
 const HEALTH_POLL_MS = 150;
 const ERROR_TAIL_CHARS = 4_000;
 
-/** The error line of a crash trace, or its last line when there is none. */
 function crashSummary(stderr: string): string {
   const lines = stderr
     .split('\n')
@@ -36,11 +35,6 @@ function freePort(): Promise<number> {
   });
 }
 
-/**
- * Runs the browserclaw-agent service (src/Services/Browser) as a child process of the app,
- * using the app's own Node runtime. The service listens on loopback only, on a port picked
- * at launch, and accepts only requests carrying a token generated for this launch.
- */
 export class AgentService {
   readonly token = randomBytes(24).toString('hex');
   private port = 0;
@@ -68,7 +62,6 @@ export class AgentService {
     for (const listener of this.listeners) listener(state);
   }
 
-  /** Packaged: Resources/service. From source: .stage/service, staged by `npm run build:service`. */
   private serviceDir(): string {
     return app.isPackaged ? join(process.resourcesPath, 'service') : join(app.getAppPath(), '.stage', 'service');
   }
@@ -89,11 +82,10 @@ export class AgentService {
       `${JSON.stringify({ time: Date.now(), msg: 'keela: starting the agent service', host: '127.0.0.1', port: this.port })}\n`,
     );
 
-    // service-entry.js binds the service to loopback, then starts it.
     const child = spawn(process.execPath, [join(__dirname, 'service-entry.js')], {
       // The app bundle is read-only once signed, so the service works out of the data folder.
       cwd: userData,
-      // The service logs user replies and page details to stdout. Its crash output is on stderr.
+      // stdout carries user replies and page details.
       stdio: ['ignore', 'ignore', 'pipe'],
       env: {
         ...process.env,
@@ -106,12 +98,10 @@ export class AgentService {
         PROMPT_LOG_DIR: join(userData, 'prompts'),
         MAX_SESSIONS: '10',
         SESSION_IDLE_TIMEOUT_MS: '900000',
-        // The per-IP limit protects the hosted playground. One local user needs none.
+        // The per-IP limit is for the hosted playground.
         RATE_LIMIT_MAX: '1000000',
         RATE_LIMIT_WINDOW_MS: '86400000',
-        // The service's skill, lesson and trajectory stores still speak S3 only. These
-        // placeholders let it start without one; it then runs without a skill catalog.
-        // Remove them when the local-disk stores land.
+        // Placeholders: the service's stores speak S3 only and it will not start without these.
         MINIO_ENDPOINT: 'http://127.0.0.1:9',
         MINIO_ACCESS_KEY: 'unused',
         MINIO_SECRET_KEY: 'unused',

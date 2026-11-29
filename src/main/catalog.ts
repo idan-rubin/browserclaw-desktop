@@ -1,8 +1,7 @@
 import type { ProviderId, ProviderOption } from '../shared/api';
 
 // Mirrors PROVIDERS and MODELS in src/Frontend/src/components/llm-config.tsx. Keep in sync.
-// The ChatGPT subscription provider (openai-oauth) is not offered here yet: it needs the
-// OAuth token refresh flow the web UI implements.
+// openai-oauth is left out: it needs the web UI's OAuth token refresh flow.
 export const PROVIDERS: ProviderOption[] = [
   {
     value: 'anthropic',
