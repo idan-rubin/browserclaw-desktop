@@ -1,5 +1,3 @@
-// A local Responses API fixture drives the public Codex CLI through one real MCP call.
-// The marker enters the conversation only through the tool result.
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -77,8 +75,9 @@ export async function runCodexRead({ cwd, codexHome, expectedText, onToolCall }:
     const read: unknown = input.find(
       (i: unknown) => isRecord(i) && i.type === 'function_call_output' && i.call_id === callId,
     );
-    if (!isRecord(read) || !JSON.stringify(read.output ?? null).includes(expectedText)) {
-      throw new Error('The MCP result received by Codex did not contain the signed-in report marker.');
+    const received = JSON.stringify(isRecord(read) ? (read.output ?? null) : null);
+    if (!received.includes(expectedText)) {
+      throw new Error(`Codex received an MCP result without the signed-in report marker: ${received.slice(0, 300)}`);
     }
     fixture.verified = true;
     streamItem(

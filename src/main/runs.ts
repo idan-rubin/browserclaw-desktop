@@ -32,11 +32,7 @@ function count(source: JsonObject, key: string): number {
   return typeof value === 'number' ? value : 0;
 }
 
-/**
- * Starts runs through the agent service's own HTTP API and relays each run's server-sent
- * events to the renderer. This is the same contract the web UI uses (see
- * src/Services/Browser/src/api-types.ts).
- */
+// Same HTTP and SSE contract as the web UI: src/Services/Browser/src/api-types.ts.
 export class RunManager {
   private readonly history: RunSnapshot[] = [];
   private active: ActiveRun | null = null;
@@ -103,8 +99,7 @@ export class RunManager {
     const body: JsonObject = {
       prompt: request.prompt,
       llm_config: llm,
-      // Post-processing writes learned skills to the skill store. The desktop app has no
-      // store yet, so skip it instead of spending the user's tokens on skills it cannot save.
+      // There is no skill store yet, so post-processing would spend tokens on skills it cannot save.
       skip_postprocessing: true,
     };
     if (request.url !== undefined && request.url !== '') body.url = request.url;

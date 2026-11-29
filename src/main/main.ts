@@ -19,7 +19,6 @@ const MAX_PROMPT_CHARS = 10_000;
 const MAX_REPLY_CHARS = 10_000;
 const RUN_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 
-// Test seam: the end-to-end test gives each launch its own data folder.
 if (process.env.BROWSERCLAW_KEELA_TEST === '1') {
   const dir = process.env.BROWSERCLAW_KEELA_USER_DATA;
   if (dir !== undefined && dir !== '') app.setPath('userData', dir);
@@ -132,7 +131,6 @@ function createWindow(): void {
   created.on('closed', () => {
     if (window === created) window = null;
   });
-  // The window only ever shows the app's own page: no navigation and no popups.
   created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   created.webContents.on('will-navigate', (event) => {
     event.preventDefault();

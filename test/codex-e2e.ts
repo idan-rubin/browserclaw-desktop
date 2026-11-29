@@ -1,4 +1,3 @@
-// A real Codex CLI reads a private, local report through keela, while another tab keeps the keyboard.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -260,7 +259,6 @@ async function main(): Promise<void> {
     await window.locator('#shared-url').fill(base + '/report');
     await window.locator('#share-page').click();
     await window.locator('#stop-sharing').waitFor();
-    // The user deliberately returns to Chrome after approving the share in keela.
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows()[0]?.hide();
     });

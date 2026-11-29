@@ -12,8 +12,7 @@ import type {
   StartRunResult,
 } from '../shared/api';
 
-// Sandboxed preload: it can only require 'electron', so the channel names are repeated
-// here. They must match the handlers registered in src/main/main.ts.
+// A sandboxed preload can only require 'electron', so channel names are repeated from src/main/main.ts.
 const api: KeelaApi = {
   getState: () => ipcRenderer.invoke('app:get-state') as Promise<AppState>,
   getCodexState: () => ipcRenderer.invoke('codex:get-state') as Promise<CodexSharingState>,

@@ -103,9 +103,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Package
-        # electron-builder skips all signing on pull requests unless this is set, which
-        # leaves an arm64 app with an invalid signature. The signature here is ad-hoc:
-        # no certificate and no secret is involved.
+        # Without this, electron-builder skips signing on pull requests, which leaves an invalid arm64 signature.
         env:
           CSC_FOR_PULL_REQUEST: true
         run: npm run dist:mac

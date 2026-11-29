@@ -7,12 +7,12 @@ import { CodexBridge } from './codex-bridge';
 import { SharedPageReader } from './shared-page';
 
 function connectChrome(): Promise<Browser> {
-  // The packaged test uses a disposable Chrome profile with a pre-approved local connection.
-  const fixture = process.env.BROWSERCLAW_KEELA_TEST === '1' ? process.env.BROWSERCLAW_KEELA_TEST_CHROME_WS : undefined;
-  if (fixture !== undefined && !/^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(fixture)) {
+  const testEndpoint =
+    process.env.BROWSERCLAW_KEELA_TEST === '1' ? process.env.BROWSERCLAW_KEELA_TEST_CHROME_WS : undefined;
+  if (testEndpoint !== undefined && !/^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(testEndpoint)) {
     throw new Error('The Chrome test endpoint must belong to a local fixture.');
   }
-  return chromium.connectOverCDP(fixture ?? 'chrome', { noDefaults: true, timeout: 60_000 }).catch(() => {
+  return chromium.connectOverCDP(testEndpoint ?? 'chrome', { noDefaults: true, timeout: 60_000 }).catch(() => {
     throw new Error(
       'Chrome did not connect. Open Chrome 144 or later, enable remote debugging at chrome://inspect/#remote-debugging, and allow the connection when you share again.',
     );
@@ -77,8 +77,7 @@ export function registerCodexSharing(): void {
     shutdown.abort();
     if (!changing && sharedUrl === undefined) return;
     event.preventDefault();
-    // Windows are already closed. Re-entering app.quit() while Electron is quitting
-    // can leave its main process running after the last window disappears.
+    // app.quit() during a quit can leave the main process running after the last window closes.
     const exit = (): void => {
       app.exit(0);
     };

@@ -1,6 +1,3 @@
-// Test-only module, loaded inside the agent service's process before the service starts
-// (see src/main/service-entry.ts). It points the service's "openai" provider at the local
-// stub model the end-to-end test runs, so the test needs no API key and no network.
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 

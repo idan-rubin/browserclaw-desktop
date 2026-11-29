@@ -1,6 +1,3 @@
-// Types shared by the main process, the preload bridge and the renderer.
-// Types only: nothing in this file exists at runtime.
-
 export type ProviderId = 'anthropic' | 'openai' | 'gemini';
 
 export interface ModelOption {
@@ -14,19 +11,17 @@ export interface ProviderOption {
   models: ModelOption[];
 }
 
-/** Settings as the renderer sees them. The API key itself never leaves the main process. */
 export interface PublicSettings {
   provider: ProviderId;
   model: string;
   hasApiKey: boolean;
-  /** Where the key is kept: the OS keychain, or memory only when no keychain is available. */
   keyStorage: 'keychain' | 'memory';
 }
 
 export interface SettingsUpdate {
   provider: ProviderId;
   model: string;
-  /** Omit to keep the key already saved for this provider. */
+  // Omitted: keep the saved key.
   apiKey?: string;
 }
 
@@ -79,7 +74,6 @@ export interface RunUpdate {
   removedId?: string;
 }
 
-/** The API the preload script exposes to the renderer as `window.browserclaw`. */
 export interface KeelaApi {
   getState(): Promise<AppState>;
   getCodexState(): Promise<CodexSharingState>;

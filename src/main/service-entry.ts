@@ -1,5 +1,4 @@
-// Entry point of the agent service's child process. It runs on the app's Node runtime
-// (ELECTRON_RUN_AS_NODE), not in Electron's main process, so it must not import 'electron'.
+// Runs under ELECTRON_RUN_AS_NODE, outside Electron's main process, so it cannot import 'electron'.
 import { Server } from 'node:net';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,12 +11,7 @@ function isPortOptions(value: unknown): value is { port: number } {
   return typeof value === 'object' && value !== null && 'port' in value && !('path' in value);
 }
 
-/**
- * The agent service listens on every network interface, which suits the Docker setup it
- * was written for. On a desktop that would expose the local agent API to the network and
- * raise the macOS firewall prompt. Every TCP listener in this process is therefore bound
- * to loopback. Remove this once the service takes a bind address of its own.
- */
+// The agent service binds every interface, which on a desktop exposes its API to the network.
 function listenOnLoopbackOnly(): void {
   // eslint-disable-next-line @typescript-eslint/unbound-method -- always re-bound with call/apply below
   const original = Server.prototype.listen as unknown as Listen;
@@ -39,8 +33,6 @@ async function main(): Promise<void> {
 
   listenOnLoopbackOnly();
 
-  // Test seam: the end-to-end test loads one extra ES module before the service starts,
-  // to point the service at a stub model. Honored only when BROWSERCLAW_KEELA_TEST=1.
   const preload =
     process.env.BROWSERCLAW_KEELA_TEST === '1' ? process.env.BROWSERCLAW_KEELA_SERVICE_PRELOAD : undefined;
   if (preload !== undefined && preload !== '') await import(pathToFileURL(preload).href);
