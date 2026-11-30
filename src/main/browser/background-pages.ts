@@ -10,6 +10,15 @@ const MESSAGE = 'Target.receivedMessageFromTarget';
 const NO_DIALOGS =
   'window.alert = () => {}; window.confirm = () => false; window.prompt = () => null; window.print = () => {};';
 
+const READER_COMMANDS = new Set([
+  'Page.enable',
+  'Page.setLifecycleEventsEnabled',
+  'Emulation.setFocusEmulationEnabled',
+  'Page.navigate',
+  'Page.createIsolatedWorld',
+  'Runtime.evaluate',
+]);
+
 const background = new WeakSet<WebContents>();
 
 export const isBackgroundPage = (contents: WebContents | null): boolean =>
@@ -103,6 +112,10 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
     const reply = (outcome: object): void => {
       this.emit(MESSAGE, { sessionId: id, message: JSON.stringify({ id: sequence, ...outcome }) });
     };
+    if (!READER_COMMANDS.has(method)) {
+      reply({ error: { message: `keela's page reader does not send ${method}.` } });
+      return;
+    }
     this.page(id)
       .debugger.sendCommand(method, params)
       .then(
