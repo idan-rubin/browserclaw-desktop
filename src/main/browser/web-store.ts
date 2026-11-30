@@ -1,16 +1,12 @@
 import { app, ipcMain } from 'electron';
 import type { Extension, IpcMainInvokeEvent, Session, WebFrameMain } from 'electron';
-import { downloadExtension, loadAllExtensions, updateExtensions } from 'electron-chrome-web-store';
-import { readFile, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { message, messageName } from '../extension-access';
+import { loadAllExtensions } from 'electron-chrome-web-store';
+import { EXTENSION_ID } from './extension-packages';
+import type { ExtensionPackages, Staged } from './extension-packages';
 
 export const WEB_STORE = 'https://chromewebstore.google.com/';
-export const EXTENSION_ID = /^[a-p]{32}$/;
 const STORE_ORIGIN = new URL(WEB_STORE).origin;
-const LOCALE = /^[A-Za-z_]+$/;
 const OLDEST_MANIFEST = 3;
-const UPDATE_EVERY_MS = 5 * 60 * 60 * 1000;
 
 const FIXED_ANSWERS: Record<string, unknown> = {
   'chromeWebstore.completeInstall': 'success',
@@ -29,12 +25,9 @@ const FIXED_ANSWERS: Record<string, unknown> = {
 };
 
 interface Manifest {
-  name?: unknown;
   short_name?: unknown;
   description?: unknown;
-  version?: unknown;
   manifest_version?: unknown;
-  default_locale?: unknown;
   homepage_url?: unknown;
   update_url?: unknown;
   options_page?: unknown;
@@ -44,7 +37,7 @@ interface Manifest {
 }
 
 export interface StoreHost {
-  confirmInstall(name: string, manifest: unknown, frame: WebFrameMain): Promise<boolean>;
+  confirmInstall(staged: Staged, frame: WebFrameMain): Promise<boolean>;
   confirmRemoval(extension: Extension, frame: WebFrameMain): Promise<boolean>;
 }
 
@@ -58,15 +51,6 @@ function parsed(source: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-const json = (path: string): Promise<unknown> => readFile(path, 'utf8').then(parsed, () => undefined);
-
-async function displayName(folder: string, manifest: Manifest): Promise<string> {
-  const name = messageName(manifest.name);
-  const locale = text(manifest.default_locale);
-  if (name === undefined || !LOCALE.test(locale)) return text(manifest.name);
-  return message(await json(join(folder, '_locales', locale, 'messages.json')), name) ?? text(manifest.name);
 }
 
 function described(extension: Extension): object {
@@ -97,10 +81,7 @@ function described(extension: Extension): object {
   };
 }
 
-export async function serveWebStore(browsing: Session, host: StoreHost): Promise<void> {
-  const folder = join(app.getPath('userData'), 'Extensions');
-  const installing = new Set<string>();
-
+export async function serveWebStore(browsing: Session, packages: ExtensionPackages, host: StoreHost): Promise<void> {
   const answer = (channel: string, reply: Answer): void => {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       const frame = event.senderFrame;
@@ -109,26 +90,18 @@ export async function serveWebStore(browsing: Session, host: StoreHost): Promise
     });
   };
 
-  const install = async (id: string, frame: WebFrameMain): Promise<string> => {
-    const home = join(folder, id);
-    let added = false;
-    try {
-      const unpacked = await downloadExtension(id, folder);
-      if (dirname(unpacked) !== home) throw new Error('The extension unpacked outside its own folder.');
-      const manifest = (await json(join(unpacked, 'manifest.json'))) as Manifest | undefined;
-      if (typeof manifest?.manifest_version !== 'number' || manifest.manifest_version < OLDEST_MANIFEST) {
-        return 'manifest_error';
-      }
-      const name = await displayName(unpacked, manifest);
-      if (frame.isDestroyed() || !(await host.confirmInstall(name, manifest, frame))) return 'user_cancelled';
-      const extension = await browsing.extensions.loadExtension(unpacked);
-      added = true;
+  const install = (id: string, frame: WebFrameMain): Promise<string> =>
+    packages.staged(id, async (staged) => {
+      if (staged === undefined) return 'manifest_error';
+      if (frame.isDestroyed() || !(await host.confirmInstall(staged, frame))) return 'user_cancelled';
+      const home = await packages.adopt(id, staged);
+      const extension = await browsing.extensions.loadExtension(home).catch(async (error: unknown) => {
+        await packages.discard(home);
+        throw error;
+      });
       if (!frame.isDestroyed()) frame.send('chrome.management.onInstalled', described(extension));
       return 'success';
-    } finally {
-      if (!added) await rm(home, { recursive: true, force: true });
-    }
-  };
+    });
 
   for (const [channel, fixed] of Object.entries(FIXED_ANSWERS)) answer(channel, () => fixed);
 
@@ -149,16 +122,13 @@ export async function serveWebStore(browsing: Session, host: StoreHost): Promise
   answer('chromeWebstore.beginInstall', async (frame, details) => {
     const id = text((details as { id?: unknown } | undefined)?.id);
     if (!EXTENSION_ID.test(id)) return { result: 'invalid_id' };
-    if (installing.has(id)) return { result: 'install_in_progress' };
+    if (packages.isBusy(id)) return { result: 'install_in_progress' };
     if (browsing.extensions.getExtension(id) !== null) return { result: 'already_installed' };
-    installing.add(id);
     try {
       return { result: await install(id, frame) };
     } catch (error) {
       console.error('keela could not add an extension.', error);
       return { result: 'install_error', message: error instanceof Error ? error.message : String(error) };
-    } finally {
-      installing.delete(id);
     }
   });
 
@@ -176,13 +146,6 @@ export async function serveWebStore(browsing: Session, host: StoreHost): Promise
     type: 'frame',
     filePath: require.resolve('electron-chrome-web-store/preload'),
   });
-  await loadAllExtensions(browsing, folder);
-
-  const update = (): void => {
-    updateExtensions(browsing).catch((error: unknown) => {
-      console.error('keela could not update its extensions.', error);
-    });
-  };
-  setInterval(update, UPDATE_EVERY_MS).unref();
-  update();
+  await packages.clearStaging();
+  await loadAllExtensions(browsing, packages.installed);
 }

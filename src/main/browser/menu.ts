@@ -50,9 +50,19 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
     },
   ];
   const installed = shell.extensions.installed();
-  const extension = ({ id, name, options }: Installed): MenuItemConstructorOptions => ({
+  const extension = ({ id, name, options, updateWaiting }: Installed): MenuItemConstructorOptions => ({
     label: name,
     submenu: [
+      ...(updateWaiting
+        ? [
+            {
+              label: 'Update…',
+              click: () => {
+                void shell.extensions.update(id, shell.current()?.window);
+              },
+            },
+          ]
+        : []),
       ...(options === undefined
         ? []
         : [

@@ -1,10 +1,13 @@
-import { dialog, session, webContents } from 'electron';
+import { app, dialog, session, webContents } from 'electron';
 import type { BaseWindow, ContextMenuParams, MessageBoxOptions, Session, WebContents, WebFrameMain } from 'electron';
 import { ElectronChromeExtensions } from 'electron-chrome-extensions';
 import { uninstallExtension } from 'electron-chrome-web-store';
 import { setTimeout as delay } from 'node:timers/promises';
-import { describeAccess } from '../extension-access';
-import { EXTENSION_ID, serveWebStore } from './web-store';
+import { describeAccess, describeIncrease } from '../extension-access';
+import { EXTENSION_ID, ExtensionPackages } from './extension-packages';
+import type { Staged } from './extension-packages';
+import { ExtensionUpdates } from './extension-updates';
+import { serveWebStore } from './web-store';
 
 const START_PATIENCE_MS = 3000;
 
@@ -21,6 +24,7 @@ export interface Installed {
   id: string;
   name: string;
   options: string | undefined;
+  updateWaiting: boolean;
 }
 
 interface Manifest {
@@ -39,6 +43,8 @@ function ask(owner: BaseWindow | undefined, options: MessageBoxOptions): Promise
 export class Extensions {
   private readonly api: ElectronChromeExtensions;
   private readonly listeners = new Set<() => void>();
+  private readonly packages = new ExtensionPackages(app.getPath('userData'));
+  private readonly updates: ExtensionUpdates;
 
   constructor(
     private readonly browsing: Session,
@@ -66,15 +72,21 @@ export class Extensions {
     };
     browsing.extensions.on('extension-loaded', changed);
     browsing.extensions.on('extension-unloaded', changed);
+    this.updates = new ExtensionUpdates(browsing, this.packages, changed);
   }
 
   start(): Promise<void> {
-    const loading = serveWebStore(this.browsing, {
-      confirmInstall: (name, manifest, frame) => this.confirm(name, manifest, frame),
+    const loading = serveWebStore(this.browsing, this.packages, {
+      confirmInstall: (staged, frame) => this.confirm(staged, frame),
       confirmRemoval: (extension, frame) => this.remove(extension.id, this.owner(frame)),
-    }).catch((error: unknown) => {
-      console.error('keela could not load its extensions.', error);
-    });
+    }).then(
+      () => {
+        this.updates.start();
+      },
+      (error: unknown) => {
+        console.error('keela could not load its extensions.', error);
+      },
+    );
     return Promise.race([loading, delay(START_PATIENCE_MS)]);
   }
 
@@ -102,6 +114,7 @@ export class Extensions {
         id: extension.id,
         name: extension.name,
         options: typeof page === 'string' ? new URL(page, extension.url).href : undefined,
+        updateWaiting: this.updates.needsApproval(extension.id),
       };
     });
   }
@@ -118,7 +131,22 @@ export class Extensions {
     });
     if (response !== 0) return false;
     await uninstallExtension(extension.id, { session: this.browsing });
+    this.updates.forget(extension.id);
     return true;
+  }
+
+  update(id: string, owner: BaseWindow | undefined): Promise<void> {
+    return this.updates.update(id, async (current, staged) => {
+      const { response } = await ask(owner, {
+        type: 'question',
+        message: `Update “${staged.name}”?`,
+        detail: `The new version asks for more than the one you have.\n\n${describeIncrease(current.manifest, staged.manifest)}`,
+        buttons: ['Update', 'Not Now'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return response === 0;
+    });
   }
 
   private owner(frame: WebFrameMain): BaseWindow | undefined {
@@ -126,11 +154,11 @@ export class Extensions {
     return page === undefined ? undefined : this.host.windowOf(page);
   }
 
-  private async confirm(name: string, manifest: unknown, frame: WebFrameMain): Promise<boolean> {
+  private async confirm(staged: Staged, frame: WebFrameMain): Promise<boolean> {
     const { response } = await ask(this.owner(frame), {
       type: 'question',
-      message: `Add “${name}” to keela?`,
-      detail: `${describeAccess(manifest)}\n\nExtensions run in every keela window, including the agent window.`,
+      message: `Add “${staged.name}” to keela?`,
+      detail: `${describeAccess(staged.manifest)}\n\nExtensions run in every keela window, including the agent window.`,
       buttons: ['Add Extension', 'Cancel'],
       defaultId: 1,
       cancelId: 1,

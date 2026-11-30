@@ -1,9 +1,15 @@
 const SITE_PATTERN = /^(?:\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)\//i;
+const PORT = /:(?:\*|\d+)$/;
 const MESSAGE_NAME = /^__MSG_(\w+)__$/;
 const SITES_SHOWN = 6;
 const EVERY_SITE = '*';
 
 type Fields = Record<string, unknown>;
+
+interface Access {
+  sites: Set<string>;
+  features: Set<string>;
+}
 
 function fields(value: unknown): Fields {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Fields) : {};
@@ -15,16 +21,11 @@ function strings(value: unknown): string[] {
 
 function site(pattern: string): string | undefined {
   if (pattern === '<all_urls>') return EVERY_SITE;
-  const host = SITE_PATTERN.exec(pattern)?.[1];
+  const host = SITE_PATTERN.exec(pattern)?.[1]?.replace(PORT, '');
   return host === '' ? undefined : host;
 }
 
-function listed(names: string[]): string {
-  const shown = names.slice(0, SITES_SHOWN).join(', ');
-  return names.length > SITES_SHOWN ? `${shown} and ${String(names.length - SITES_SHOWN)} more` : shown;
-}
-
-export function describeAccess(manifest: unknown): string {
+function access(manifest: unknown): Access {
   const { permissions, optional_permissions, host_permissions, optional_host_permissions, content_scripts } =
     fields(manifest);
   const named = [...strings(permissions), ...strings(optional_permissions)];
@@ -32,22 +33,49 @@ export function describeAccess(manifest: unknown): string {
     strings(fields(script).matches),
   );
   const patterns = [...strings(host_permissions), ...strings(optional_host_permissions), ...scripted];
-  const sites = new Set([
-    ...named.flatMap((name) => site(name) ?? []),
-    ...patterns.map((pattern) => site(pattern) ?? pattern),
-  ]);
-  const features = [...new Set(named.filter((name) => site(name) === undefined))];
+  return {
+    sites: new Set([
+      ...named.flatMap((name) => site(name) ?? []),
+      ...patterns.map((pattern) => site(pattern) ?? pattern),
+    ]),
+    features: new Set(named.filter((name) => site(name) === undefined)),
+  };
+}
 
+function listed(sites: string[]): string {
+  const broad = sites.filter((name) => name.includes('*'));
+  const exact = sites.filter((name) => !name.includes('*'));
+  const shown = [...broad, ...exact.slice(0, SITES_SHOWN)].join(', ');
+  return exact.length > SITES_SHOWN ? `${shown} and ${String(exact.length - SITES_SHOWN)} more` : shown;
+}
+
+export function describeAccess(manifest: unknown): string {
+  const { sites, features } = access(manifest);
   const reach = sites.has(EVERY_SITE)
     ? ['It can read and change your data on all websites.']
     : sites.size > 0
       ? [`It can read and change your data on: ${listed([...sites])}.`]
       : [];
-  if (features.length === 0) {
+  if (features.size === 0) {
     return reach[0] ?? 'It asks for no access to websites or browser features.';
   }
-  return [...reach, `It ${reach.length > 0 ? 'also ' : ''}asks for: ${features.join(', ')}.`].join('\n');
+  return [...reach, `It ${reach.length > 0 ? 'also ' : ''}asks for: ${[...features].join(', ')}.`].join('\n');
 }
+
+export function describeIncrease(approved: unknown, offered: unknown): string {
+  const had = access(approved);
+  const wants = access(offered);
+  const sites = had.sites.has(EVERY_SITE) ? [] : [...wants.sites].filter((name) => !had.sites.has(name));
+  const features = [...wants.features].filter((name) => !had.features.has(name));
+  const reach = sites.includes(EVERY_SITE)
+    ? ['It would read and change your data on all websites.']
+    : sites.length > 0
+      ? [`It would also read and change your data on: ${listed(sites)}.`]
+      : [];
+  return [...reach, ...(features.length > 0 ? [`It would also ask for: ${features.join(', ')}.`] : [])].join('\n');
+}
+
+export const asksForMore = (approved: unknown, offered: unknown): boolean => describeIncrease(approved, offered) !== '';
 
 export function messageName(text: unknown): string | undefined {
   return typeof text === 'string' ? MESSAGE_NAME.exec(text)?.[1] : undefined;
