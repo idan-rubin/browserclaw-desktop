@@ -2,8 +2,8 @@ import { strict as assert } from 'node:assert';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import type { Browser } from 'playwright-core';
-import { SharedPageReader, sharedPageRoute } from '../src/main/shared-page';
+import { shareable, SharedPageReader, sharedPageRoute } from '../src/main/shared-page';
+import type { PageHost } from '../src/main/shared-page';
 
 void test('revoking during background tab creation closes only the new tab and skips navigation', async () => {
   const events = new EventEmitter();
@@ -32,7 +32,7 @@ void test('revoking during background tab creation closes only the new tab and s
       disconnects++;
       return Promise.resolve();
     },
-  }) as unknown as Browser;
+  }) as unknown as PageHost;
   const reader = new SharedPageReader(() => Promise.resolve(browser));
   await reader.enable('https://example.com/inbox');
   const read = reader.read();
@@ -46,7 +46,7 @@ void test('revoking during background tab creation closes only the new tab and s
   await assert.rejects(reader.read(), /Share a page/);
 });
 
-void test('rejects an unapproved URL before asking Chrome to connect', async () => {
+void test('rejects an unapproved URL before opening anything', async () => {
   const reader = new SharedPageReader(() => {
     throw new Error('Unexpected connection');
   });
@@ -57,10 +57,14 @@ void test('rejects an unapproved URL before asking Chrome to connect', async () 
     'https://user:password@example.org',
   ]) {
     await assert.rejects(reader.enable(url), /Share an HTTPS page/);
+    assert.equal(shareable(url), false);
   }
+  assert.equal(shareable(''), false);
+  assert.equal(shareable('https://example.org/report'), true);
+  assert.equal(shareable('http://127.0.0.1:8080/report'), true);
 });
 
-void test('a late Chrome approval cannot revive a revoked share', async () => {
+void test('a page reader that arrives late cannot revive a revoked share', async () => {
   const events = new EventEmitter();
   let disconnects = 0;
   const browser = {
@@ -68,7 +72,7 @@ void test('a late Chrome approval cannot revive a revoked share', async () => {
       disconnects++;
       return Promise.resolve();
     },
-  } as unknown as Browser;
+  } as unknown as PageHost;
   const requested = new Promise<void>((resolve) => events.once('requested', resolve));
   const reader = new SharedPageReader(() => {
     events.emit('requested');
@@ -87,13 +91,13 @@ void test('a late Chrome approval cannot revive a revoked share', async () => {
   assert.equal(disconnects, 1);
 });
 
-void test('stopping ends even when Chrome has stopped answering', { timeout: 15_000 }, async () => {
+void test('stopping ends even when the page reader has stopped answering', { timeout: 15_000 }, async () => {
   const never = new Promise<never>(() => undefined);
   const browser = Object.assign(new EventEmitter(), {
     isConnected: () => true,
     newBrowserCDPSession: () => Promise.resolve({ send: () => never }),
     close: () => never,
-  }) as unknown as Browser;
+  }) as unknown as PageHost;
   const reader = new SharedPageReader(() => Promise.resolve(browser));
   await reader.enable('https://example.com/inbox');
   void reader.read().catch(() => undefined);
@@ -125,7 +129,7 @@ interface Script {
   unanswered?: string;
 }
 
-// Stands in for Chrome while one background tab is read, with time under the test's control.
+// Stands in for keela's page reader while one background page is read, with time under the test's control.
 async function readThrough(t: TestContext, script: Script) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const events = new EventEmitter();
@@ -166,7 +170,7 @@ async function readThrough(t: TestContext, script: Script) {
     isConnected: () => true,
     newBrowserCDPSession: () => Promise.resolve(cdp),
     close: () => Promise.resolve(),
-  }) as unknown as Browser;
+  }) as unknown as PageHost;
   const reader = new SharedPageReader(() => Promise.resolve(browser));
   await reader.enable('https://example.com/report');
   let settled = false;
@@ -240,11 +244,11 @@ void test('keeps looking while the page replaces its context', async (t) => {
 void test('explains why a page could not be read, and always closes its tab', async (t) => {
   const failures: [Script, RegExp][] = [
     [{ looks: ['redirected'] }, /This page redirected to another site/],
-    [{ looks: ['exception'] }, /Chrome could not read the shared page/],
+    [{ looks: ['exception'] }, /keela could not read the shared page/],
     [{ looks: [new Error('Target crashed')] }, /Target crashed/],
-    [{ looks: [], navigation: { frameId: 'frame', errorText: 'net::ERR_FAILED' } }, /Chrome could not open/],
-    [{ looks: [], navigation: { frameId: 'frame', isDownload: true } }, /Chrome could not open/],
-    [{ looks: [], navigation: {} }, /Chrome could not open/],
+    [{ looks: [], navigation: { frameId: 'frame', errorText: 'net::ERR_FAILED' } }, /keela could not open/],
+    [{ looks: [], navigation: { frameId: 'frame', isDownload: true } }, /keela could not open/],
+    [{ looks: [], navigation: {} }, /keela could not open/],
     [{ looks: [], failing: 'Page.enable' }, /Page\.enable failed/],
   ];
   for (const [script, message] of failures) {
@@ -270,7 +274,7 @@ void test('revoking the share interrupts a read, whatever it was waiting for', a
   }
 });
 
-void test('sharing fails cleanly when Chrome disconnects or cannot open a session', async () => {
+void test('sharing fails cleanly when the page reader goes away or cannot open a session', async () => {
   let closes = 0;
   const broken = {
     isConnected: () => true,
@@ -279,7 +283,7 @@ void test('sharing fails cleanly when Chrome disconnects or cannot open a sessio
       closes++;
       return Promise.resolve();
     },
-  } as unknown as Browser;
+  } as unknown as PageHost;
   const failing = new SharedPageReader(() => Promise.resolve(broken));
   await assert.rejects(failing.enable('https://example.com'), /No session/);
   assert.equal(closes, 1);
@@ -290,7 +294,7 @@ void test('sharing fails cleanly when Chrome disconnects or cannot open a sessio
     newBrowserCDPSession: () => Promise.resolve({}),
     close: () => Promise.resolve(),
   });
-  const reader = new SharedPageReader(() => Promise.resolve(browser as unknown as Browser));
+  const reader = new SharedPageReader(() => Promise.resolve(browser as unknown as PageHost));
   await reader.enable('http://localhost:3000/report');
   assert.equal(reader.enabled, true);
   browser.emit('disconnected');

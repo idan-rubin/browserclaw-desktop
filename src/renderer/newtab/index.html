@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: https: http:"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <title>New Tab</title>
+    <link rel="stylesheet" href="newtab.css" />
+  </head>
+  <body>
+    <main>
+      <h1 class="brand">browser<span>claw</span> keela</h1>
+      <form class="search" id="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="11" cy="11" r="6" />
+          <path d="M20 20l-4.4-4.4" />
+        </svg>
+        <input
+          id="query"
+          type="text"
+          spellcheck="false"
+          autocomplete="off"
+          autocapitalize="off"
+          aria-label="Search Google or type a URL"
+          placeholder="Search Google or type a URL"
+        />
+      </form>
+      <nav class="tiles" id="tiles" aria-label="Bookmarks"></nav>
+    </main>
+    <script type="module" src="newtab.js"></script>
+  </body>
+</html>

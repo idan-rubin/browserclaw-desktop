@@ -174,7 +174,10 @@ void test('read_shared_page returns the shared page and explains each failure', 
     ['unshared', NOT_SHARED],
     ['malformed', NOT_SHARED],
     ['huge', NOT_SHARED],
-    ['failure', 'Chrome could not read the shared page. Check the page in Chrome and share its final address.'],
+    [
+      'failure',
+      'keela could not read the shared page. Open it in keela, sign in if it asks, and share its final address.',
+    ],
     ['slow', 'The shared page took too long to load. Try again.'],
   ] as const) {
     outcome = next;

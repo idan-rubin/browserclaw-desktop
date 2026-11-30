@@ -1,0 +1,390 @@
+:root {
+  --surface: #ffffff;
+  --frame: #eceef1;
+  --tab: #e7e8ec;
+  --hover: #f0f1f4;
+  --field: #f0f2f5;
+  --text: #1f2430;
+  --muted: #5d6472;
+  --border: rgb(20 24 40 / 10%);
+  --accent: oklch(0.705 0.187 47.6);
+  --accent-ink: oklch(0.52 0.17 40);
+  --accent-wash: oklch(0.94 0.045 60);
+  --on-accent: oklch(0.2 0.05 265);
+  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #1e1f22;
+    --frame: #34363c;
+    --tab: #383a40;
+    --hover: #2b2d32;
+    --field: #2b2d32;
+    --text: #e9eaee;
+    --muted: #a2a7b3;
+    --border: rgb(255 255 255 / 10%);
+    --accent: oklch(0.74 0.17 50);
+    --accent-ink: oklch(0.8 0.15 55);
+    --accent-wash: oklch(0.33 0.06 50);
+    --on-accent: oklch(0.18 0.03 265);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  padding: var(--frame-width, 0);
+  overflow: hidden;
+  background: var(--frame);
+  color: var(--text);
+  font: 12.5px/1 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+.window {
+  height: 100%;
+  overflow: hidden;
+  border-radius: var(--frame-radius, 0);
+  background: var(--surface);
+}
+
+svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  padding: 0;
+}
+
+button:focus-visible,
+.tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.strip {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px 0 8px;
+  -webkit-app-region: drag;
+}
+
+body.mac:not(.fullscreen) .strip {
+  padding-left: 84px;
+}
+
+.tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tab {
+  flex: 0 1 auto;
+  width: 232px;
+  min-width: 42px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 7px 0 8px;
+  border-radius: 16px;
+  -webkit-app-region: no-drag;
+}
+
+.tab:hover {
+  background: var(--hover);
+}
+
+.tab[aria-selected='true'] {
+  background: var(--tab);
+}
+
+.tab .favicon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+}
+
+.tab svg.favicon {
+  stroke-width: 1.5;
+  opacity: 0.7;
+}
+
+.tab .spinner {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 1px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.tab .title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 32px;
+}
+
+.tab .close {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.tab .close svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+}
+
+.tab:hover .close,
+.tab[aria-selected='true'] .close,
+.tab .close:focus-visible {
+  opacity: 1;
+}
+
+.tab .close:hover {
+  background: var(--border);
+}
+
+.icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--muted);
+  -webkit-app-region: no-drag;
+}
+
+.icon:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.icon:disabled {
+  opacity: 0.35;
+}
+
+.icon.small {
+  width: 26px;
+  height: 26px;
+}
+
+.icon.small svg {
+  width: 16px;
+  height: 16px;
+}
+
+.grip {
+  flex: 1;
+  align-self: stretch;
+}
+
+.badge {
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.bar {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px 7px;
+  border-bottom: 1px solid var(--border);
+}
+
+.address {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 4px;
+  padding: 0 4px 0 12px;
+  border-radius: 16px;
+  background: var(--field);
+}
+
+body.focused .address:focus-within {
+  background: var(--surface);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.address .scheme {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+
+.address input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: 13.5px/1 var(--sans);
+  user-select: text;
+  cursor: text;
+}
+
+.address input::placeholder {
+  color: var(--muted);
+}
+
+body:not(.secure) .when-secure,
+body.secure .when-plain,
+body:not(.loading) .when-loading,
+body.loading .when-idle {
+  display: none;
+}
+
+.find {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.find input {
+  width: 260px;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 14px;
+  outline: 0;
+  background: var(--field);
+  color: inherit;
+  font: 13px/1 var(--sans);
+  user-select: text;
+  cursor: text;
+}
+
+body.focused .find input:focus {
+  background: var(--surface);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+#find-count {
+  min-width: 76px;
+  padding-right: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.tab.dragging {
+  background: var(--tab);
+  cursor: grabbing;
+}
+
+#bookmark[aria-pressed='true'] {
+  color: var(--accent-ink);
+}
+
+#bookmark[aria-pressed='true'] svg {
+  fill: currentColor;
+}
+
+.agent {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 2px 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pill {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 14px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 650;
+}
+
+.pill:hover {
+  filter: brightness(1.05);
+}
+
+browser-action-list {
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  --browser-action-hover-bg: var(--hover);
+}
+
+browser-action-list::part(action) {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background-size: 18px;
+  cursor: default;
+}

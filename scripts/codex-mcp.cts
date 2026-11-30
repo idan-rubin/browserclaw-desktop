@@ -98,7 +98,9 @@ async function readSharedPage(dir: string): Promise<ToolResult> {
   }
   const { status, reply } = answer;
   if (status === 409)
-    return failed('Chrome could not read the shared page. Check the page in Chrome and share its final address.');
+    return failed(
+      'keela could not read the shared page. Open it in keela, sign in if it asks, and share its final address.',
+    );
   if (status === 504) return failed('The shared page took too long to load. Try again.');
   if (!isRecord(reply) || typeof reply.title !== 'string' || typeof reply.text !== 'string') return failed(NOT_SHARED);
   return done(JSON.stringify({ title: reply.title, text: reply.text }));

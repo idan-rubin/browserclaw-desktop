@@ -1,5 +1,5 @@
 appId: org.browserclaw.keela
-productName: browserclaw
+productName: keela
 copyright: Copyright © 2026 Idan Rubin
 directories:
   output: release
@@ -16,6 +16,8 @@ extraResources:
     to: codex-mcp.cjs
 npmRebuild: false
 publish: null
+electronFuses:
+  grantFileProtocolExtraPrivileges: false
 mac:
   category: public.app-category.developer-tools
   target:
@@ -24,6 +26,20 @@ mac:
     - target: zip
       arch: [arm64]
   identity: '-'
+  protocols:
+    - name: Web page
+      schemes: [http, https]
+      role: Viewer
+  fileAssociations:
+    - ext: [html, htm]
+      name: HTML document
+      role: Viewer
+      rank: Alternate
+  extendInfo:
+    NSCameraUsageDescription: A website you opened in keela wants to use the camera.
+    NSMicrophoneUsageDescription: A website you opened in keela wants to use the microphone.
+    NSLocationUsageDescription: A website you opened in keela wants to know your location.
+    NSLocationWhenInUseUsageDescription: A website you opened in keela wants to know your location.
   hardenedRuntime: false
   notarize: false
 linux:

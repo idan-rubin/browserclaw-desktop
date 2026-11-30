@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { _electron as electron } from 'playwright-core';
 import type { ElectronApplication, Page } from 'playwright-core';
@@ -48,6 +49,25 @@ export function launchKeela(userData: string, env: Record<string, string> = {}):
       ...env,
     },
   });
+}
+
+export async function pageAt(app: ElectronApplication, path: string): Promise<Page> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const found = app.windows().find((page) => page.url().split('?')[0]?.endsWith(path) === true);
+    if (found !== undefined) return found;
+    assert.ok(Date.now() < deadline, `keela never showed ${path}.`);
+    await delay(50);
+  }
+}
+
+export function toolbar(app: ElectronApplication): Promise<Page> {
+  return pageAt(app, '/renderer/browser/index.html');
+}
+
+export async function openAgentsPage(app: ElectronApplication): Promise<Page> {
+  await (await toolbar(app)).locator('#open-agents').click();
+  return pageAt(app, '/renderer/index.html');
 }
 
 // Copies the setup command from keela and runs it, the way a person would in Terminal.

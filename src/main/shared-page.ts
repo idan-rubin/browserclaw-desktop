@@ -1,5 +1,4 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Browser, CDPSession } from 'playwright-core';
 import type { BridgeRoute } from './codex-bridge';
 
 const READ_TIMEOUT_MS = 20_000;
@@ -14,10 +13,44 @@ interface PageText {
   text: string;
 }
 
+interface TargetMessage {
+  sessionId: string;
+  message: string;
+}
+
+interface Patience {
+  signal?: AbortSignal;
+  timeout?: number;
+}
+
+export interface PageLink {
+  send(
+    method: 'Target.createTarget',
+    params: { url: string; background: boolean },
+    patience?: Patience,
+  ): Promise<{ targetId: string }>;
+  send(
+    method: 'Target.attachToTarget',
+    params: { targetId: string; flatten: boolean },
+    patience?: Patience,
+  ): Promise<{ sessionId: string }>;
+  send(method: 'Target.sendMessageToTarget', params: TargetMessage, patience?: Patience): Promise<unknown>;
+  send(method: 'Target.closeTarget', params: { targetId: string }, patience?: Patience): Promise<unknown>;
+  on(event: 'Target.receivedMessageFromTarget', listener: (event: TargetMessage) => void): unknown;
+  off(event: 'Target.receivedMessageFromTarget', listener: (event: TargetMessage) => void): unknown;
+}
+
+export interface PageHost {
+  isConnected(): boolean;
+  newBrowserCDPSession(): Promise<PageLink>;
+  once(event: 'disconnected', listener: () => void): unknown;
+  close(): Promise<void>;
+}
+
 interface Grant {
   url: URL;
-  browser: Browser;
-  cdp: CDPSession;
+  browser: PageHost;
+  cdp: PageLink;
   lifetime: AbortController;
   pending?: Promise<PageText>;
 }
@@ -33,6 +66,15 @@ function approvedUrl(input: string): URL {
     throw new Error('Share an HTTPS page without embedded credentials.');
   }
   return url;
+}
+
+export function shareable(address: string): boolean {
+  try {
+    approvedUrl(address);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // The origin check and the DOM read share one evaluation, so a redirect cannot slip between them.
@@ -83,9 +125,9 @@ interface LifecycleEvent {
   params?: { frameId: string; name: string };
 }
 
-function trackNetworkIdle(cdp: CDPSession, sessionId: string) {
+function trackNetworkIdle(cdp: PageLink, sessionId: string) {
   const idleFrames = new Set<string>();
-  const track = (event: { sessionId: string; message: string }): void => {
+  const track = (event: TargetMessage): void => {
     if (event.sessionId !== sessionId) return;
     const { method, params } = JSON.parse(event.message) as LifecycleEvent;
     if (method !== 'Page.lifecycleEvent' || params === undefined) return;
@@ -101,7 +143,7 @@ function trackNetworkIdle(cdp: CDPSession, sessionId: string) {
   };
 }
 
-function targetCommands(cdp: CDPSession, sessionId: string, signal: AbortSignal) {
+function targetCommands(cdp: PageLink, sessionId: string, signal: AbortSignal) {
   let sequence = 0;
   return async (method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
     signal.throwIfAborted();
@@ -110,7 +152,7 @@ function targetCommands(cdp: CDPSession, sessionId: string, signal: AbortSignal)
     const response = new Promise<Reply>((resolve) => {
       resolveReply = resolve;
     });
-    const receive = (event: { sessionId: string; message: string }): void => {
+    const receive = (event: TargetMessage): void => {
       if (event.sessionId !== sessionId) return;
       const reply = JSON.parse(event.message) as Reply;
       if (reply.id === id) resolveReply(reply);
@@ -157,7 +199,7 @@ async function readTarget(grant: Grant): Promise<PageText> {
     const nav = await command('Page.navigate', { url: url.href });
     const frameId = nav.frameId;
     if (typeof nav.errorText === 'string' || nav.isDownload === true || typeof frameId !== 'string') {
-      throw new Error('Chrome could not open the shared page.');
+      throw new Error('keela could not open the shared page.');
     }
 
     const expression = `(${extractText.toString()})(${JSON.stringify(url.origin)})`;
@@ -178,7 +220,7 @@ async function readTarget(grant: Grant): Promise<PageText> {
           returnByValue: true,
           timeout: 2_000,
         });
-        if (evaluated.exceptionDetails !== undefined) throw new Error('Chrome could not read the shared page.');
+        if (evaluated.exceptionDetails !== undefined) throw new Error('keela could not read the shared page.');
         value = (evaluated.result as { value?: unknown }).value;
       } catch (error) {
         if (
@@ -188,7 +230,7 @@ async function readTarget(grant: Grant): Promise<PageText> {
           throw error;
       }
       if (value === 'redirected')
-        throw new Error('This page redirected to another site. Sign in in Chrome, then share the final page.');
+        throw new Error('This page redirected to another site. Sign in in keela, then share the final page.');
       if (
         typeof value === 'object' &&
         value !== null &&
@@ -220,7 +262,7 @@ export class SharedPageReader {
   private grant: Grant | undefined;
   private generation = 0;
 
-  constructor(private readonly connect: () => Promise<Browser>) {}
+  constructor(private readonly connect: () => Promise<PageHost>) {}
 
   get enabled(): boolean {
     return this.grant?.browser.isConnected() === true;

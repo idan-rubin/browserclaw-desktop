@@ -1,0 +1,816 @@
+import { BaseWindow, clipboard, Menu, nativeTheme, WebContentsView } from 'electron';
+import type {
+  BrowserWindowConstructorOptions,
+  ContextMenuParams,
+  HandlerDetails,
+  MenuItemConstructorOptions,
+  WebContents,
+  WindowOpenHandlerResponse,
+} from 'electron';
+import { join } from 'node:path';
+import { resolveAddress } from '../../shared/address';
+import type { AgentBrowserState, FindState, TabState, WindowCommand, WindowFrame, WindowState } from '../../shared/api';
+import type { Library, Visit } from '../library';
+import { restorable } from '../session-store';
+import type { SavedWindow } from '../session-store';
+import { shareable } from '../shared-page';
+import { isOwnPage, ownPage } from './own-pages';
+
+const PRELOADS = join(__dirname, '..', '..', 'preload');
+const TOOLBAR_PAGE = 'renderer/browser/index.html';
+const NEW_TAB_PAGE = 'renderer/newtab/index.html';
+const ERROR_PAGE = 'renderer/error/index.html';
+const AGENTS_PAGE = 'renderer/index.html';
+const NEW_TAB_URL = ownPage(NEW_TAB_PAGE);
+const ERROR_URL = ownPage(ERROR_PAGE);
+const RETRY_URL = ownPage('renderer/error/retry');
+
+const TOOLBAR_HEIGHT = 80;
+const FIND_HEIGHT = 40;
+const AGENT_FRAME: WindowFrame = { width: 6, radius: 10 };
+const NO_FRAME: WindowFrame = { width: 0, radius: 0 };
+const TRAFFIC_LIGHTS = { x: 14, y: 12 };
+const MAX_REOPENABLE = 25;
+const ERR_ABORTED = -3;
+export const AGENTS_ADDRESS = 'keela://agents';
+export const PARTITION = 'persist:browser';
+
+interface Tab {
+  id: number;
+  kind: 'web' | 'agents';
+  view: WebContentsView;
+  targetId: string;
+  favicon: string | undefined;
+  faviconSite: string;
+  shown: number;
+  pending: string | undefined;
+  failed: string | undefined;
+  asleep: Visit | undefined;
+}
+
+export interface WindowHost {
+  library: Library;
+  agentBrowser(): AgentBrowserState;
+  trust(contents: WebContents): void;
+  focused(window: KeelaWindow): void;
+  touched(): void;
+  closing(window: KeelaWindow): void;
+  tabAdded(contents: WebContents, window: KeelaWindow): void;
+  tabSelected(contents: WebContents): void;
+  pageMenu(contents: WebContents, params: ContextMenuParams): Electron.MenuItem[];
+  opensInBackground: boolean;
+  openAgents(): void;
+  takeControl(): void;
+  handBack(): void;
+}
+
+const isWeb = (url: string): boolean => url.startsWith('http://') || url.startsWith('https://');
+const site = (url: string): string => (URL.canParse(url) ? new URL(url).origin : '');
+
+export class KeelaWindow {
+  readonly window: BaseWindow;
+  readonly toolbar: WebContentsView;
+  readonly closed: Promise<void>;
+  private readonly tabs: Tab[] = [];
+  private readonly reopenable: string[] = [];
+  private readonly opened = new Set<(targetId: string, openedByPage: WebContents | undefined) => void>();
+  private readonly retired = new Set<(targetId: string) => void>();
+  private active: Tab | undefined;
+  private sequence = 0;
+  private shows = 0;
+  private pageFullscreen = false;
+  private announcing = false;
+  private gone = false;
+  private toolbarReady = false;
+  private finding: FindState | undefined;
+  private findText = '';
+  private addressRequested = false;
+
+  constructor(
+    private readonly host: WindowHost,
+    readonly agent: boolean,
+  ) {
+    const mac = process.platform === 'darwin';
+    this.window = new BaseWindow({
+      width: agent ? 1160 : 1280,
+      height: agent ? 780 : 860,
+      minWidth: 480,
+      minHeight: 320,
+      show: false,
+      title: agent ? 'keela agent window' : 'browserclaw keela',
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1f22' : '#ffffff',
+      ...(mac
+        ? {
+            titleBarStyle: 'hiddenInset' as const,
+            trafficLightPosition: {
+              x: TRAFFIC_LIGHTS.x + (agent ? AGENT_FRAME.width : 0),
+              y: TRAFFIC_LIGHTS.y + (agent ? AGENT_FRAME.width : 0),
+            },
+          }
+        : {}),
+    });
+    this.toolbar = new WebContentsView({
+      webPreferences: {
+        preload: join(PRELOADS, 'window.js'),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+      },
+    });
+    const toolbar = this.toolbar.webContents;
+    host.trust(toolbar);
+    toolbar.setWindowOpenHandler(() => ({ action: 'deny' }));
+    toolbar.on('will-navigate', (event) => {
+      event.preventDefault();
+    });
+    this.window.contentView.addChildView(this.toolbar);
+
+    this.closed = new Promise<void>((resolve) => {
+      this.window.once('closed', () => {
+        this.gone = true;
+        for (const tab of this.tabs.splice(0)) this.discard(tab);
+        if (!toolbar.isDestroyed()) toolbar.close();
+        resolve();
+      });
+    });
+    this.window.on('resize', () => {
+      this.layout();
+      host.touched();
+    });
+    this.window.on('moved', () => {
+      host.touched();
+    });
+    this.window.on('close', () => {
+      host.closing(this);
+    });
+    this.window.on('focus', () => {
+      host.focused(this);
+    });
+    this.window.on('enter-full-screen', () => {
+      this.layout();
+      this.changed();
+    });
+    this.window.on('leave-full-screen', () => {
+      this.layout();
+      this.changed();
+    });
+    const ready = (): void => {
+      if (this.gone) return;
+      this.toolbarReady = true;
+      if (this.addressRequested) this.focusAddress();
+      if (host.opensInBackground) this.window.showInactive();
+      else this.window.show();
+    };
+    void toolbar.loadURL(ownPage(TOOLBAR_PAGE)).then(ready, ready);
+  }
+
+  holds(contents: WebContents): boolean {
+    return this.tabs.some((tab) => tab.view.webContents === contents);
+  }
+
+  targets(): string[] {
+    return this.tabs
+      .filter((tab) => tab.kind === 'web')
+      .sort((a, b) => b.shown - a.shown)
+      .map((tab) => tab.targetId);
+  }
+
+  onTabOpened(listener: (targetId: string, openedByPage: WebContents | undefined) => void): void {
+    this.opened.add(listener);
+  }
+
+  onTabClosed(listener: (targetId: string) => void): void {
+    this.retired.add(listener);
+  }
+
+  bounds(): { left: number; top: number; width: number; height: number } {
+    const { x, y, width, height } = this.window.getBounds();
+    return { left: x, top: y, width, height };
+  }
+
+  close(): Promise<void> {
+    if (!this.gone) this.window.close();
+    return this.closed;
+  }
+
+  focus(): void {
+    if (this.gone) return;
+    if (this.window.isMinimized()) this.window.restore();
+    if (this.host.opensInBackground) {
+      this.window.showInactive();
+      return;
+    }
+    this.window.show();
+    this.window.focus();
+  }
+
+  state(): WindowState {
+    const active = this.active;
+    const contents = active?.view.webContents;
+    const url = active === undefined ? '' : this.committed(active);
+    return {
+      agent: this.agent,
+      mac: process.platform === 'darwin',
+      fullscreen: this.window.isFullScreen(),
+      frame: this.frame(),
+      ...(this.finding !== undefined ? { find: this.finding } : {}),
+      tabs: this.tabs.map((tab) => this.describe(tab)),
+      activeId: active?.id ?? 0,
+      activeContentsId: active?.kind === 'web' && contents !== undefined ? contents.id : -1,
+      address: active === undefined ? '' : this.address(active),
+      canGoBack: contents?.navigationHistory.canGoBack() ?? false,
+      canGoForward: contents?.navigationHistory.canGoForward() ?? false,
+      loading: contents?.isLoading() ?? false,
+      bookmarkable: isWeb(url),
+      bookmarked: this.host.library.isBookmarked(url),
+      agentBrowser: this.host.agentBrowser(),
+    };
+  }
+
+  changed(): void {
+    if (this.gone) return;
+    this.host.touched();
+    if (this.announcing) return;
+    this.announcing = true;
+    setImmediate(() => {
+      this.announcing = false;
+      if (this.gone || this.toolbar.webContents.isDestroyed()) return;
+      this.toolbar.webContents.send('window:state', this.state());
+    });
+  }
+
+  run(command: WindowCommand): void {
+    switch (command.type) {
+      case 'new-tab':
+        this.newTab();
+        break;
+      case 'select-tab':
+        this.withTab(command.id, (tab) => {
+          this.select(tab);
+        });
+        break;
+      case 'close-tab':
+        this.withTab(command.id, (tab) => {
+          this.closeTab(tab);
+        });
+        break;
+      case 'move-tab':
+        this.withTab(command.id, (tab) => {
+          this.moveTab(tab, command.index);
+        });
+        break;
+      case 'find':
+        this.find(command.text, command.forward, command.again);
+        break;
+      case 'close-find':
+        this.closeFind();
+        break;
+      case 'navigate':
+        this.navigate(command.text);
+        break;
+      case 'back':
+        this.active?.view.webContents.navigationHistory.goBack();
+        break;
+      case 'forward':
+        this.active?.view.webContents.navigationHistory.goForward();
+        break;
+      case 'reload':
+        this.reload();
+        break;
+      case 'stop':
+        this.active?.view.webContents.stop();
+        break;
+      case 'focus-page':
+        this.active?.view.webContents.focus();
+        break;
+      case 'toggle-bookmark':
+        this.toggleBookmark();
+        break;
+      case 'open-agents':
+        this.host.openAgents();
+        break;
+      case 'take-control':
+        this.host.takeControl();
+        break;
+      case 'hand-back':
+        this.host.handBack();
+        break;
+    }
+  }
+
+  newTab(address?: string, options: { background?: boolean; keepFocus?: boolean } = {}): string {
+    return this.createTab(address, options).targetId;
+  }
+
+  openTab(address: string | undefined, active: boolean): WebContents {
+    return this.createTab(address, { background: !active }).view.webContents;
+  }
+
+  showContents(contents: WebContents): void {
+    const tab = this.tabs.find((candidate) => candidate.view.webContents === contents);
+    if (tab !== undefined && tab !== this.active) this.select(tab);
+  }
+
+  closeContents(contents: WebContents): void {
+    const tab = this.tabs.find((candidate) => candidate.view.webContents === contents);
+    if (tab !== undefined) this.closeTab(tab);
+  }
+
+  snapshot(): SavedWindow | undefined {
+    if (this.gone || this.agent) return undefined;
+    const pages = this.tabs.filter((tab) => {
+      const url = this.address(tab);
+      return tab.kind === 'web' && restorable(url);
+    });
+    if (pages.length === 0) return undefined;
+    const active = this.active === undefined ? -1 : pages.indexOf(this.active);
+    return {
+      tabs: pages.map((tab) => ({ url: this.address(tab), title: this.title(tab), ...this.icon(tab) })),
+      active: Math.max(0, active),
+      bounds: this.window.getNormalBounds(),
+    };
+  }
+
+  restore(saved: SavedWindow): void {
+    const restored = saved.tabs.map((page) => {
+      const tab = this.adopt(this.webView(), 'web', { background: true, keepFocus: true });
+      tab.asleep = page;
+      return tab;
+    });
+    const active = restored[saved.active] ?? restored[0];
+    if (active !== undefined) this.select(active, false);
+  }
+
+  openAgents(): void {
+    const existing = this.tabs.find((tab) => tab.kind === 'agents');
+    if (existing !== undefined) {
+      this.select(existing);
+      return;
+    }
+    const view = new WebContentsView({
+      webPreferences: {
+        preload: join(PRELOADS, 'preload.js'),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+      },
+    });
+    const contents = view.webContents;
+    this.host.trust(contents);
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.on('will-navigate', (event) => {
+      event.preventDefault();
+    });
+    const fresh = this.active;
+    const page = fresh?.kind === 'web' ? this.committed(fresh) : '';
+    this.adopt(view, 'agents', {});
+    if (fresh?.kind === 'web' && page.startsWith(NEW_TAB_URL)) this.closeTab(fresh, false);
+    void contents.loadURL(ownPage(AGENTS_PAGE, shareable(page) ? { page } : {}));
+  }
+
+  focusAddress(): void {
+    if (this.gone) return;
+    this.addressRequested = !this.toolbarReady;
+    this.toolbar.webContents.focus();
+    if (this.toolbarReady) this.toolbar.webContents.send('window:focus-address');
+  }
+
+  openFind(): void {
+    if (this.gone || this.active === undefined) return;
+    this.finding ??= { current: 0, total: 0 };
+    this.layout();
+    this.changed();
+    this.toolbar.webContents.focus();
+    this.toolbar.webContents.send('window:focus-find');
+  }
+
+  findAgain(forward: boolean): void {
+    if (this.finding === undefined || this.findText === '') this.openFind();
+    else this.find(this.findText, forward, true);
+  }
+
+  navigate(text: string): void {
+    const url = resolveAddress(text);
+    if (url === undefined) return;
+    let tab = this.active;
+    if (tab === undefined) {
+      this.newTab(url);
+      return;
+    }
+    if (tab.kind === 'agents') {
+      const previous = tab;
+      tab = this.adopt(this.webView(), 'web', {});
+      this.closeTab(previous, false);
+    }
+    this.load(tab, url);
+    tab.view.webContents.focus();
+  }
+
+  reload(force = false): void {
+    const tab = this.active;
+    if (tab === undefined) return;
+    if (tab.failed !== undefined) this.load(tab, tab.failed);
+    else if (force) tab.view.webContents.reloadIgnoringCache();
+    else tab.view.webContents.reload();
+  }
+
+  toggleBookmark(): void {
+    const tab = this.active;
+    if (tab === undefined) return;
+    const url = this.committed(tab);
+    if (!isWeb(url)) return;
+    this.host.library.toggleBookmark({ url, title: this.title(tab), ...this.icon(tab) });
+  }
+
+  closeActiveTab(): void {
+    if (this.active !== undefined) this.closeTab(this.active);
+  }
+
+  reopenClosedTab(): void {
+    const url = this.reopenable.pop();
+    if (url !== undefined) this.newTab(url);
+  }
+
+  cycle(step: number): void {
+    const index = this.active === undefined ? -1 : this.tabs.indexOf(this.active);
+    const next = this.tabs[(index + step + this.tabs.length) % this.tabs.length];
+    if (next !== undefined) this.select(next);
+  }
+
+  selectAt(index: number): void {
+    const tab = this.tabs[Math.min(index, this.tabs.length - 1)];
+    if (tab !== undefined) this.select(tab);
+  }
+
+  zoom(step: number | 'reset'): void {
+    const contents = this.active?.view.webContents;
+    if (contents === undefined) return;
+    contents.setZoomLevel(step === 'reset' ? 0 : contents.getZoomLevel() + step);
+  }
+
+  inspect(): void {
+    this.active?.view.webContents.openDevTools({ mode: 'detach' });
+  }
+
+  showTarget(targetId: string): void {
+    const tab = this.tabs.find((candidate) => candidate.targetId === targetId);
+    if (tab !== undefined) this.select(tab, false);
+  }
+
+  closeTargetKeepingWindow(targetId: string): void {
+    const tab = this.tabs.find((candidate) => candidate.targetId === targetId);
+    if (tab === undefined) return;
+    if (this.tabs.length === 1) this.newTab('about:blank', { background: true, keepFocus: true });
+    this.closeTab(tab);
+  }
+
+  private createTab(address: string | undefined, options: { background?: boolean; keepFocus?: boolean }): Tab {
+    const tab = this.adopt(this.webView(), 'web', options);
+    if (address === undefined) {
+      void tab.view.webContents.loadURL(NEW_TAB_URL);
+      if (options.background !== true && options.keepFocus !== true) this.focusAddress();
+    } else {
+      this.load(tab, address);
+    }
+    return tab;
+  }
+
+  private withTab(id: number, action: (tab: Tab) => void): void {
+    const tab = this.tabs.find((candidate) => candidate.id === id);
+    if (tab !== undefined) action(tab);
+  }
+
+  private webView(options?: BrowserWindowConstructorOptions): WebContentsView {
+    const adopted = (options as { webContents?: WebContents } | undefined)?.webContents;
+    if (adopted !== undefined) return new WebContentsView({ webContents: adopted });
+    return new WebContentsView({
+      webPreferences: {
+        partition: PARTITION,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        backgroundThrottling: !this.agent,
+      },
+    });
+  }
+
+  private adopt(
+    view: WebContentsView,
+    kind: Tab['kind'],
+    options: { background?: boolean; keepFocus?: boolean; after?: Tab; openedByPage?: boolean },
+  ): Tab {
+    const contents = view.webContents;
+    const tab: Tab = {
+      id: ++this.sequence,
+      kind,
+      view,
+      targetId: contents.getOrCreateDevToolsTargetId(),
+      favicon: undefined,
+      faviconSite: '',
+      shown: 0,
+      pending: undefined,
+      failed: undefined,
+      asleep: undefined,
+    };
+    const after = options.after === undefined ? -1 : this.tabs.indexOf(options.after);
+    this.tabs.splice(after < 0 ? this.tabs.length : after + 1, 0, tab);
+    view.setVisible(false);
+    this.window.contentView.addChildView(view);
+    this.watch(tab);
+    if (kind === 'web') this.host.tabAdded(contents, this);
+    if (options.background !== true || this.active === undefined) this.select(tab, options.keepFocus !== true);
+    else this.changed();
+    const openedByPage = options.openedByPage === true ? contents : undefined;
+    if (kind === 'web') for (const listener of this.opened) listener(tab.targetId, openedByPage);
+    return tab;
+  }
+
+  private watch(tab: Tab): void {
+    const contents = tab.view.webContents;
+    const update = (): void => {
+      this.changed();
+    };
+    contents.on('page-title-updated', update);
+    contents.on('did-start-loading', update);
+    contents.on('did-navigate-in-page', update);
+    contents.on('did-stop-loading', () => {
+      tab.pending = undefined;
+      this.remember(tab);
+      update();
+    });
+    contents.on('did-navigate', (_event, url) => {
+      tab.pending = undefined;
+      tab.asleep = undefined;
+      if (site(url) !== tab.faviconSite) tab.favicon = undefined;
+      if (!url.startsWith(ERROR_URL)) tab.failed = undefined;
+      update();
+    });
+    contents.on('found-in-page', (_event, result) => {
+      if (this.active !== tab || this.finding === undefined) return;
+      this.finding = { current: result.activeMatchOrdinal, total: result.matches };
+      this.changed();
+    });
+    contents.on('page-favicon-updated', (_event, icons) => {
+      tab.favicon = icons.find((icon) => isWeb(icon) || icon.startsWith('data:image/'));
+      tab.faviconSite = site(contents.getURL());
+      this.remember(tab);
+      update();
+    });
+    contents.once('destroyed', () => {
+      this.closeTab(tab);
+    });
+    if (tab.kind !== 'web') return;
+    contents.on('did-fail-load', (_event, code, reason, url, mainFrame) => {
+      if (!mainFrame || code === ERR_ABORTED || url.startsWith(ERROR_URL)) return;
+      tab.failed = url;
+      void contents.loadURL(ownPage(ERROR_PAGE, { url, reason })).catch(() => undefined);
+    });
+    const keepOut = (event: { url: string; preventDefault(): void }): void => {
+      if (isOwnPage(event.url)) event.preventDefault();
+    };
+    contents.on('will-frame-navigate', (event) => {
+      keepOut(event);
+      if (event.url === RETRY_URL && tab.failed !== undefined) this.load(tab, tab.failed);
+    });
+    contents.on('will-redirect', keepOut);
+    contents.setWindowOpenHandler((details) => this.opening(tab, details));
+    contents.on('context-menu', (_event, params) => {
+      this.contextMenu(tab, params);
+    });
+    contents.on('enter-html-full-screen', () => {
+      this.pageFullscreen = true;
+      this.layout();
+    });
+    contents.on('leave-html-full-screen', () => {
+      this.pageFullscreen = false;
+      this.layout();
+    });
+  }
+
+  private opening(opener: Tab, details: HandlerDetails): WindowOpenHandlerResponse {
+    if (isOwnPage(details.url)) return { action: 'deny' };
+    return {
+      action: 'allow',
+      createWindow: (options) => {
+        const view = this.webView(options);
+        this.adopt(view, 'web', {
+          background: details.disposition === 'background-tab',
+          after: opener,
+          openedByPage: true,
+        });
+        return view.webContents;
+      },
+    };
+  }
+
+  private load(tab: Tab, url: string): void {
+    tab.failed = undefined;
+    tab.pending = url;
+    void tab.view.webContents.loadURL(url).catch(() => undefined);
+    this.changed();
+  }
+
+  private find(text: string, forward: boolean, again: boolean): void {
+    const contents = this.active?.view.webContents;
+    if (contents === undefined || this.finding === undefined) return;
+    this.findText = text;
+    if (text !== '') {
+      contents.findInPage(text, { forward, findNext: !again });
+      return;
+    }
+    contents.stopFindInPage('clearSelection');
+    this.finding = { current: 0, total: 0 };
+    this.changed();
+  }
+
+  private closeFind(focusPage = true): void {
+    if (this.finding === undefined) return;
+    this.finding = undefined;
+    const contents = this.active?.view.webContents;
+    if (contents !== undefined && !contents.isDestroyed()) {
+      contents.stopFindInPage('clearSelection');
+      if (focusPage) contents.focus();
+    }
+    this.layout();
+    this.changed();
+  }
+
+  private moveTab(tab: Tab, index: number): void {
+    const from = this.tabs.indexOf(tab);
+    const to = Math.max(0, Math.min(this.tabs.length - 1, index));
+    if (from === to) return;
+    this.tabs.splice(from, 1);
+    this.tabs.splice(to, 0, tab);
+    this.changed();
+  }
+
+  private select(tab: Tab, focus = true): void {
+    if (this.active !== tab) {
+      this.closeFind(false);
+      this.active?.view.setVisible(false);
+      this.active = tab;
+    }
+    tab.shown = ++this.shows;
+    tab.view.setVisible(true);
+    if (tab.asleep !== undefined && tab.pending === undefined) this.load(tab, tab.asleep.url);
+    if (tab.kind === 'web') this.host.tabSelected(tab.view.webContents);
+    this.layout();
+    if (focus) tab.view.webContents.focus();
+    this.changed();
+  }
+
+  private closeTab(tab: Tab, closeEmptyWindow = true): void {
+    const index = this.tabs.indexOf(tab);
+    if (index < 0) return;
+    this.tabs.splice(index, 1);
+    const url = tab.view.webContents.isDestroyed() ? '' : this.committed(tab);
+    if (isWeb(url)) {
+      this.reopenable.push(url);
+      if (this.reopenable.length > MAX_REOPENABLE) this.reopenable.shift();
+    }
+    this.discard(tab);
+    if (this.gone) return;
+    if (this.active === tab) {
+      this.active = undefined;
+      const next = this.tabs[Math.min(index, this.tabs.length - 1)];
+      if (next !== undefined) this.select(next);
+    }
+    if (this.tabs.length === 0 && closeEmptyWindow) this.window.close();
+    else this.changed();
+  }
+
+  private discard(tab: Tab): void {
+    const contents = tab.view.webContents;
+    if (!this.gone) this.window.contentView.removeChildView(tab.view);
+    if (!contents.isDestroyed()) contents.close();
+    if (tab.kind === 'web') for (const listener of this.retired) listener(tab.targetId);
+  }
+
+  private frame(): WindowFrame {
+    return this.agent && !this.window.isFullScreen() ? AGENT_FRAME : NO_FRAME;
+  }
+
+  private layout(): void {
+    if (this.gone) return;
+    const { width, height } = this.window.getContentBounds();
+    const frame = this.pageFullscreen ? NO_FRAME : this.frame();
+    const find = this.finding === undefined ? 0 : FIND_HEIGHT;
+    const top = this.pageFullscreen ? 0 : frame.width + TOOLBAR_HEIGHT + find;
+    this.toolbar.setVisible(!this.pageFullscreen);
+    this.toolbar.setBounds({ x: 0, y: 0, width, height });
+    const page = this.active?.view;
+    page?.setBorderRadius(frame.radius);
+    page?.setBounds({
+      x: frame.width,
+      y: top,
+      width: Math.max(0, width - 2 * frame.width),
+      height: Math.max(0, height - top - frame.width),
+    });
+  }
+
+  private committed(tab: Tab): string {
+    return tab.failed ?? tab.asleep?.url ?? tab.view.webContents.getURL();
+  }
+
+  private address(tab: Tab): string {
+    if (tab.kind === 'agents') return AGENTS_ADDRESS;
+    const url = tab.pending ?? this.committed(tab);
+    return url.startsWith(NEW_TAB_URL) ? '' : url;
+  }
+
+  private title(tab: Tab): string {
+    if (tab.failed !== undefined) return tab.failed;
+    if (tab.asleep !== undefined) return tab.asleep.title;
+    return tab.view.webContents.getTitle() || this.address(tab) || 'New Tab';
+  }
+
+  private icon(tab: Tab): { favicon?: string } {
+    const favicon = tab.favicon ?? tab.asleep?.favicon;
+    return favicon !== undefined && tab.failed === undefined ? { favicon } : {};
+  }
+
+  private describe(tab: Tab): TabState {
+    const url = this.committed(tab);
+    const title = tab.kind === 'web' && url.startsWith(NEW_TAB_URL) ? 'New Tab' : this.title(tab);
+    return { id: tab.id, title, loading: tab.view.webContents.isLoading(), ...this.icon(tab) };
+  }
+
+  private remember(tab: Tab): void {
+    if (tab.kind !== 'web' || tab.failed !== undefined) return;
+    const contents = tab.view.webContents;
+    const url = contents.getURL();
+    if (!isWeb(url) || contents.isLoading()) return;
+    this.host.library.visited({ url, title: this.title(tab), ...this.icon(tab) });
+  }
+
+  private contextMenu(tab: Tab, params: ContextMenuParams): void {
+    const contents = tab.view.webContents;
+    const items: (MenuItemConstructorOptions | Electron.MenuItem)[] = [];
+    const openInTab = (label: string, url: string): MenuItemConstructorOptions => ({
+      label,
+      click: () => {
+        const opened = this.adopt(this.webView(), 'web', { background: true, after: tab });
+        this.load(opened, url);
+      },
+    });
+    const copy = (label: string, text: string): MenuItemConstructorOptions => ({
+      label,
+      click: () => {
+        void clipboard.writeText(text);
+      },
+    });
+    if (isWeb(params.linkURL)) {
+      items.push(openInTab('Open Link in New Tab', params.linkURL), copy('Copy Link Address', params.linkURL));
+    }
+    if (params.mediaType === 'image' && isWeb(params.srcURL)) {
+      items.push(openInTab('Open Image in New Tab', params.srcURL), copy('Copy Image Address', params.srcURL));
+    }
+    if (items.length > 0) items.push({ type: 'separator' });
+    const selection = params.selectionText.trim();
+    if (params.isEditable) {
+      items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' });
+    } else if (selection !== '') {
+      const search = resolveAddress(selection.includes(' ') ? selection : selection + ' ');
+      items.push({ role: 'copy' });
+      if (search !== undefined) {
+        const shown = selection.length > 30 ? selection.slice(0, 30) + '…' : selection;
+        items.push(openInTab(`Search Google for “${shown}”`, search));
+      }
+    } else {
+      items.push(
+        {
+          label: 'Back',
+          enabled: contents.navigationHistory.canGoBack(),
+          click: () => {
+            contents.navigationHistory.goBack();
+          },
+        },
+        {
+          label: 'Forward',
+          enabled: contents.navigationHistory.canGoForward(),
+          click: () => {
+            contents.navigationHistory.goForward();
+          },
+        },
+        {
+          label: 'Reload',
+          click: () => {
+            contents.reload();
+          },
+        },
+      );
+    }
+    const fromExtensions = this.host.pageMenu(contents, params);
+    if (fromExtensions.length > 0) items.push({ type: 'separator' }, ...fromExtensions);
+    items.push(
+      { type: 'separator' },
+      {
+        label: 'Inspect',
+        click: () => {
+          contents.inspectElement(params.x, params.y);
+        },
+      },
+    );
+    Menu.buildFromTemplate(items).popup({ window: this.window });
+  }
+}

@@ -1,25 +1,12 @@
-import { app, clipboard, ipcMain } from 'electron';
+import { app, clipboard } from 'electron';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
-import type { Browser } from 'playwright-core';
 import type { CodexSharingState } from '../shared/api';
 import type { CodexBridge } from './codex-bridge';
 import { SharedPageReader, sharedPageRoute } from './shared-page';
+import type { PageHost } from './shared-page';
+import { handle } from './trusted-ipc';
 
 const HOLDER = 'page-sharing';
-
-function connectChrome(): Promise<Browser> {
-  const testEndpoint =
-    process.env.BROWSERCLAW_KEELA_TEST === '1' ? process.env.BROWSERCLAW_KEELA_TEST_CHROME_WS : undefined;
-  if (testEndpoint !== undefined && !/^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(testEndpoint)) {
-    throw new Error('The Chrome test endpoint must belong to a local fixture.');
-  }
-  return chromium.connectOverCDP(testEndpoint ?? 'chrome', { noDefaults: true, timeout: 60_000 }).catch(() => {
-    throw new Error(
-      'Chrome did not connect. Open Chrome 144 or later, enable remote debugging at chrome://inspect/#remote-debugging, and allow the connection when you share again.',
-    );
-  });
-}
 
 function setupCommand(userData: string): string {
   const server = app.isPackaged
@@ -30,9 +17,12 @@ function setupCommand(userData: string): string {
 }
 
 // Returns the work to finish before quitting, if there is any.
-export function registerCodexSharing(bridge: CodexBridge): () => Promise<void> | undefined {
+export function registerCodexSharing(
+  bridge: CodexBridge,
+  pages: () => Promise<PageHost>,
+): () => Promise<void> | undefined {
   const userData = app.getPath('userData');
-  const reader = new SharedPageReader(connectChrome);
+  const reader = new SharedPageReader(pages);
   bridge.route('/read-shared-page', sharedPageRoute(reader));
   let sharedUrl: string | undefined;
   let changing = false;
@@ -45,10 +35,10 @@ export function registerCodexSharing(bridge: CodexBridge): () => Promise<void> |
     await Promise.all([reader.disable(), bridge.release(HOLDER)]);
   }
 
-  ipcMain.handle('codex:get-state', state);
-  ipcMain.handle('codex:share', async (_event, url: unknown) => {
+  handle('codex:get-state', state);
+  handle('codex:share', async (_event, url: unknown) => {
     if (typeof url !== 'string' || url.length > 8192) throw new Error('Enter the address of the page to share.');
-    if (changing || shutdown.signal.aborted) throw new Error('A Chrome connection is already being updated.');
+    if (changing || shutdown.signal.aborted) throw new Error('Page sharing is already changing.');
     if (state().sharing) throw new Error('Stop sharing the current page first.');
     changing = true;
     try {
@@ -65,8 +55,8 @@ export function registerCodexSharing(bridge: CodexBridge): () => Promise<void> |
       changing = false;
     }
   });
-  ipcMain.handle('codex:stop', async () => {
-    if (changing) throw new Error('Finish the pending Chrome connection first.');
+  handle('codex:stop', async () => {
+    if (changing) throw new Error('Page sharing is still starting. Try again in a moment.');
     changing = true;
     try {
       await stop();
@@ -75,7 +65,7 @@ export function registerCodexSharing(bridge: CodexBridge): () => Promise<void> |
       changing = false;
     }
   });
-  ipcMain.handle('codex:copy-command', () => clipboard.writeText(setupCommand(userData)));
+  handle('codex:copy-command', () => clipboard.writeText(setupCommand(userData)));
   return () => {
     shutdown.abort();
     return changing || sharedUrl !== undefined ? stop() : undefined;

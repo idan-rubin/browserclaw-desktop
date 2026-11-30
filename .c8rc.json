@@ -2,7 +2,13 @@
   "all": true,
   "src": ["src", "scripts"],
   "include": ["src/main/**", "scripts/codex-mcp.cts"],
-  "exclude": ["src/main/main.ts", "src/main/codex-sharing.ts", "src/main/agent-browser-ipc.ts"],
+  "exclude": [
+    "src/main/main.ts",
+    "src/main/codex-sharing.ts",
+    "src/main/agent-browser-ipc.ts",
+    "src/main/trusted-ipc.ts",
+    "src/main/browser/**"
+  ],
   "extension": [".ts", ".cts"],
   "exclude-after-remap": true,
   "reporter": ["text"],

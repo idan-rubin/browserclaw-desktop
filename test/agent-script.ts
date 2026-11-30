@@ -1,13 +1,15 @@
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { BrowserClaw } from 'browserclaw';
-import type { CrawlPage } from 'browserclaw';
+import type { CrawlPage, SsrfPolicy } from 'browserclaw';
 
 // Stands in for the script a coding agent writes: it attaches the way browser_status describes.
-function connect(connectionFile: string): Promise<BrowserClaw> {
+const ANY_LOCAL_SITE: SsrfPolicy = { dangerouslyAllowPrivateNetwork: true };
+const THE_SHOP_ONLY: SsrfPolicy = { allowedHostnames: ['127.0.0.1'] };
+
+function connect(connectionFile: string, ssrfPolicy = ANY_LOCAL_SITE): Promise<BrowserClaw> {
   const { endpoint, token } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { endpoint: string; token: string };
-  // The fixture site is local, which the library refuses to open unless told otherwise.
-  return BrowserClaw.connect(endpoint, { authToken: token, ssrfPolicy: { dangerouslyAllowPrivateNetwork: true } });
+  return BrowserClaw.connect(endpoint, { authToken: token, ssrfPolicy });
 }
 
 async function ref(page: CrawlPage, role: string, name: string): Promise<string> {
@@ -37,7 +39,7 @@ const failure = (action: Promise<unknown>): Promise<string> =>
   );
 
 async function main(connectionFile: string, step: string, ...args: string[]): Promise<void> {
-  const browser = await connect(connectionFile);
+  const browser = await connect(connectionFile, step === 'open-tabs' ? THE_SHOP_ONLY : ANY_LOCAL_SITE);
   const page = await browser.currentPage();
   if (step === 'order') {
     const [url, customer] = args;
@@ -64,6 +66,14 @@ async function main(connectionFile: string, step: string, ...args: string[]): Pr
     const before = { url: await page.url(), snapshot: (await page.snapshot()).snapshot };
     await page.click(await ref(page, 'button', 'Confirm order'));
     report({ before, snapshot: await snapshotWith(page, 'Order confirmed') });
+  } else if (step === 'open-tabs') {
+    const [url] = args;
+    if (url === undefined) throw new Error('Usage: open-tabs <url>');
+    await page.goto(url);
+    report({
+      partner: await failure(page.click(await ref(page, 'button', 'Open partner offer'))),
+      receipt: await failure(page.click(await ref(page, 'button', 'Open receipt'))),
+    });
   } else {
     throw new Error(`Unknown step ${step}.`);
   }

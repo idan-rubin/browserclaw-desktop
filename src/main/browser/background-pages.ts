@@ -1,0 +1,161 @@
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { BaseWindow, WebContentsView } from 'electron';
+import type { WebContents } from 'electron';
+import type { PageHost, PageLink } from '../shared-page';
+import { PARTITION } from './window';
+
+const VIEWPORT = { x: 0, y: 0, width: 1280, height: 800 };
+const MESSAGE = 'Target.receivedMessageFromTarget';
+const NO_DIALOGS =
+  'window.alert = () => {}; window.confirm = () => false; window.prompt = () => null; window.print = () => {};';
+
+const READER_COMMANDS = new Set([
+  'Page.enable',
+  'Page.setLifecycleEventsEnabled',
+  'Emulation.setFocusEmulationEnabled',
+  'Page.navigate',
+  'Page.createIsolatedWorld',
+  'Runtime.evaluate',
+]);
+
+const background = new WeakSet<WebContents>();
+
+export const isBackgroundPage = (contents: WebContents | null): boolean =>
+  contents !== null && background.has(contents);
+
+interface Command {
+  id: number;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+interface Request {
+  targetId?: string;
+  sessionId?: string;
+  message?: string;
+  url?: string;
+  background?: boolean;
+  flatten?: boolean;
+}
+
+export class BackgroundPages extends EventEmitter implements PageHost, PageLink {
+  private readonly views = new Map<string, WebContentsView>();
+  private host: BaseWindow | undefined;
+  private open = true;
+
+  isConnected(): boolean {
+    return this.open;
+  }
+
+  newBrowserCDPSession(): Promise<PageLink> {
+    return Promise.resolve(this);
+  }
+
+  send(method: 'Target.createTarget', params: { url: string; background: boolean }): Promise<{ targetId: string }>;
+  send(method: 'Target.attachToTarget', params: { targetId: string; flatten: boolean }): Promise<{ sessionId: string }>;
+  send(method: 'Target.sendMessageToTarget', params: { sessionId: string; message: string }): Promise<void>;
+  send(method: 'Target.closeTarget', params: { targetId: string }): Promise<void>;
+  async send(method: string, params: Request): Promise<unknown> {
+    switch (method) {
+      case 'Target.createTarget':
+        return { targetId: await this.create() };
+      case 'Target.attachToTarget':
+        return { sessionId: await this.attach(params.targetId) };
+      case 'Target.sendMessageToTarget':
+        this.forward(params.sessionId, params.message);
+        return undefined;
+      case 'Target.closeTarget':
+        this.shut(params.targetId);
+        return undefined;
+      default:
+        throw new Error(`keela's page reader does not answer ${method}.`);
+    }
+  }
+
+  close(): Promise<void> {
+    for (const id of [...this.views.keys()]) this.shut(id);
+    if (this.open) {
+      this.open = false;
+      this.emit('disconnected');
+    }
+    return Promise.resolve();
+  }
+
+  private async create(): Promise<string> {
+    if (!this.open) throw new Error('Page sharing has ended.');
+    const view = new WebContentsView({
+      webPreferences: {
+        partition: PARTITION,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+      },
+    });
+    this.host ??= new BaseWindow({
+      show: false,
+      focusable: false,
+      skipTaskbar: true,
+      width: VIEWPORT.width,
+      height: VIEWPORT.height,
+    });
+    this.host.contentView.addChildView(view);
+    view.setBounds(VIEWPORT);
+    const contents = view.webContents;
+    background.add(contents);
+    contents.setAudioMuted(true);
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    const id = randomUUID();
+    this.views.set(id, view);
+    await contents.loadURL('about:blank');
+    return id;
+  }
+
+  private async attach(id: string | undefined): Promise<string> {
+    const inspector = this.page(id).debugger;
+    inspector.attach('1.3');
+    inspector.on('message', (_event, method: string, params: unknown) => {
+      this.emit(MESSAGE, { sessionId: id, message: JSON.stringify({ method, params }) });
+    });
+    await inspector.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: NO_DIALOGS });
+    return id ?? '';
+  }
+
+  private forward(id: string | undefined, message = ''): void {
+    const { id: sequence, method, params } = JSON.parse(message) as Command;
+    const reply = (outcome: object): void => {
+      this.emit(MESSAGE, { sessionId: id, message: JSON.stringify({ id: sequence, ...outcome }) });
+    };
+    if (!READER_COMMANDS.has(method)) {
+      reply({ error: { message: `keela's page reader does not send ${method}.` } });
+      return;
+    }
+    this.page(id)
+      .debugger.sendCommand(method, params)
+      .then(
+        (result: unknown) => {
+          reply({ result });
+        },
+        (error: unknown) => {
+          reply({ error: { message: error instanceof Error ? error.message : 'The page did not answer.' } });
+        },
+      );
+  }
+
+  private shut(id: string | undefined): void {
+    const view = this.views.get(id ?? '');
+    if (view === undefined) return;
+    this.views.delete(id ?? '');
+    if (!view.webContents.isDestroyed()) view.webContents.close();
+    if (this.views.size > 0) return;
+    this.host?.destroy();
+    this.host = undefined;
+  }
+
+  private page(id: string | undefined): WebContents {
+    const view = this.views.get(id ?? '');
+    if (view === undefined || view.webContents.isDestroyed()) throw new Error('The shared page is no longer open.');
+    return view.webContents;
+  }
+}

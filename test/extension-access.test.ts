@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { asksForMore, describeAccess, describeIncrease, message, messageName } from '../src/main/extension-access';
+
+const EVERYWHERE = 'It can read and change your data on all websites.';
+const NOTHING = 'It asks for no access to websites or browser features.';
+
+void test('says an extension reaches every site however it asks for that', () => {
+  assert.equal(describeAccess({ host_permissions: ['<all_urls>'] }), EVERYWHERE);
+  assert.equal(describeAccess({ host_permissions: ['*://*/*'] }), EVERYWHERE);
+  assert.equal(describeAccess({ optional_host_permissions: ['https://*/*'] }), EVERYWHERE);
+  assert.equal(describeAccess({ permissions: ['http://*/*'] }), EVERYWHERE);
+  assert.equal(describeAccess({ content_scripts: [{ matches: ['<all_urls>'], js: ['page.js'] }] }), EVERYWHERE);
+  assert.equal(
+    describeAccess({ host_permissions: ['https://example.org/*'], content_scripts: [{}, { matches: ['*://*/*'] }] }),
+    EVERYWHERE,
+  );
+  assert.equal(describeAccess({ host_permissions: ['*://*:*/*'] }), EVERYWHERE);
+  assert.equal(describeAccess({ content_scripts: [{ matches: ['https://*:443/*'] }] }), EVERYWHERE);
+  const sevenSites = Array.from({ length: 7 }, (_, index) => `https://site${String(index)}.example/*`);
+  assert.equal(describeAccess({ host_permissions: [...sevenSites, 'https://*:8443/*'] }), EVERYWHERE);
+});
+
+void test('names the sites an extension is limited to', () => {
+  assert.equal(
+    describeAccess({
+      host_permissions: ['https://mail.example.org/*', '*://*.example.com/*'],
+      content_scripts: [{ matches: ['https://mail.example.org/inbox/*', 'https://docs.example.net/*'] }],
+    }),
+    'It can read and change your data on: *.example.com, mail.example.org, docs.example.net.',
+  );
+  assert.equal(
+    describeAccess({ host_permissions: ['somewhere odd'] }),
+    'It can read and change your data on: somewhere odd.',
+  );
+  assert.equal(
+    describeAccess({ host_permissions: ['http://localhost:*/*', 'http://[::1]:8080/*', 'https://example.org:8443/*'] }),
+    'It can read and change your data on: localhost, [::1], example.org.',
+  );
+  const many = Array.from({ length: 9 }, (_, index) => `https://site${String(index)}.example/*`);
+  assert.equal(
+    describeAccess({ host_permissions: many }),
+    'It can read and change your data on: site0.example, site1.example, site2.example, site3.example, ' +
+      'site4.example, site5.example and 3 more.',
+  );
+  assert.equal(
+    describeAccess({ host_permissions: [...many, '*://*.com/*', 'https://*.example.net:*/*'] }),
+    'It can read and change your data on: *.com, *.example.net, site0.example, site1.example, site2.example, ' +
+      'site3.example, site4.example, site5.example and 3 more.',
+  );
+});
+
+void test('lists the browser features an extension asks for, now or later', () => {
+  assert.equal(
+    describeAccess({ permissions: ['storage', 'tabs', 'storage'], optional_permissions: ['cookies', 7] }),
+    'It asks for: storage, tabs, cookies.',
+  );
+  assert.equal(
+    describeAccess({ permissions: ['scripting', 'file:///*'], host_permissions: ['<all_urls>'] }),
+    `${EVERYWHERE}\nIt also asks for: scripting, file:///*.`,
+  );
+});
+
+void test('counts what an extension gains from the rest of its manifest', () => {
+  const plain = {
+    manifest_version: 3,
+    name: 'Reader',
+    version: '1.0',
+    action: { default_popup: 'popup.html' },
+    background: { service_worker: 'worker.js' },
+    content_security_policy: { extension_pages: "script-src 'self'" },
+    web_accessible_resources: [{ resources: ['page.js'], matches: ['<all_urls>'] }],
+    devtools_page: '',
+    externally_connectable: null,
+  };
+  assert.equal(describeAccess(plain), NOTHING);
+  assert.equal(describeAccess({ ...plain, devtools_page: 'devtools.html' }), 'It asks for: developer tools.');
+  assert.equal(
+    describeAccess({
+      permissions: ['storage'],
+      host_permissions: ['<all_urls>'],
+      externally_connectable: { matches: ['https://*.example.com/*'], ids: ['aaaabbbbccccddddeeeeffffgggghhhh'] },
+      chrome_url_overrides: { newtab: 'tab.html' },
+    }),
+    `${EVERYWHERE}\nIt also asks for: storage, messages from websites at *.example.com, ` +
+      'messages from the extension aaaabbbbccccddddeeeeffffgggghhhh, chrome_url_overrides.',
+  );
+  assert.equal(describeAccess({ externally_connectable: {} }), 'It asks for: externally_connectable.');
+  assert.equal(
+    describeAccess({ externally_connectable: { matches: ['somewhere odd'] } }),
+    'It asks for: messages from websites at somewhere odd.',
+  );
+
+  const everywhere = { permissions: ['storage'], host_permissions: ['<all_urls>'] };
+  assert.equal(asksForMore(everywhere, { ...everywhere, devtools_page: 'devtools.html' }), true);
+  assert.equal(
+    describeIncrease(everywhere, { ...everywhere, devtools_page: 'devtools.html' }),
+    'It would also ask for: developer tools.',
+  );
+  assert.equal(asksForMore(everywhere, { ...everywhere, something_new: { enabled: true } }), true);
+  assert.equal(asksForMore(everywhere, { ...everywhere, ...plain }), false);
+  const listening = { externally_connectable: { matches: ['https://app.example.com/*'] } };
+  assert.equal(asksForMore(listening, listening), false);
+  assert.equal(
+    describeIncrease(listening, { externally_connectable: { matches: ['https://*.example.net/*'] } }),
+    'It would also ask for: messages from websites at *.example.net.',
+  );
+  const everyExtension = { externally_connectable: { ids: ['*'] } };
+  assert.equal(
+    describeIncrease(everyExtension, { externally_connectable: { ids: ['*'], matches: ['<all_urls>'] } }),
+    'It would also ask for: messages from websites at *.',
+  );
+});
+
+void test('says so when an extension asks for nothing', () => {
+  assert.equal(describeAccess({}), NOTHING);
+  assert.equal(describeAccess({ permissions: 'storage', content_scripts: 'everything' }), NOTHING);
+  assert.equal(describeAccess(undefined), NOTHING);
+  assert.equal(describeAccess(['<all_urls>']), NOTHING);
+});
+
+void test('tells when a new version asks for more than the one in use', () => {
+  const inUse = {
+    permissions: ['storage'],
+    optional_permissions: ['tabs'],
+    host_permissions: ['https://mail.example.org/*'],
+    content_scripts: [{ matches: ['https://docs.example.net/*'] }],
+  };
+  assert.equal(asksForMore(inUse, inUse), false);
+  assert.equal(asksForMore(inUse, { permissions: ['tabs'], host_permissions: ['https://docs.example.net/*'] }), false);
+  assert.equal(asksForMore(inUse, {}), false);
+  assert.equal(asksForMore(inUse, { ...inUse, permissions: ['storage', 'cookies'] }), true);
+  assert.equal(asksForMore(inUse, { ...inUse, optional_permissions: ['history'] }), true);
+  assert.equal(asksForMore(inUse, { ...inUse, host_permissions: ['https://bank.example/*'] }), true);
+  assert.equal(asksForMore(inUse, { ...inUse, content_scripts: [{ matches: ['<all_urls>'] }] }), true);
+  assert.equal(asksForMore(inUse, { ...inUse, optional_host_permissions: ['https://*:443/*'] }), true);
+
+  const everywhere = { permissions: ['storage'], host_permissions: ['<all_urls>'] };
+  assert.equal(
+    asksForMore(everywhere, { permissions: ['storage'], host_permissions: ['https://bank.example/*'] }),
+    false,
+  );
+  assert.equal(
+    asksForMore(everywhere, { permissions: ['storage', 'cookies'], host_permissions: ['<all_urls>'] }),
+    true,
+  );
+  assert.equal(asksForMore(undefined, { permissions: ['storage'] }), true);
+});
+
+void test('says what a new version adds', () => {
+  const inUse = { permissions: ['storage'], host_permissions: ['https://mail.example.org/*'] };
+  assert.equal(describeIncrease(inUse, inUse), '');
+  assert.equal(
+    describeIncrease(inUse, { permissions: ['storage', 'cookies', 'history'], host_permissions: [] }),
+    'It would also ask for: cookies, history.',
+  );
+  assert.equal(
+    describeIncrease(inUse, {
+      ...inUse,
+      content_scripts: [{ matches: ['https://bank.example/*', '*://*.example.com/*'] }],
+    }),
+    'It would also read and change your data on: *.example.com, bank.example.',
+  );
+  assert.equal(
+    describeIncrease(inUse, { permissions: ['storage', 'tabs'], host_permissions: ['https://*:443/*'] }),
+    'It would read and change your data on all websites.\nIt would also ask for: tabs.',
+  );
+});
+
+void test('finds an extension’s translated name', () => {
+  assert.equal(messageName('__MSG_extName__'), 'extName');
+  assert.equal(messageName('Plain Name'), undefined);
+  assert.equal(messageName(undefined), undefined);
+
+  const catalog = { EXTNAME: { message: 'Reader' }, empty: { message: '' }, odd: 'text' };
+  assert.equal(message(catalog, 'extName'), 'Reader');
+  assert.equal(message(catalog, 'empty'), undefined);
+  assert.equal(message(catalog, 'odd'), undefined);
+  assert.equal(message(catalog, 'missing'), undefined);
+  assert.equal(message(undefined, 'extName'), undefined);
+});
