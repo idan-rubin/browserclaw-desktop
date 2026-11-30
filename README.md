@@ -44,8 +44,6 @@ Not built yet:
 - **More agents.** Claude Code and Cursor.
 - **Releases.** Developer ID signing, notarization, auto-update, Intel Macs and Windows.
 
-The [ego(lite) parity review](./docs/ego-lite-parity.md) tracks the remaining capabilities and the user workflows that will verify them.
-
 ## Try it
 
 There are no releases yet. Every run of the [CI workflow](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml) on `main` uploads an Apple Silicon build as the `browserclaw-mac-arm64` artifact (GitHub sign-in required to download).
