@@ -29,7 +29,7 @@ Early. What works today:
 
 - **Browse.** Tabs you can drag into a new order, an address bar that also searches, back, forward and reload, find in page, bookmarks, history, reopening a closed tab, zoom, full screen, downloads to your Downloads folder, and the File, Edit, View, History, Bookmarks, Tab and Window menus with their usual shortcuts.
 - **Pick up where you left off.** keela reopens your windows and tabs after a restart. A tab loads again when you switch to it.
-- **Extensions.** Install extensions from the Chrome Web Store. keela asks before adding one, puts its button in the toolbar, and lists it in the **Extensions** menu, where you can open its options or remove it.
+- **Extensions.** Install extensions from the Chrome Web Store. keela downloads the extension, tells you which sites and browser features it asks for, and adds it only if you agree. Its button goes in the toolbar, and the **Extensions** menu lists it, where you can open its options or remove it.
 - **Site permissions.** When a site wants your camera, microphone, location or to send notifications, keela asks you and remembers the answer for that site.
 - **Links from other apps.** keela opens links and HTML files that other apps send it, and the packaged app offers **Make keela the Default Browser…** in its app menu.
 - **Agents that act.** Codex attaches through the browserclaw library to keela's agent window, so it can click and type as well as read. A tab that a page opens there stays blank until the library has checked its address against the agent's navigation rules, and a refused address is never requested.
@@ -39,7 +39,7 @@ Early. What works today:
 Not built yet:
 
 - **Sign-ins and profiles.** Every keela window, the agent window included, uses one browsing profile. Bringing sign-ins over from Chrome, separate profiles and clearing a profile are not built.
-- **Every extension.** Electron lacks some of the extension features Chrome has, so an extension that depends on them can fail. Extensions run in every keela window, the agent window included.
+- **Every extension.** Electron lacks some of the extension features Chrome has, so an extension that depends on them can fail. Extensions run in every keela window, the agent window included. Their updates install on their own, without asking again.
 - **Location on a packaged Mac build.** keela asks per site and passes an allowed request to macOS. Getting a position back has not been checked on a packaged build.
 - **More agents.** Claude Code and Cursor.
 - **Releases.** Developer ID signing, notarization, auto-update, Intel Macs and Windows.
@@ -101,6 +101,8 @@ npm start
 
 On macOS, `npm start` also names the local Electron app keela, so the menu bar reads keela while you develop.
 
+Run from source, a local HTML file you open can read other files on your computer, because that is how Electron ships. The packaged app turns this off. Open HTML files you do not trust in the packaged app.
+
 ## Test
 
 ```bash
@@ -131,13 +133,14 @@ npm run dist:mac   # release/keela-<version>-arm64.dmg and .zip
 
 ## How the pieces talk
 
-- **keela's own pages** (the toolbar of each window, the new tab page and the Agents page) have no Node access. They run sandboxed with context isolation and can only call the handful of functions in [`src/shared/api.ts`](./src/shared/api.ts). The main process answers those calls only for pages it loaded itself, never for a website.
+- **keela's own pages** (the toolbar of each window, the new tab page and the Agents page) have no Node access. They run sandboxed with context isolation and can only call the handful of functions in [`src/shared/api.ts`](./src/shared/api.ts). The main process answers those calls only for pages it loaded itself, never for a website. They are served from `keela://app/`, and a website cannot send a tab to them, open them or show them in a frame.
 - **Websites** run sandboxed in their own views with no bridge to keela, in a browsing profile separate from the one the toolbar and the Agents page use.
 - **The Codex connection** exists only while a page is shared or the agent window is open. It listens on `127.0.0.1`, on a port picked when it opens, and accepts only requests carrying a token generated at that moment. The port and token sit in a file only your user can read.
 - **The agent window** is debugged from inside keela, so no debugging port is opened. The agent connects to keela’s authenticated address on `127.0.0.1`, and keela passes through only the web tabs of the agent window. keela's own pages and your other windows are out of its reach. Its script reads the address and current token from `agent-browser.json`, a file readable only by your user. Taking control ends existing client sessions. Handing back issues a fresh token.
-- **One profile.** The agent window shares the browsing profile of your other keela windows, so an agent connected to it can act as you on any site you are signed in to in keela. keela refuses the debugger commands that read or change the cookie jar, so an agent cannot export your sign-ins that way. Sign in only to what you want the agent to reach.
+- **One profile.** The agent window shares the browsing profile of your other keela windows, so an agent connected to it can act as you on any site you are signed in to in keela. keela refuses the debugger commands that read or change the cookie jar, whether sent to a tab or wrapped for one of its frames or workers, so an agent cannot export your sign-ins that way. It also ignores commands that change where downloads are saved. Sign in only to what you want the agent to reach.
 - **Tabs a page opens** in the agent window start paused. keela holds their first request, tells the connected agent client a new tab is waiting, and sends the request only when that client allows it. With no client connected, such as while you have control, they load straight away.
-- **Extensions** come from the Chrome Web Store through [electron-chrome-extensions](https://github.com/samuelmaddock/electron-browser-shell) and are stored with the rest of your app data. keela shows what an extension asks for before it installs.
+- **Extensions** come from the Chrome Web Store through [electron-chrome-extensions](https://github.com/samuelmaddock/electron-browser-shell) and are stored with the rest of your app data. Only the store’s own address can ask keela to add or remove an extension, and keela asks you each time. The install prompt is written from the package keela downloaded, including the sites its content scripts run on.
+- **Local HTML files** open the way they do in Chrome: in the packaged app, a page loaded from a file cannot read other files.
 - **App data** lives in the OS app-data folder (`~/Library/Application Support/browserclaw` on macOS), including the browsing profile, extensions, bookmarks, history, your open tabs and your answers to site permission prompts. keela does not store the pages Codex reads.
 
 ## Layout

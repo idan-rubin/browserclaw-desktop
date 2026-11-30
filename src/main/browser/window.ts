@@ -8,23 +8,21 @@ import type {
   WindowOpenHandlerResponse,
 } from 'electron';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { resolveAddress } from '../../shared/address';
 import type { AgentBrowserState, FindState, TabState, WindowCommand, WindowFrame, WindowState } from '../../shared/api';
 import type { Library, Visit } from '../library';
 import { restorable } from '../session-store';
 import type { SavedWindow } from '../session-store';
 import { shareable } from '../shared-page';
+import { isOwnPage, ownPage } from './own-pages';
 
-const PAGES = join(__dirname, '..', '..', 'web', 'renderer');
 const PRELOADS = join(__dirname, '..', '..', 'preload');
-const TOOLBAR_PAGE = join(PAGES, 'browser', 'index.html');
-const NEW_TAB_PAGE = join(PAGES, 'newtab', 'index.html');
-const ERROR_PAGE = join(PAGES, 'error', 'index.html');
-const AGENTS_PAGE = join(PAGES, 'index.html');
-const NEW_TAB_URL = pathToFileURL(NEW_TAB_PAGE).href;
-const OWN_PAGES_URL = pathToFileURL(PAGES).href;
-const ERROR_URL = pathToFileURL(ERROR_PAGE).href;
+const TOOLBAR_PAGE = 'renderer/browser/index.html';
+const NEW_TAB_PAGE = 'renderer/newtab/index.html';
+const ERROR_PAGE = 'renderer/error/index.html';
+const AGENTS_PAGE = 'renderer/index.html';
+const NEW_TAB_URL = ownPage(NEW_TAB_PAGE);
+const ERROR_URL = ownPage(ERROR_PAGE);
 
 const TOOLBAR_HEIGHT = 80;
 const FIND_HEIGHT = 40;
@@ -162,7 +160,7 @@ export class KeelaWindow {
       if (host.opensInBackground) this.window.showInactive();
       else this.window.show();
     };
-    void toolbar.loadFile(TOOLBAR_PAGE).then(ready, ready);
+    void toolbar.loadURL(ownPage(TOOLBAR_PAGE)).then(ready, ready);
   }
 
   holds(contents: WebContents): boolean {
@@ -321,7 +319,7 @@ export class KeelaWindow {
     if (this.gone || this.agent) return undefined;
     const pages = this.tabs.filter((tab) => {
       const url = this.address(tab);
-      return tab.kind === 'web' && restorable(url) && !url.startsWith(OWN_PAGES_URL);
+      return tab.kind === 'web' && restorable(url);
     });
     if (pages.length === 0) return undefined;
     const active = this.active === undefined ? -1 : pages.indexOf(this.active);
@@ -366,7 +364,7 @@ export class KeelaWindow {
     const page = fresh?.kind === 'web' ? this.committed(fresh) : '';
     this.adopt(view, 'agents', {});
     if (fresh?.kind === 'web' && page.startsWith(NEW_TAB_URL)) this.closeTab(fresh, false);
-    void contents.loadFile(AGENTS_PAGE, shareable(page) ? { query: { page } } : {});
+    void contents.loadURL(ownPage(AGENTS_PAGE, shareable(page) ? { page } : {}));
   }
 
   focusAddress(): void {
@@ -564,8 +562,13 @@ export class KeelaWindow {
     contents.on('did-fail-load', (_event, code, reason, url, mainFrame) => {
       if (!mainFrame || code === ERR_ABORTED || url.startsWith(ERROR_URL)) return;
       tab.failed = url;
-      void contents.loadFile(ERROR_PAGE, { query: { url, reason } }).catch(() => undefined);
+      void contents.loadURL(ownPage(ERROR_PAGE, { url, reason })).catch(() => undefined);
     });
+    const keepOut = (event: { url: string; preventDefault(): void }): void => {
+      if (isOwnPage(event.url)) event.preventDefault();
+    };
+    contents.on('will-frame-navigate', keepOut);
+    contents.on('will-redirect', keepOut);
     contents.setWindowOpenHandler((details) => this.opening(tab, details));
     contents.on('context-menu', (_event, params) => {
       this.contextMenu(tab, params);
@@ -581,6 +584,7 @@ export class KeelaWindow {
   }
 
   private opening(opener: Tab, details: HandlerDetails): WindowOpenHandlerResponse {
+    if (isOwnPage(details.url)) return { action: 'deny' };
     return {
       action: 'allow',
       createWindow: (options) => {
@@ -607,7 +611,7 @@ export class KeelaWindow {
       .bookmarks()
       .slice(0, 8)
       .map(({ url, title, favicon }) => ({ url, title, ...(favicon !== undefined ? { favicon } : {}) }));
-    void tab.view.webContents.loadFile(NEW_TAB_PAGE, { query: { tiles: JSON.stringify(tiles) } });
+    void tab.view.webContents.loadURL(ownPage(NEW_TAB_PAGE, { tiles: JSON.stringify(tiles) }));
   }
 
   private find(text: string, forward: boolean, again: boolean): void {

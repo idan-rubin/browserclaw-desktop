@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { registerAgentBrowser } from './agent-browser-ipc';
 import { APP_NAME, menuTemplate } from './browser/menu';
 import { BackgroundPages } from './browser/background-pages';
+import { registerOwnPages } from './browser/own-pages';
 import { BrowserShell } from './browser/shell';
 import { CodexBridge } from './codex-bridge';
 import { registerCodexSharing } from './codex-sharing';
@@ -34,6 +35,7 @@ if (!app.requestSingleInstanceLock()) {
     else shell.openLink(url);
   };
   app.userAgentFallback = browserUserAgent(app.userAgentFallback);
+  registerOwnPages();
 
   app.on('open-url', (event, url) => {
     event.preventDefault();

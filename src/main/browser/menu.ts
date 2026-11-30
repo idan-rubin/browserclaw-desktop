@@ -1,7 +1,7 @@
 import { app, shell as desktop } from 'electron';
 import type { MenuItemConstructorOptions } from 'electron';
 import type { Visit } from '../library';
-import { WEB_STORE } from './extensions';
+import { WEB_STORE } from './web-store';
 import type { Installed } from './extensions';
 import type { BrowserShell } from './shell';
 import type { KeelaWindow } from './window';

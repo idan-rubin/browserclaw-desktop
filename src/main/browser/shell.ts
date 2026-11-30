@@ -10,6 +10,7 @@ import type { Frame, SavedWindow, SessionStore } from '../session-store';
 import { handle, listen, trust } from '../trusted-ipc';
 import { isBackgroundPage } from './background-pages';
 import { Extensions } from './extensions';
+import { serveOwnPages } from './own-pages';
 import { KeelaWindow, PARTITION } from './window';
 
 export interface AgentControls {
@@ -113,6 +114,8 @@ export class BrowserShell {
     private readonly sessions: SessionStore,
   ) {
     const browsing = session.fromPartition(PARTITION);
+    serveOwnPages(session.defaultSession);
+    serveOwnPages(browsing);
     saveDownloads(browsing);
     this.guard(browsing);
     this.extensions = new Extensions(browsing, {

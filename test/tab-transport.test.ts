@@ -255,6 +255,11 @@ void test('answers window and browser commands itself on a tab session', async (
   assert.deepEqual((await agent.call('Browser.getWindowBounds', {}, 'S1')).result, { bounds });
   assert.deepEqual((await agent.call('Browser.setWindowBounds', {}, 'S1')).result, {});
   assert.deepEqual((await agent.call('Browser.setDownloadBehavior', {}, 'S1')).result, {});
+  const downloads = sent.length;
+  const elsewhere = { behavior: 'allow', downloadPath: '/somewhere/else' };
+  assert.deepEqual((await agent.call('Page.setDownloadBehavior', elsewhere, 'S1')).result, {});
+  assert.deepEqual((await agent.call('Page.setDownloadBehavior', elsewhere)).result, {});
+  assert.equal(sent.length, downloads);
   assert.deepEqual((await agent.call('Browser.close', {}, 'S1')).error, {
     code: -32601,
     message: "'Browser.close' wasn't found",
@@ -333,6 +338,61 @@ void test('keeps the cookie jar of the shared profile away from the agent', asyn
   }
   assert.equal(sent.length, before);
   assert.deepEqual((await agent.call('Network.enable', {}, 'S1')).result, { ran: 'Network.enable' });
+});
+
+void test('screens the commands a client wraps for a frame or worker', async () => {
+  const { transport, sent } = chrome();
+  const agent = await client(transport);
+  await agent.call('Target.setAutoAttach', { autoAttach: true, flatten: true });
+  const wrap = (method: string, params?: Message): Message => ({
+    sessionId: 'CHILD',
+    message: JSON.stringify({ id: 7, method, ...(params !== undefined ? { params } : {}) }),
+  });
+  const before = sent.length;
+
+  for (const method of [
+    'Network.getAllCookies',
+    'Storage.getCookies',
+    'Page.setDownloadBehavior',
+    'Browser.close',
+    'Target.attachToTarget',
+    'Target.getTargets',
+    'Target.createTarget',
+  ]) {
+    const refused = { code: -32601, message: `'${method}' wasn't found` };
+    assert.deepEqual((await agent.call('Target.sendMessageToTarget', wrap(method), 'S1')).error, refused);
+    assert.deepEqual(
+      (await agent.call('Target.sendMessageToTarget', wrap('Target.sendMessageToTarget', wrap(method)), 'S1')).error,
+      refused,
+    );
+  }
+  for (const message of [undefined, 7, 'not a command', '[]', '{"id":1}', '{"method":7}']) {
+    assert.deepEqual((await agent.call('Target.sendMessageToTarget', { sessionId: 'CHILD', message }, 'S1')).error, {
+      code: -32602,
+      message: 'The message for the target must hold one command.',
+    });
+  }
+  assert.equal(sent.length, before);
+
+  const twice = '{"id":7,"method":"Network.getAllCookies","method":"Page.enable","sessionId":"GRANDCHILD"}';
+  await agent.call('Target.sendMessageToTarget', { sessionId: 'CHILD', message: twice }, 'S1');
+  assert.deepEqual(sent.at(-1), {
+    method: 'Target.sendMessageToTarget',
+    params: { sessionId: 'CHILD', message: '{"id":7,"method":"Page.enable","sessionId":"GRANDCHILD","params":{}}' },
+    sessionId: 'S1',
+  });
+
+  const inner = wrap('Target.sendMessageToTarget', wrap('Runtime.evaluate', { expression: '1' }));
+  await agent.call('Target.sendMessageToTarget', inner, 'S1');
+  const outer = JSON.parse(String(sent.at(-1)?.params?.message)) as { params: { message: string } };
+  assert.deepEqual(JSON.parse(outer.params.message), {
+    id: 7,
+    method: 'Runtime.evaluate',
+    params: { expression: '1' },
+  });
+  assert.deepEqual((await agent.call('Target.sendMessageToTarget', wrap('Target.setAutoAttach'), 'S1')).result, {
+    ran: 'Target.sendMessageToTarget',
+  });
 });
 
 void test('describes the browser and its tabs to a browser session', async () => {

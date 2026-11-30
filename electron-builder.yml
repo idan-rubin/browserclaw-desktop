@@ -16,6 +16,8 @@ extraResources:
     to: codex-mcp.cjs
 npmRebuild: false
 publish: null
+electronFuses:
+  grantFileProtocolExtraPrivileges: false
 mac:
   category: public.app-category.developer-tools
   target:

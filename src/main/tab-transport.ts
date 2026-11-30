@@ -90,11 +90,8 @@ const BROWSER_TARGET = {
   canAccessOpener: false,
 };
 
-const RELATED_TARGET_COMMANDS = new Set([
-  'Target.setAutoAttach',
-  'Target.detachFromTarget',
-  'Target.sendMessageToTarget',
-]);
+const TAB_TARGET_COMMANDS = new Set(['Target.attachToTarget', 'Target.getTargetInfo']);
+const RELATED_TARGET_COMMANDS = new Set(['Target.setAutoAttach', 'Target.detachFromTarget']);
 const NO_GPU_DETAILS = {
   devices: [],
   driverBugWorkarounds: [],
@@ -103,7 +100,8 @@ const NO_GPU_DETAILS = {
   imageDecoding: [],
 };
 const DOCUMENT_REQUESTS = { patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }] };
-const COOKIE_JAR_COMMANDS = new Set([
+const PROFILE_WIDE_COMMANDS = new Set([
+  'Page.setDownloadBehavior',
   'Network.getAllCookies',
   'Network.getCookies',
   'Network.setCookie',
@@ -138,6 +136,19 @@ function documentsOnly(params: Message): boolean {
 }
 
 const unknownMethod = (method: string): ProtocolError => new ProtocolError(-32601, `'${method}' wasn't found`);
+
+function wrapped(message: unknown): Message & { method: string } {
+  let command: unknown;
+  try {
+    command = JSON.parse(typeof message === 'string' ? message : '');
+  } catch {
+    command = undefined;
+  }
+  if (!record(command) || typeof command.method !== 'string') {
+    throw new ProtocolError(-32602, 'The message for the target must hold one command.');
+  }
+  return { ...command, method: command.method };
+}
 const unknownSession = (): ProtocolError => new ProtocolError(-32001, 'Session not found.');
 
 export class TabTransport implements ChromeTransport {
@@ -505,6 +516,7 @@ export class TabTransport implements ChromeTransport {
         return { bounds: { ...this.tabs.bounds(), windowState: 'normal' } };
       case 'Browser.setWindowBounds':
       case 'Browser.setDownloadBehavior':
+      case 'Page.setDownloadBehavior':
         return {};
       case 'Target.getTargets':
         return { targetInfos: await this.targets(params.filter) };
@@ -526,13 +538,22 @@ export class TabTransport implements ChromeTransport {
       }
     }
     if (browser !== undefined) return this.browserCommand(browser, method, params);
-    if (method.startsWith('Browser.') || COOKIE_JAR_COMMANDS.has(method)) throw unknownMethod(method);
     if (method === 'Target.attachToTarget') this.allowed(params.targetId);
-    else if (method === 'Target.getTargetInfo') {
-      if (params.targetId !== undefined) this.allowed(params.targetId);
-    } else if (method.startsWith('Target.') && !RELATED_TARGET_COMMANDS.has(method)) throw unknownMethod(method);
+    else if (method === 'Target.getTargetInfo' && params.targetId !== undefined) this.allowed(params.targetId);
+    const screened = TAB_TARGET_COMMANDS.has(method) ? params : this.screened(method, params);
     if (method === 'Runtime.runIfWaitingForDebugger') this.resumed(session);
-    return this.link.send(method, params, session);
+    return this.link.send(method, screened, session);
+  }
+
+  private screened(method: string, params: Message): Message {
+    if (method.startsWith('Browser.') || PROFILE_WIDE_COMMANDS.has(method)) throw unknownMethod(method);
+    if (method === 'Target.sendMessageToTarget') {
+      const command = wrapped(params.message);
+      const inner = this.screened(command.method, record(command.params) ? command.params : {});
+      return { ...params, message: JSON.stringify({ ...command, params: inner }) };
+    }
+    if (method.startsWith('Target.') && !RELATED_TARGET_COMMANDS.has(method)) throw unknownMethod(method);
+    return params;
   }
 
   private async create(params: Message): Promise<Message> {

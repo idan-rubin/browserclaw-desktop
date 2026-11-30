@@ -1,10 +1,11 @@
 import { dialog, session, webContents } from 'electron';
 import type { BaseWindow, ContextMenuParams, MessageBoxOptions, Session, WebContents, WebFrameMain } from 'electron';
 import { ElectronChromeExtensions } from 'electron-chrome-extensions';
-import { installChromeWebStore, uninstallExtension } from 'electron-chrome-web-store';
+import { uninstallExtension } from 'electron-chrome-web-store';
 import { setTimeout as delay } from 'node:timers/promises';
+import { describeAccess } from '../extension-access';
+import { EXTENSION_ID, serveWebStore } from './web-store';
 
-export const WEB_STORE = 'https://chromewebstore.google.com/';
 const START_PATIENCE_MS = 3000;
 
 export interface ExtensionHost {
@@ -23,25 +24,12 @@ export interface Installed {
 }
 
 interface Manifest {
-  permissions?: unknown;
-  host_permissions?: unknown;
   options_page?: unknown;
   options_ui?: { page?: unknown };
 }
 
-interface Install {
-  localizedName: string;
-  manifest: object;
-  frame: WebFrameMain;
-}
-
 function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
-}
-
-function access(manifest: Manifest): string {
-  const wanted = [...strings(manifest.permissions), ...strings(manifest.host_permissions)];
-  return wanted.length === 0 ? 'It asks for no special access.' : `It asks for: ${wanted.join(', ')}.`;
 }
 
 function ask(owner: BaseWindow | undefined, options: MessageBoxOptions): Promise<{ response: number }> {
@@ -81,9 +69,9 @@ export class Extensions {
   }
 
   start(): Promise<void> {
-    const loading = installChromeWebStore({
-      session: this.browsing,
-      beforeInstall: (details) => this.confirm(details),
+    const loading = serveWebStore(this.browsing, {
+      confirmInstall: (name, manifest, frame) => this.confirm(name, manifest, frame),
+      confirmRemoval: (extension, frame) => this.remove(extension.id, this.owner(frame)),
     }).catch((error: unknown) => {
       console.error('keela could not load its extensions.', error);
     });
@@ -118,9 +106,9 @@ export class Extensions {
     });
   }
 
-  async remove(id: string, owner: BaseWindow | undefined): Promise<void> {
+  async remove(id: string, owner: BaseWindow | undefined): Promise<boolean> {
     const extension = this.browsing.extensions.getExtension(id);
-    if (extension === null) return;
+    if (extension === null || !EXTENSION_ID.test(extension.id)) return false;
     const { response } = await ask(owner, {
       type: 'question',
       message: `Remove “${extension.name}” from keela?`,
@@ -128,19 +116,25 @@ export class Extensions {
       defaultId: 1,
       cancelId: 1,
     });
-    if (response === 0) await uninstallExtension(id, { session: this.browsing });
+    if (response !== 0) return false;
+    await uninstallExtension(extension.id, { session: this.browsing });
+    return true;
   }
 
-  private async confirm(install: Install): Promise<{ action: 'allow' | 'deny' }> {
-    const page = webContents.fromFrame(install.frame);
-    const { response } = await ask(page === undefined ? undefined : this.host.windowOf(page), {
+  private owner(frame: WebFrameMain): BaseWindow | undefined {
+    const page = webContents.fromFrame(frame);
+    return page === undefined ? undefined : this.host.windowOf(page);
+  }
+
+  private async confirm(name: string, manifest: unknown, frame: WebFrameMain): Promise<boolean> {
+    const { response } = await ask(this.owner(frame), {
       type: 'question',
-      message: `Add “${install.localizedName}” to keela?`,
-      detail: `${access(install.manifest)}\n\nExtensions run in every keela window, including the agent window.`,
+      message: `Add “${name}” to keela?`,
+      detail: `${describeAccess(manifest)}\n\nExtensions run in every keela window, including the agent window.`,
       buttons: ['Add Extension', 'Cancel'],
       defaultId: 1,
       cancelId: 1,
     });
-    return { action: response === 0 ? 'allow' : 'deny' };
+    return response === 0;
   }
 }
