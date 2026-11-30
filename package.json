@@ -27,7 +27,8 @@
     "test:agent": "tsx test/agent-e2e.ts",
     "dist:mac": "electron-builder --mac --publish never --config electron-builder.adhoc.yml",
     "dist:mac:release": "electron-builder --mac --publish never -c.forceCodeSigning=true",
-    "dist:dir": "electron-builder --dir --publish never --config electron-builder.adhoc.yml"
+    "dist:dir": "electron-builder --dir --publish never --config electron-builder.adhoc.yml",
+    "dist:test": "electron-builder --dir --publish never --config electron-builder.test.yml"
   },
   "dependencies": {
     "electron-chrome-extensions": "4.10.0",
