@@ -115,16 +115,35 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
             const target = webContents.fromId(tab.id);
             if (target === undefined) throw new Error('Could not find the extension test tab.');
             try {
+              // tabs.create returns the tab before its first document finishes loading.
+              const initial = extension.url + 'page.html';
+              const deadline = Date.now() + 5_000;
+              while (target.getURL() !== initial || target.isLoadingMainFrame()) {
+                if (Date.now() >= deadline)
+                  throw new Error(`Expected the new tab at ${initial}, got ${target.getURL()}.`);
+                await new Promise<void>((resolve) => setTimeout(resolve, 25));
+              }
+
+              const editor = fixture.base + '/editor';
               const update = 'chrome.tabs.update(' + String(tab.id) + ',{url:';
-              await window.webContents.executeJavaScript(update + JSON.stringify(fixture.base + '/editor') + '})');
-              if (target.getURL() !== fixture.base + '/editor') throw new Error('A regular tab update failed.');
+              const updated = (await window.webContents.executeJavaScript(update + JSON.stringify(editor) + '})')) as
+                { id: number; url?: string } | undefined;
+              if (updated?.id !== tab.id || updated.url !== editor || target.getURL() !== editor) {
+                throw new Error(
+                  `Expected tab ${String(tab.id)} at ${editor}, got ${JSON.stringify(updated)} at ${target.getURL()}.`,
+                );
+              }
               const marker: unknown = await target.executeJavaScript(
                 'document.documentElement.dataset.keelaPermissions',
               );
               if (marker !== 'ran') throw new Error('The allowed content script did not run.');
-              await window.webContents.executeJavaScript(update + "'keela://app/renderer/index.html'})");
-              if (target.getURL() !== fixture.base + '/editor')
-                throw new Error('An extension navigated a tab to a privileged page.');
+              const denied: unknown = await window.webContents.executeJavaScript(
+                update + "'keela://app/renderer/index.html'})",
+              );
+              if (denied !== undefined || target.getURL() !== editor)
+                throw new Error(
+                  `Expected the update to be denied, got ${JSON.stringify(denied)} at ${target.getURL()}.`,
+                );
             } finally {
               await window.webContents.executeJavaScript('chrome.tabs.remove(' + String(tab.id) + ')');
             }
