@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { WebContentsView } from 'electron';
+import { BaseWindow, WebContentsView } from 'electron';
 import type { WebContents } from 'electron';
 import type { PageHost, PageLink } from '../shared-page';
 import { PARTITION } from './window';
@@ -41,6 +41,7 @@ interface Request {
 
 export class BackgroundPages extends EventEmitter implements PageHost, PageLink {
   private readonly views = new Map<string, WebContentsView>();
+  private host: BaseWindow | undefined;
   private open = true;
 
   isConnected(): boolean {
@@ -84,8 +85,22 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
   private async create(): Promise<string> {
     if (!this.open) throw new Error('Page sharing has ended.');
     const view = new WebContentsView({
-      webPreferences: { partition: PARTITION, contextIsolation: true, sandbox: true, nodeIntegration: false },
+      webPreferences: {
+        partition: PARTITION,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+      },
     });
+    this.host ??= new BaseWindow({
+      show: false,
+      focusable: false,
+      skipTaskbar: true,
+      width: VIEWPORT.width,
+      height: VIEWPORT.height,
+    });
+    this.host.contentView.addChildView(view);
     view.setBounds(VIEWPORT);
     const contents = view.webContents;
     background.add(contents);
@@ -133,6 +148,9 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
     if (view === undefined) return;
     this.views.delete(id ?? '');
     if (!view.webContents.isDestroyed()) view.webContents.close();
+    if (this.views.size > 0) return;
+    this.host?.destroy();
+    this.host = undefined;
   }
 
   private page(id: string | undefined): WebContents {
