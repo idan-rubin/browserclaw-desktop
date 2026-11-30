@@ -82,13 +82,13 @@ void test('counts what an extension gains from the rest of its manifest', () => 
       externally_connectable: { matches: ['https://*.example.com/*'], ids: ['aaaabbbbccccddddeeeeffffgggghhhh'] },
       chrome_url_overrides: { newtab: 'tab.html' },
     }),
-    `${EVERYWHERE}\nIt also asks for: storage, messages from *.example.com, ` +
-      'messages from aaaabbbbccccddddeeeeffffgggghhhh, chrome_url_overrides.',
+    `${EVERYWHERE}\nIt also asks for: storage, messages from websites at *.example.com, ` +
+      'messages from the extension aaaabbbbccccddddeeeeffffgggghhhh, chrome_url_overrides.',
   );
   assert.equal(describeAccess({ externally_connectable: {} }), 'It asks for: externally_connectable.');
   assert.equal(
     describeAccess({ externally_connectable: { matches: ['somewhere odd'] } }),
-    'It asks for: messages from somewhere odd.',
+    'It asks for: messages from websites at somewhere odd.',
   );
 
   const everywhere = { permissions: ['storage'], host_permissions: ['<all_urls>'] };
@@ -103,7 +103,12 @@ void test('counts what an extension gains from the rest of its manifest', () => 
   assert.equal(asksForMore(listening, listening), false);
   assert.equal(
     describeIncrease(listening, { externally_connectable: { matches: ['https://*.example.net/*'] } }),
-    'It would also ask for: messages from *.example.net.',
+    'It would also ask for: messages from websites at *.example.net.',
+  );
+  const everyExtension = { externally_connectable: { ids: ['*'] } };
+  assert.equal(
+    describeIncrease(everyExtension, { externally_connectable: { ids: ['*'], matches: ['<all_urls>'] } }),
+    'It would also ask for: messages from websites at *.',
   );
 });
 

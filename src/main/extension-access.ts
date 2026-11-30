@@ -69,8 +69,11 @@ function abilities(manifest: Fields): string[] {
     if (key === 'devtools_page') return ['developer tools'];
     if (key !== 'externally_connectable') return [key];
     const { matches, ids } = fields(value);
-    const senders = [...strings(matches).map((pattern) => site(pattern) ?? pattern), ...strings(ids)];
-    return senders.length > 0 ? senders.map((sender) => `messages from ${sender}`) : [key];
+    const senders = [
+      ...strings(matches).map((pattern) => `messages from websites at ${site(pattern) ?? pattern}`),
+      ...strings(ids).map((id) => `messages from the extension ${id}`),
+    ];
+    return senders.length > 0 ? senders : [key];
   });
 }
 
