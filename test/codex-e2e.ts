@@ -131,7 +131,10 @@ async function main(): Promise<void> {
       prompt: 'Read the shared report with browserclaw keela and return its verification marker.',
     }).then(({ output, modelInput }) => {
       assert.ok(modelInput[0]?.includes(site.reportText) !== true, 'The prompt already contained the marker.');
-      assert.ok(output.includes(site.reportText), 'Codex received a result without the signed-in report marker.');
+      assert.ok(
+        output.includes(site.reportText),
+        `Codex received a result without the signed-in report marker: ${output.slice(0, 800)}`,
+      );
     });
     try {
       await Promise.race([
