@@ -83,30 +83,17 @@ export async function registerWithCodex(
     .locator('#codex-copy-status')
     .filter({ hasText: /Copied/ })
     .waitFor();
-  const { command, exe, resources, packaged } = await app.evaluate(async ({ app, clipboard }) => ({
+  const { command, resources, packaged } = await app.evaluate(async ({ app, clipboard }) => ({
     command: await clipboard.readText(),
-    exe: process.execPath,
     resources: process.resourcesPath,
     packaged: app.isPackaged,
   }));
   const helper = packaged ? join(resources, 'codex-mcp.cjs') : join(root, 'dist', 'tools', 'scripts', 'codex-mcp.cjs');
-  const args = [
-    'mcp',
-    'add',
-    'browserclaw_keela',
-    '--env',
-    'ELECTRON_RUN_AS_NODE=1',
-    '--',
-    exe,
-    helper,
-    '--user-data',
-    userData,
-  ];
+  const args = ['mcp', 'add', 'browserclaw_keela', '--', 'node', helper, '--user-data', userData];
   const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
   assert.ok(
-    command ===
-      `codex mcp add browserclaw_keela --env ELECTRON_RUN_AS_NODE=1 -- ${quote(exe)} ${quote(helper)} --user-data ${quote(userData)}`,
-    'The copied command must register this keela executable and its bundled helper.',
+    command === `codex mcp add browserclaw_keela -- node ${quote(helper)} --user-data ${quote(userData)}`,
+    'The copied command must start keela’s bundled helper with Node.js.',
   );
   await exec(codexCli, args, {
     cwd,
