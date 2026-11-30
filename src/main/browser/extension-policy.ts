@@ -206,7 +206,10 @@ interface ExtensionSDK {
     session: Session;
     store: { getTabById(id: number): WebContents | undefined; getActiveTabOfCurrentWindow(): WebContents | undefined };
   };
-  api: { permissions: { permissionMap: Map<string, Grants> } };
+  api: {
+    permissions: { permissionMap: Map<string, Grants> };
+    browserAction: { getPopupUrl(id: string, tabId: number): string | undefined };
+  };
 }
 
 /** electron-chrome-extensions 4.10.0 delegates extension IPC to this router. Apply the
@@ -217,6 +220,10 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
   const invoke = router.onExtensionMessage.bind(router);
   const add = router.addListener.bind(router);
   const permissions = sdk.api.permissions.permissionMap;
+  const action = sdk.api.browserAction;
+  const popup = action.getPopupUrl.bind(action);
+  // Includes popups read directly from an installed manifest and the toolbar menu.
+  action.getPopupUrl = (id, tabId) => extensionPage(id, popup(id, tabId));
 
   // The SDK drops the worker identity before addListener/removeListener. Bind its two
   // worker IPC handlers to the actual scope before accepting a subscription change.
@@ -270,7 +277,12 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
       const addresses = Array.isArray(target) && method === 'windows.create' ? target : [target];
       if (target !== undefined && !addresses.every((address: unknown) => extensionNavigation(id, address))) denied();
     }
-    if (method === 'browserAction.setPopup' && details.popup !== '' && extensionPage(id, details.popup) === undefined)
+    if (
+      method === 'browserAction.setPopup' &&
+      details.popup != null &&
+      details.popup !== '' &&
+      extensionPage(id, details.popup) === undefined
+    )
       denied();
     if (method === 'runtime.openOptionsPage') {
       const manifest = fields(extension.manifest);
