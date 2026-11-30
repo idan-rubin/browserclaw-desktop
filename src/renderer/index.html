@@ -28,9 +28,8 @@
       <form id="codex-form" class="card" aria-labelledby="sharing-heading">
         <h2 id="sharing-heading">Share a page with Codex</h2>
         <p class="hint" id="sharing-help">
-          Give Codex read-only access to the text of one page in your own Chrome, including content visible to your
-          signed-in account. In Chrome 144 or later, enable remote debugging at
-          <code>chrome://inspect/#remote-debugging</code> and approve Chrome's connection prompt when sharing.
+          Give Codex read-only access to the text of one page, as you see it signed in to keela. Each time Codex asks,
+          keela loads the page out of sight and sends its visible text. Your open tabs stay as they are.
         </p>
         <label for="shared-url">Page URL</label>
         <input
@@ -53,8 +52,8 @@
         <h2 id="agent-heading">Let Codex act in a browser</h2>
         <p class="hint">
           Use Node.js 22 or later with npm and run <code>npm install browserclaw</code> in your Codex project. keela
-          opens a separate Chrome window where Codex can click and type. Take control to disconnect Codex. Actions
-          already sent to the page may still finish.
+          opens an agent window, a browser window of its own, where Codex can click and type. Take control to disconnect
+          Codex. Actions already sent to the page may still finish.
         </p>
         <div class="actions">
           <button id="open-agent-browser" type="button" disabled>Open agent browser</button>

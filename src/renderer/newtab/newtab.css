@@ -1,0 +1,157 @@
+:root {
+  --background: #ffffff;
+  --field: #f0f2f5;
+  --text: oklch(0.25 0.055 265);
+  --muted: oklch(0.48 0.02 265);
+  --accent: oklch(0.705 0.187 47.6);
+  --accent-ink: oklch(0.52 0.17 40);
+  --border: rgb(20 24 40 / 10%);
+  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #1e1f22;
+    --field: #2b2d32;
+    --text: oklch(0.94 0.008 85);
+    --muted: oklch(0.7 0.02 265);
+    --accent: oklch(0.74 0.17 50);
+    --accent-ink: oklch(0.78 0.15 55);
+    --border: rgb(255 255 255 / 10%);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--text);
+  font: 14px/1.4 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+main {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 18vh 24px 48px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+}
+
+.brand {
+  margin: 0;
+  font-size: 40px;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+}
+
+.brand span {
+  color: var(--accent-ink);
+}
+
+.search {
+  width: 100%;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px;
+  border-radius: 24px;
+  background: var(--field);
+}
+
+.search:focus-within {
+  background: var(--background);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.search svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+}
+
+.search input::placeholder {
+  color: var(--muted);
+}
+
+.tiles {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 8px;
+}
+
+.tiles:empty {
+  display: none;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 8px 12px;
+  border-radius: 12px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.tile:hover,
+.tile:focus-visible {
+  background: var(--field);
+  outline: 0;
+}
+
+.tile .icon {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--field);
+  color: var(--muted);
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.tile:hover .icon,
+.tile:focus-visible .icon {
+  background: var(--border);
+}
+
+.tile img {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+}
+
+.tile .name {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+}

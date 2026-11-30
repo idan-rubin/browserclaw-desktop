@@ -71,7 +71,7 @@ function initCodexSharing(): void {
     share.disabled = true;
     stop.disabled = true;
     clearError(error);
-    status.textContent = shouldShare ? 'Connecting to Chrome…' : 'Stopping sharing…';
+    status.textContent = shouldShare ? 'Starting to share…' : 'Stopping sharing…';
     try {
       render(shouldShare ? await api.shareCodexPage(url.value.trim()) : await api.stopCodexSharing());
     } catch (err) {
@@ -92,6 +92,7 @@ function initCodexSharing(): void {
     event.preventDefault();
     if (!sharing) void changeSharing(true);
   });
+  url.value = new URLSearchParams(location.search).get('page') ?? '';
   stop.addEventListener('click', () => void changeSharing(false));
   window.addEventListener('focus', () => void refresh());
   void refresh();
@@ -140,10 +141,10 @@ function initAgentBrowser(): void {
     }
   }
 
-  open.addEventListener('click', () => void run(() => api.openAgentBrowser(), 'Opening Chrome…'));
+  open.addEventListener('click', () => void run(() => api.openAgentBrowser(), 'Opening the agent window…'));
   take.addEventListener('click', () => void run(() => api.takeControl()));
   hand.addEventListener('click', () => void run(() => api.handBack()));
-  close.addEventListener('click', () => void run(() => api.closeAgentBrowser(), 'Closing Chrome…'));
+  close.addEventListener('click', () => void run(() => api.closeAgentBrowser(), 'Closing the agent window…'));
   api.onAgentBrowserState(render);
   void run(() => api.getAgentBrowserState());
 }

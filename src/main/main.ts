@@ -1,52 +1,52 @@
-import { app, BrowserWindow } from 'electron';
+import { app, Menu } from 'electron';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { registerAgentBrowser } from './agent-browser-ipc';
+import { APP_NAME, menuTemplate } from './browser/menu';
+import { BackgroundPages } from './browser/background-pages';
+import { BrowserShell } from './browser/shell';
 import { CodexBridge } from './codex-bridge';
 import { registerCodexSharing } from './codex-sharing';
+import { Library } from './library';
+import { Permissions } from './permissions';
+import { SessionStore } from './session-store';
 
 if (process.env.BROWSERCLAW_KEELA_TEST === '1') {
   const dir = process.env.BROWSERCLAW_KEELA_USER_DATA;
   if (dir !== undefined && dir !== '') app.setPath('userData', dir);
 }
 
-let window: BrowserWindow | null = null;
+const isLink = (text: string): boolean => /^https?:\/\//i.test(text);
 
-function createWindow(): void {
-  const created = new BrowserWindow({
-    width: 760,
-    height: 720,
-    minWidth: 520,
-    minHeight: 420,
-    show: false,
-    title: 'browserclaw keela',
-    webPreferences: {
-      preload: join(__dirname, '..', 'preload', 'preload.js'),
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-    },
-  });
-  window = created;
-  created.once('ready-to-show', () => {
-    created.show();
-  });
-  created.on('closed', () => {
-    if (window === created) window = null;
-  });
-  created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  created.webContents.on('will-navigate', (event) => {
-    event.preventDefault();
-  });
-  void created.loadFile(join(__dirname, '..', 'web', 'renderer', 'index.html'));
+function browserUserAgent(fallback: string): string {
+  const platform = /^Mozilla\/5\.0 \(([^)]+)\)/.exec(fallback)?.[1] ?? 'Macintosh; Intel Mac OS X 10_15_7';
+  const major = process.versions.chrome.split('.')[0] ?? '';
+  return `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
 }
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (window === null) return;
-    if (window.isMinimized()) window.restore();
-    window.focus();
+  let shell: BrowserShell | undefined;
+  const waiting = process.argv.slice(1).filter(isLink);
+  const openLink = (url: string): void => {
+    if (shell === undefined) waiting.push(url);
+    else shell.openLink(url);
+  };
+  app.userAgentFallback = browserUserAgent(app.userAgentFallback);
+
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    openLink(url);
+  });
+  app.on('open-file', (event, path) => {
+    event.preventDefault();
+    openLink(pathToFileURL(path).href);
+  });
+  app.on('second-instance', (_event, argv) => {
+    const links = argv.slice(1).filter(isLink);
+    for (const link of links) openLink(link);
+    if (links.length === 0) (shell?.current() ?? shell?.open())?.focus();
   });
 
   app.on('window-all-closed', () => {
@@ -55,8 +55,29 @@ if (!app.requestSingleInstanceLock()) {
 
   void app.whenReady().then(() => {
     if (!app.isPackaged) app.dock?.setIcon(join(__dirname, '..', '..', 'resources', 'icon.png'));
-    const bridge = new CodexBridge(app.getPath('userData'));
-    const cleanups = [registerCodexSharing(bridge), registerAgentBrowser(bridge)];
+    app.setAboutPanelOptions({ applicationName: APP_NAME });
+    const userData = app.getPath('userData');
+    const browser = new BrowserShell(
+      new Library(join(userData, 'library.json')),
+      new Permissions(join(userData, 'permissions.json')),
+      new SessionStore(join(userData, 'session.json')),
+    );
+    app.on('before-quit', () => {
+      browser.freeze();
+    });
+    shell = browser;
+    const showMenu = (): void => {
+      Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(browser)));
+    };
+    const bridge = new CodexBridge(userData);
+    const agent = registerAgentBrowser(bridge, browser, showMenu);
+    browser.agent = agent.controls;
+    browser.library.onChange(showMenu);
+    browser.extensions.onChange(showMenu);
+    app.on('did-become-active', showMenu);
+    showMenu();
+
+    const cleanups = [registerCodexSharing(bridge, () => Promise.resolve(new BackgroundPages())), agent.finish];
     app.once('will-quit', (event) => {
       const pending = cleanups.map((cleanup) => cleanup()).filter((work) => work !== undefined);
       if (pending.length === 0) return;
@@ -66,10 +87,15 @@ if (!app.requestSingleInstanceLock()) {
         app.exit(0);
       });
     });
-    createWindow();
+    let started = false;
+    void browser.extensions.start().then(() => {
+      started = true;
+      if (!browser.restore() && waiting.length === 0) browser.open();
+      for (const link of waiting.splice(0)) browser.openLink(link);
+    });
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      if (started && browser.count() === 0) browser.open();
     });
   });
 }

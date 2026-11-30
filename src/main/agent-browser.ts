@@ -1,10 +1,16 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentBrowserState } from '../shared/api';
-import type { AgentChrome } from './agent-chrome';
 import { AgentGateway } from './agent-gateway';
+import type { ChromeTransport } from './chrome-transport';
 import type { BridgeRoute } from './codex-bridge';
 import { writePrivateFile } from './private-file';
+
+export interface AgentChrome {
+  readonly transport: ChromeTransport;
+  exited: Promise<void>;
+  stop(): Promise<void>;
+}
 
 const WAIT_MS = 25_000;
 
@@ -30,7 +36,6 @@ export class AgentBrowser {
     this.connectionFile = join(userData, 'agent-browser.json');
   }
 
-  // True while Chrome is open, opening or closing.
   get busy(): boolean {
     return this.running !== undefined || this.changes > 0;
   }

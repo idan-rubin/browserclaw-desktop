@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { AgentBrowser } from '../src/main/agent-browser';
-import type { AgentChrome } from '../src/main/agent-chrome';
+import type { AgentChrome } from '../src/main/agent-browser';
 import type { AgentBrowserState } from '../src/shared/api';
 import { eventually } from './eventually';
 import { fakeChrome, handshake, openSocket, request } from './fake-chrome';
@@ -42,7 +42,6 @@ async function fixture(t: TestContext, userData?: string): Promise<Fixture> {
     const launched = { stopped: false, quit };
     launches.push(launched);
     return Promise.resolve({
-      pid: process.pid,
       transport: upstream.transport,
       exited,
       stop: () => {

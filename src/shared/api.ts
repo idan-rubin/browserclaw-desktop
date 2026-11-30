@@ -18,3 +18,64 @@ export interface KeelaApi {
   handBack(): Promise<AgentBrowserState>;
   onAgentBrowserState(listener: (state: AgentBrowserState) => void): void;
 }
+
+export interface TabState {
+  id: number;
+  title: string;
+  favicon?: string;
+  loading: boolean;
+}
+
+export interface WindowFrame {
+  width: number;
+  radius: number;
+}
+
+export interface FindState {
+  current: number;
+  total: number;
+}
+
+export interface WindowState {
+  agent: boolean;
+  mac: boolean;
+  fullscreen: boolean;
+  frame: WindowFrame;
+  find?: FindState;
+  tabs: TabState[];
+  activeId: number;
+  activeContentsId: number;
+  address: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  loading: boolean;
+  bookmarkable: boolean;
+  bookmarked: boolean;
+  agentBrowser: AgentBrowserState;
+}
+
+export type WindowCommand =
+  | { type: 'new-tab' }
+  | { type: 'select-tab'; id: number }
+  | { type: 'close-tab'; id: number }
+  | { type: 'move-tab'; id: number; index: number }
+  | { type: 'find'; text: string; forward: boolean; again: boolean }
+  | { type: 'close-find' }
+  | { type: 'navigate'; text: string }
+  | { type: 'back' }
+  | { type: 'forward' }
+  | { type: 'reload' }
+  | { type: 'stop' }
+  | { type: 'focus-page' }
+  | { type: 'toggle-bookmark' }
+  | { type: 'open-agents' }
+  | { type: 'take-control' }
+  | { type: 'hand-back' };
+
+export interface WindowApi {
+  getState(): Promise<WindowState>;
+  run(command: WindowCommand): void;
+  onState(listener: (state: WindowState) => void): void;
+  onFocusAddress(listener: () => void): void;
+  onFocusFind(listener: () => void): void;
+}
