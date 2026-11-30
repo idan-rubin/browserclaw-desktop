@@ -570,7 +570,10 @@ export class KeelaWindow {
     };
     contents.on('will-frame-navigate', (event) => {
       keepOut(event);
-      if (event.url === RETRY_URL && tab.failed !== undefined) this.load(tab, tab.failed);
+      const asker = event.initiator;
+      if (event.url !== RETRY_URL || !event.isMainFrame || asker === null || asker === undefined) return;
+      if (asker !== contents.mainFrame || !asker.url.startsWith(ERROR_URL)) return;
+      if (tab.failed !== undefined && isWeb(tab.failed)) this.load(tab, tab.failed);
     });
     contents.on('will-redirect', keepOut);
     contents.setWindowOpenHandler((details) => this.opening(tab, details));
