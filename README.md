@@ -42,15 +42,15 @@ Not built yet:
 - **Every extension.** Electron lacks some of the extension features Chrome has, so an extension that depends on them can fail. Installed extensions run in personal browsing windows. Manifest V3 extensions can use Chromium’s scripting API. The legacy `tabs.insertCSS` API is disabled because the extension bridge cannot bind it to the authorized document. Cookie access requires a host grant that covers every port on that host.
 - **Location on a packaged Mac build.** keela asks per site and passes an allowed request to macOS. Getting a position back has not been checked on a packaged build.
 - **More agents.** Claude Code and Cursor.
-- **Releases.** Published downloads, auto-update, Intel Macs and Windows.
+- **Releases.** Auto-update, Intel Macs and Windows.
 
 ## Try it
 
-There are no releases yet. Every run of the [CI workflow](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml) on `main` uploads an Apple Silicon build as the `browserclaw-mac-arm64` artifact (GitHub sign-in required to download).
+Download the dmg from the [latest release](https://github.com/idan-rubin/browserclaw-desktop/releases/latest), open it and drag keela to Applications. Releases are signed with a Developer ID certificate and notarized by Apple, so the app opens on a double-click.
 
-You need an Apple Silicon Mac, the Codex CLI and Node.js 22 or later, which Codex uses to start keela’s tool. To let Codex act in the agent window, you also need npm and the browserclaw library in the project that runs the script.
+You need an Apple Silicon Mac with macOS 13 or later, the Codex CLI and Node.js 22 or later, which Codex uses to start keela’s tool. To let Codex act in the agent window, you also need npm and the browserclaw library in the project that runs the script.
 
-The build is ad-hoc signed for now, so macOS will not open a downloaded copy on a double-click. After moving the app to Applications, either allow it under System Settings → Privacy & Security → Open Anyway, or run:
+For the newest code, every run of the [CI workflow](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml) on `main` uploads a build as the `browserclaw-mac-arm64` artifact (GitHub sign-in required to download). Those builds are ad-hoc signed, so macOS will not open a downloaded copy on a double-click. After moving the app to Applications, either allow it under System Settings → Privacy & Security → Open Anyway, or run:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/keela.app
