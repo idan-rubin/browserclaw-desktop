@@ -1,0 +1,7 @@
+extends: electron-builder.adhoc.yml
+directories:
+  output: release/e2e
+electronFuses:
+  enableNodeCliInspectArguments: true
+mac:
+  target: dir

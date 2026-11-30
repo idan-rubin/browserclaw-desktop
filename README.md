@@ -60,11 +60,13 @@ xattr -dr com.apple.quarantine /Applications/keela.app
 
 Everything that connects Codex lives on one page inside keela. Open it with the sparkle button at the right end of the toolbar, or with **Agents…** (⌘,) in the app menu.
 
+Under **Connect Codex**, copy the setup command and run it in Terminal with Node.js 22 or later installed. If your previous setup command used `ELECTRON_RUN_AS_NODE=1`, copy and run the new command to replace the old registration. Start a new Codex session after setup or migration.
+
 <img src="./docs/screenshots/keela-agents.png" width="760" alt="The Agents page in a keela tab, with sections for connecting Codex, sharing a page and letting Codex act in a browser" />
 
 ## Let Codex act in a browser
 
-1. On the Agents page, copy the Codex setup command and run it once in your terminal. Start a new Codex session so it loads the tool. In the project where you will start Codex, run `npm install browserclaw` so a Node.js script in that project can import the library.
+1. Connect Codex on the Agents page. In the project where you will start Codex, run `npm install browserclaw` so a Node.js script in that project can import the library.
 2. Choose **Open agent browser** on the Agents page, or **File → Open Agent Window** (⇧⌘N). keela opens the agent window. It starts with an empty tab and a separate profile. Choose **Take control** to sign in to a site you want the agent to use. That sign-in persists the next time you open the agent window.
 3. When the page is ready, choose **Hand back** if you took control. Start Codex with local network access, then ask it, for example, “Use the browserclaw keela browser to add the report to my reading list.”
 
@@ -82,7 +84,7 @@ Everything that connects Codex lives on one page inside keela. Open it with the 
 Open the page in keela and sign in to the site as usual.
 
 1. With that page in front, open keela's Agents page. **Share a page with Codex** starts with the address of the page you came from. Check it, or enter the full URL of another report or page, and choose **Share page**. Pick a page whose visible text you want to send to Codex.
-2. Run the Codex setup command once if you have not already, and start a new Codex session.
+2. Follow **Connect Codex** on the Agents page to register or update the tool.
 3. Ask Codex, for example, “Read my shared report with browserclaw keela and tell me the invoice total.” You can keep working in your tabs. **Stop sharing** or quit keela to end access.
 
 Each read requires the approved document URL, including its query and fragment. Share the final address if the page redirects. keela loads the page out of sight, with the sign-ins you have in keela, and closes it afterwards. That page cannot open windows, show dialogs, download files or use your camera, microphone or notifications. Unsaved edits in an already-open tab are outside the reader. The tool returns the page title and a bounded amount of visible text.
@@ -115,10 +117,13 @@ The end-to-end tests launch the real app and drive Codex through a local model f
 - `npm run test:codex` signs in to a local site in a keela tab, shares its report and has Codex read it while a simulated person keeps typing in another tab.
 - `npm run test:agent` opens the agent window, uses a BrowserClaw script to place an order, then takes control while a simulated person signs in. It checks that work already started in the page can finish, the old script loses access, and a fresh connection resumes on the same page. It also has a page open two tabs and checks that the one at a refused address is never requested. The test checks captured Codex inputs and script output for the password and connection tokens.
 
-On Linux, run them under a display: `xvfb-run -a npm run test:agent`. To test a packaged build, make an ad-hoc one with `npm run dist:dir` and point them at the binary:
+On Linux, run the tests under a display with `xvfb-run -a npm run test:agent`. On macOS, build the app with the inspector enabled for Playwright and run both packaged tests.
 
 ```bash
-BROWSERCLAW_KEELA_EXECUTABLE="$PWD/release/mac-arm64/keela.app/Contents/MacOS/keela" npm run test:agent
+npm run dist:test
+export BROWSERCLAW_KEELA_EXECUTABLE="$PWD/release/e2e/mac-arm64/keela.app/Contents/MacOS/keela"
+npm run test:codex
+npm run test:agent
 ```
 
 CI runs all of this on Linux. On macOS it runs the unit tests, builds the app, verifies its signature, and runs both end-to-end tests against the packaged app. There the agent in `test:agent` runs inside Codex's sandbox with the network setting shown above.
@@ -140,7 +145,7 @@ APPLE_API_KEY_ID=XXXXXXXXXX
 APPLE_API_ISSUER=00000000-0000-0000-0000-000000000000
 ```
 
-No packaged build can be started as plain Node.js, and all of them ignore `NODE_OPTIONS`. The release build also ignores the inspector arguments, so the end-to-end tests need an ad-hoc build.
+All packaged builds disable Electron’s Node.js mode and ignore `NODE_OPTIONS`. The Node inspector is disabled in `dist:mac`, `dist:dir` and `dist:mac:release`. Only `dist:test` enables it. CI keeps its `release/e2e/mac-arm64/keela.app` out of user downloads.
 
 ## How the pieces talk
 

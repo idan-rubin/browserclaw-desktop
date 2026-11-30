@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,17 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { ElectronApplication, Page } from 'playwright-core';
 import { callKeelaTool } from './codex-model';
 import { checkExtensionPermissions } from './extension-policy-e2e';
-import { close, launchKeela, listen, openAgentsPage, pageAt, registerWithCodex, toolbar } from './harness';
+import {
+  close,
+  codexCli,
+  exec,
+  launchKeela,
+  listen,
+  openAgentsPage,
+  pageAt,
+  registerWithCodex,
+  toolbar,
+} from './harness';
 
 const editorHtml = `<!doctype html><title>My editor</title><label>Draft <textarea id="draft"></textarea></label>
 <script>
@@ -117,7 +127,15 @@ async function main(): Promise<void> {
     assert.equal(editor.url(), base + '/editor');
     const agents = await openAgentsPage(app);
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
+    // Model an upgrade from an installation whose Electron executable is gone.
+    const legacy = [join(temp, 'old-keela'), 'codex-mcp.cjs', '--user-data', keelaData];
+    await exec(codexCli, ['mcp', 'add', 'browserclaw_keela', '--env', 'ELECTRON_RUN_AS_NODE=1', '--', ...legacy], {
+      cwd,
+      env: { PATH: process.env.PATH, CODEX_HOME: codexHome },
+      timeout: 30_000,
+    });
     await registerWithCodex(app, agents, codexHome, cwd, keelaData);
+    assert.doesNotMatch(readFileSync(join(codexHome, 'config.toml'), 'utf8'), /ELECTRON_RUN_AS_NODE/);
     await agents.locator('#shared-url').fill(base + '/report');
     await agents.locator('#share-page').click();
     await agents.locator('#stop-sharing').waitFor();
