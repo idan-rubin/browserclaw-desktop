@@ -6,6 +6,7 @@ release/
 
 .env
 .env*.local
+electron-builder.env
 
 .DS_Store
 Thumbs.db
