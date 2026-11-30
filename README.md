@@ -5,7 +5,7 @@
 
 A web browser with a window for your agent. You browse in keela. The coding agent you already use works in a second keela window, and you can take that window over at any moment. Mac first.
 
-<img src="./docs/screenshots/keela.png" width="760" alt="A keela browser window with three tabs, the address bar and a Wikipedia article" />
+<img src="./docs/screenshots/keela.png" width="760" alt="A keela browser window with three tabs, the address bar, an extension’s button in the toolbar and a Wikipedia article" />
 
 keela has tabs, an address bar, bookmarks, history and the usual browser menus. When you want an agent to do something on the web, keela opens an agent window: a browser window of its own, framed and labelled so you can tell it apart, where the agent clicks and types.
 
