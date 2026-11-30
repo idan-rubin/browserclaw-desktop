@@ -42,7 +42,7 @@ Not built yet:
 - **Every extension.** Electron lacks some of the extension features Chrome has, so an extension that depends on them can fail. Installed extensions run in personal browsing windows. Manifest V3 extensions can use Chromium’s scripting API. The legacy `tabs.insertCSS` API is disabled because the extension bridge cannot bind it to the authorized document. Cookie access requires a host grant that covers every port on that host.
 - **Location on a packaged Mac build.** keela asks per site and passes an allowed request to macOS. Getting a position back has not been checked on a packaged build.
 - **More agents.** Claude Code and Cursor.
-- **Releases.** Developer ID signing, notarization, auto-update, Intel Macs and Windows.
+- **Releases.** Published downloads, auto-update, Intel Macs and Windows.
 
 ## Try it
 
@@ -126,7 +126,18 @@ CI runs all of this on Linux. On macOS it runs the unit tests, builds the app, v
 ## Package
 
 ```bash
-npm run dist:mac   # release/keela-<version>-arm64.dmg and .zip
+npm run dist:mac           # ad-hoc signed: release/keela-<version>-arm64.dmg and .zip
+npm run dist:mac:release   # the same, signed with Developer ID and notarized by Apple
+```
+
+`dist:mac:release` makes the build to hand to other people: macOS opens it on a double-click. It needs a Developer ID Application certificate and an App Store Connect API key, and fails without the certificate. It reads them from the environment, or from an untracked `electron-builder.env` file in the project folder:
+
+```bash
+CSC_LINK=/path/to/developer-id.p12
+CSC_KEY_PASSWORD=the-p12-password
+APPLE_API_KEY=/path/to/AuthKey_XXXXXXXXXX.p8
+APPLE_API_KEY_ID=XXXXXXXXXX
+APPLE_API_ISSUER=00000000-0000-0000-0000-000000000000
 ```
 
 ## How the pieces talk

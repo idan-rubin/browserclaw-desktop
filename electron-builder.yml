@@ -25,7 +25,9 @@ mac:
       arch: [arm64]
     - target: zip
       arch: [arm64]
-  identity: '-'
+  type: distribution
+  entitlements: resources/entitlements.mac.plist
+  entitlementsInherit: resources/entitlements.mac.inherit.plist
   protocols:
     - name: Web page
       schemes: [http, https]
@@ -40,8 +42,6 @@ mac:
     NSMicrophoneUsageDescription: A website you opened in keela wants to use the microphone.
     NSLocationUsageDescription: A website you opened in keela wants to know your location.
     NSLocationWhenInUseUsageDescription: A website you opened in keela wants to know your location.
-  hardenedRuntime: false
-  notarize: false
 linux:
   target:
     - target: dir
