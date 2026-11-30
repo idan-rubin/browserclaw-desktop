@@ -6,6 +6,7 @@ import { message, messageName } from '../extension-access';
 export const EXTENSION_ID = /^[a-p]{32}$/;
 const LOCALE = /^[A-Za-z_]+$/;
 const OLDEST_MANIFEST = 3;
+const REMOVAL = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
 
 export interface Manifest {
   name?: unknown;
@@ -42,7 +43,7 @@ async function displayName(folder: string, manifest: Manifest): Promise<string> 
 export class ExtensionPackages {
   readonly installed: string;
   private readonly staging: string;
-  private readonly busy = new Set<string>();
+  private readonly queue = new Map<string, Promise<void>>();
 
   constructor(userData: string) {
     this.installed = join(userData, 'Extensions');
@@ -50,11 +51,25 @@ export class ExtensionPackages {
   }
 
   clearStaging(): Promise<void> {
-    return rm(this.staging, { recursive: true, force: true });
+    return rm(this.staging, REMOVAL);
   }
 
   isBusy(id: string): boolean {
-    return this.busy.has(id);
+    return this.queue.has(id);
+  }
+
+  async exclusively<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.queue.get(id) ?? Promise.resolve()).then(work);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.queue.set(id, settled);
+    try {
+      return await run;
+    } finally {
+      if (this.queue.get(id) === settled) this.queue.delete(id);
+    }
   }
 
   isStoreInstall(extension: { id: string; path: string }): boolean {
@@ -62,35 +77,40 @@ export class ExtensionPackages {
   }
 
   async staged<T>(id: string, use: (staged: Staged | undefined) => Promise<T>): Promise<T> {
-    if (!EXTENSION_ID.test(id) || this.busy.has(id)) throw new Error('This extension cannot be fetched right now.');
-    this.busy.add(id);
-    const home = join(this.staging, id);
-    try {
-      await rm(home, { recursive: true, force: true });
-      const path = await downloadExtension(id, this.staging);
-      if (dirname(path) !== home) throw new Error('The extension unpacked outside its own folder.');
-      const manifest = (await json(join(path, 'manifest.json'))) as Manifest | undefined;
-      if (typeof manifest?.manifest_version !== 'number' || manifest.manifest_version < OLDEST_MANIFEST) {
-        return await use(undefined);
+    if (!EXTENSION_ID.test(id) || this.isBusy(id)) throw new Error('This extension cannot be fetched right now.');
+    return this.exclusively(id, async () => {
+      const home = join(this.staging, id);
+      try {
+        await rm(home, REMOVAL);
+        const path = await downloadExtension(id, this.staging);
+        if (dirname(path) !== home) throw new Error('The extension unpacked outside its own folder.');
+        const manifest = (await json(join(path, 'manifest.json'))) as Manifest | undefined;
+        if (typeof manifest?.manifest_version !== 'number' || manifest.manifest_version < OLDEST_MANIFEST) {
+          return await use(undefined);
+        }
+        return await use({ path, manifest, name: await displayName(path, manifest) });
+      } finally {
+        await rm(home, REMOVAL);
       }
-      return await use({ path, manifest, name: await displayName(path, manifest) });
-    } finally {
-      await rm(home, { recursive: true, force: true });
-      this.busy.delete(id);
-    }
+    });
   }
 
   async adopt(id: string, staged: Staged): Promise<string> {
     const home = join(this.installed, id, basename(staged.path));
     await mkdir(dirname(home), { recursive: true });
-    await rm(home, { recursive: true, force: true });
+    await rm(home, REMOVAL);
     await rename(staged.path, home);
     return home;
   }
 
+  remove(id: string): Promise<void> {
+    if (!EXTENSION_ID.test(id)) throw new Error('That is not an extension.');
+    return rm(join(this.installed, id), REMOVAL);
+  }
+
   async discard(home: string): Promise<void> {
     if (dirname(dirname(home)) !== this.installed) throw new Error('That folder does not hold an extension.');
-    await rm(home, { recursive: true, force: true });
+    await rm(home, REMOVAL);
     await rmdir(dirname(home)).catch(() => undefined);
   }
 }

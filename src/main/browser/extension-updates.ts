@@ -46,6 +46,8 @@ export class ExtensionUpdates {
         this.wait(id, version);
         return;
       }
+      const still = this.browsing.extensions.getExtension(id);
+      if (still?.path !== current.path || still.version !== current.version) return;
       await this.swap(current, await this.packages.adopt(id, staged));
       this.forget(id);
     });

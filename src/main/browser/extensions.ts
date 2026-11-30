@@ -1,7 +1,14 @@
 import { app, dialog, session, webContents } from 'electron';
-import type { BaseWindow, ContextMenuParams, MessageBoxOptions, Session, WebContents, WebFrameMain } from 'electron';
+import type {
+  BaseWindow,
+  ContextMenuParams,
+  Extension,
+  MessageBoxOptions,
+  Session,
+  WebContents,
+  WebFrameMain,
+} from 'electron';
 import { ElectronChromeExtensions } from 'electron-chrome-extensions';
-import { uninstallExtension } from 'electron-chrome-web-store';
 import { setTimeout as delay } from 'node:timers/promises';
 import { describeAccess, describeIncrease } from '../extension-access';
 import { EXTENSION_ID, ExtensionPackages } from './extension-packages';
@@ -43,6 +50,7 @@ function ask(owner: BaseWindow | undefined, options: MessageBoxOptions): Promise
 export class Extensions {
   private readonly api: ElectronChromeExtensions;
   private readonly listeners = new Set<() => void>();
+  private readonly loaded = new Map<string, Extension>();
   private readonly packages = new ExtensionPackages(app.getPath('userData'));
   private readonly updates: ExtensionUpdates;
 
@@ -70,8 +78,15 @@ export class Extensions {
     const changed = (): void => {
       for (const listener of this.listeners) listener();
     };
-    browsing.extensions.on('extension-loaded', changed);
-    browsing.extensions.on('extension-unloaded', changed);
+    for (const extension of browsing.extensions.getAllExtensions()) this.loaded.set(extension.id, extension);
+    browsing.extensions.on('extension-loaded', (_event, extension) => {
+      this.loaded.set(extension.id, extension);
+      changed();
+    });
+    browsing.extensions.on('extension-unloaded', (_event, extension) => {
+      this.loaded.delete(extension.id);
+      changed();
+    });
     this.updates = new ExtensionUpdates(browsing, this.packages, changed);
   }
 
@@ -107,7 +122,7 @@ export class Extensions {
   }
 
   installed(): Installed[] {
-    return this.browsing.extensions.getAllExtensions().map((extension) => {
+    return [...this.loaded.values()].map((extension) => {
       const manifest = extension.manifest as Manifest;
       const page = manifest.options_ui?.page ?? manifest.options_page;
       return {
@@ -130,9 +145,13 @@ export class Extensions {
       cancelId: 1,
     });
     if (response !== 0) return false;
-    await uninstallExtension(extension.id, { session: this.browsing });
-    this.updates.forget(extension.id);
-    return true;
+    return this.packages.exclusively(extension.id, async () => {
+      if (this.browsing.extensions.getExtension(extension.id) === null) return false;
+      this.browsing.extensions.removeExtension(extension.id);
+      await this.packages.remove(extension.id);
+      this.updates.forget(extension.id);
+      return true;
+    });
   }
 
   update(id: string, owner: BaseWindow | undefined): Promise<void> {

@@ -3,6 +3,44 @@ const PORT = /:(?:\*|\d+)$/;
 const MESSAGE_NAME = /^__MSG_(\w+)__$/;
 const SITES_SHOWN = 6;
 const EVERY_SITE = '*';
+const ACCESS_KEYS = new Set([
+  'permissions',
+  'optional_permissions',
+  'host_permissions',
+  'optional_host_permissions',
+  'content_scripts',
+]);
+const PLAIN_KEYS = new Set([
+  'action',
+  'author',
+  'background',
+  'commands',
+  'content_security_policy',
+  'cross_origin_embedder_policy',
+  'cross_origin_opener_policy',
+  'declarative_net_request',
+  'default_locale',
+  'description',
+  'differential_fingerprint',
+  'homepage_url',
+  'icons',
+  'incognito',
+  'key',
+  'manifest_version',
+  'minimum_chrome_version',
+  'name',
+  'offline_enabled',
+  'options_page',
+  'options_ui',
+  'sandbox',
+  'short_name',
+  'side_panel',
+  'storage',
+  'update_url',
+  'version',
+  'version_name',
+  'web_accessible_resources',
+]);
 
 type Fields = Record<string, unknown>;
 
@@ -25,6 +63,17 @@ function site(pattern: string): string | undefined {
   return host === '' ? undefined : host;
 }
 
+function abilities(manifest: Fields): string[] {
+  return Object.entries(manifest).flatMap(([key, value]) => {
+    if (ACCESS_KEYS.has(key) || PLAIN_KEYS.has(key) || value === null || value === '' || value === false) return [];
+    if (key === 'devtools_page') return ['developer tools'];
+    if (key !== 'externally_connectable') return [key];
+    const { matches, ids } = fields(value);
+    const senders = [...strings(matches).map((pattern) => site(pattern) ?? pattern), ...strings(ids)];
+    return senders.length > 0 ? senders.map((sender) => `messages from ${sender}`) : [key];
+  });
+}
+
 function access(manifest: unknown): Access {
   const { permissions, optional_permissions, host_permissions, optional_host_permissions, content_scripts } =
     fields(manifest);
@@ -38,7 +87,7 @@ function access(manifest: unknown): Access {
       ...named.flatMap((name) => site(name) ?? []),
       ...patterns.map((pattern) => site(pattern) ?? pattern),
     ]),
-    features: new Set(named.filter((name) => site(name) === undefined)),
+    features: new Set([...named.filter((name) => site(name) === undefined), ...abilities(fields(manifest))]),
   };
 }
 

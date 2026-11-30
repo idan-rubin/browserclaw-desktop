@@ -61,6 +61,52 @@ void test('lists the browser features an extension asks for, now or later', () =
   );
 });
 
+void test('counts what an extension gains from the rest of its manifest', () => {
+  const plain = {
+    manifest_version: 3,
+    name: 'Reader',
+    version: '1.0',
+    action: { default_popup: 'popup.html' },
+    background: { service_worker: 'worker.js' },
+    content_security_policy: { extension_pages: "script-src 'self'" },
+    web_accessible_resources: [{ resources: ['page.js'], matches: ['<all_urls>'] }],
+    devtools_page: '',
+    externally_connectable: null,
+  };
+  assert.equal(describeAccess(plain), NOTHING);
+  assert.equal(describeAccess({ ...plain, devtools_page: 'devtools.html' }), 'It asks for: developer tools.');
+  assert.equal(
+    describeAccess({
+      permissions: ['storage'],
+      host_permissions: ['<all_urls>'],
+      externally_connectable: { matches: ['https://*.example.com/*'], ids: ['aaaabbbbccccddddeeeeffffgggghhhh'] },
+      chrome_url_overrides: { newtab: 'tab.html' },
+    }),
+    `${EVERYWHERE}\nIt also asks for: storage, messages from *.example.com, ` +
+      'messages from aaaabbbbccccddddeeeeffffgggghhhh, chrome_url_overrides.',
+  );
+  assert.equal(describeAccess({ externally_connectable: {} }), 'It asks for: externally_connectable.');
+  assert.equal(
+    describeAccess({ externally_connectable: { matches: ['somewhere odd'] } }),
+    'It asks for: messages from somewhere odd.',
+  );
+
+  const everywhere = { permissions: ['storage'], host_permissions: ['<all_urls>'] };
+  assert.equal(asksForMore(everywhere, { ...everywhere, devtools_page: 'devtools.html' }), true);
+  assert.equal(
+    describeIncrease(everywhere, { ...everywhere, devtools_page: 'devtools.html' }),
+    'It would also ask for: developer tools.',
+  );
+  assert.equal(asksForMore(everywhere, { ...everywhere, something_new: { enabled: true } }), true);
+  assert.equal(asksForMore(everywhere, { ...everywhere, ...plain }), false);
+  const listening = { externally_connectable: { matches: ['https://app.example.com/*'] } };
+  assert.equal(asksForMore(listening, listening), false);
+  assert.equal(
+    describeIncrease(listening, { externally_connectable: { matches: ['https://*.example.net/*'] } }),
+    'It would also ask for: messages from *.example.net.',
+  );
+});
+
 void test('says so when an extension asks for nothing', () => {
   assert.equal(describeAccess({}), NOTHING);
   assert.equal(describeAccess({ permissions: 'storage', content_scripts: 'everything' }), NOTHING);
