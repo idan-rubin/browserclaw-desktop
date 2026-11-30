@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ElectronApplication, Page } from 'playwright-core';
 import { callKeelaTool } from './codex-model';
+import { checkExtensionPermissions } from './extension-policy-e2e';
 import { close, launchKeela, listen, openAgentsPage, pageAt, registerWithCodex, toolbar } from './harness';
 
 const editorHtml = `<!doctype html><title>My editor</title><label>Draft <textarea id="draft"></textarea></label>
@@ -20,6 +21,8 @@ const editorHtml = `<!doctype html><title>My editor</title><label>Draft <textare
 function fixture() {
   const cookie = `fixture_session=${randomBytes(20).toString('hex')}`;
   const reportText = `Approved report ${randomBytes(12).toString('hex')}`;
+  const maskedText = `Masked fixture ${randomBytes(12).toString('hex')}`;
+  const blurredText = `Blurred fixture ${randomBytes(12).toString('hex')}`;
   const events = new EventEmitter();
   const visit = once(events, 'visit');
   const release = once(events, 'release');
@@ -28,11 +31,15 @@ function fixture() {
       res.writeHead(303, { 'set-cookie': `${cookie}; Path=/; HttpOnly; SameSite=Strict`, location: '/editor' }).end();
     } else if (req.url === '/editor') {
       res.writeHead(200, { 'content-type': 'text/html' }).end(editorHtml);
+    } else if (req.url === '/moved-report') {
+      res.writeHead(302, { location: '/report' }).end();
     } else if (req.url === '/report' && req.headers.cookie?.split('; ').includes(cookie) === true) {
       events.emit('visit');
       void release.then(() => {
         res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
-        res.end(`<!doctype html><title>Quarterly report</title><main>Loading…</main><script>
+        res.end(`<!doctype html><title>Quarterly report</title><main>Loading…</main>
+<span style="-webkit-text-security:disc">${maskedText}</span>
+<section style="filter:blur(8px)"><span>${blurredText}</span></section><script>
 alert('This report wants your attention.');
 requestAnimationFrame(() => setTimeout(() => { document.querySelector('main').textContent = ${JSON.stringify(reportText)}; }, 300));
 </script>`);
@@ -46,6 +53,8 @@ requestAnimationFrame(() => setTimeout(() => { document.querySelector('main').te
   return {
     server,
     reportText,
+    maskedText,
+    blurredText,
     visit,
     release: () => {
       events.emit('release');
@@ -135,6 +144,12 @@ async function main(): Promise<void> {
         output.includes(site.reportText),
         `Codex received a result without the signed-in report marker: ${output.slice(0, 800)}`,
       );
+      for (const masked of [site.maskedText, site.blurredText]) {
+        assert.ok(
+          !modelInput.some((input) => input.includes(masked)) && !output.includes(masked),
+          'The shared text included a visually masked fixture value.',
+        );
+      }
     });
     try {
       await Promise.race([
@@ -167,6 +182,19 @@ async function main(): Promise<void> {
     await agents.locator('#stop-sharing').click();
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
     assert.ok(!editor.isClosed(), 'Stopping sharing must leave the editor tab open.');
+    await agents.locator('#shared-url').fill(base + '/moved-report');
+    await agents.locator('#share-page').click();
+    await agents.locator('#stop-sharing').waitFor();
+    const moved = await callKeelaTool({
+      codexHome,
+      cwd,
+      tool: 'read_shared_page',
+      prompt: 'Read the shared page.',
+    });
+    assert.ok(!moved.output.includes(site.reportText), 'The reader returned text from a different document.');
+    assert.match(moved.output, /could not read the shared page/);
+    await agents.locator('#stop-sharing').click();
+    await checkExtensionPermissions(app, temp, base);
     console.log('PASS: Codex read the signed-in report in keela while the editor tab kept focus, text and selection.');
   } finally {
     site.release();

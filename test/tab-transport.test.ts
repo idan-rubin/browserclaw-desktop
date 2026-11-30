@@ -4,6 +4,7 @@ import { MAX_CDP_MESSAGE_BYTES } from '../src/main/chrome-transport';
 import type { ChromeSession } from '../src/main/chrome-transport';
 import { TabTransport } from '../src/main/tab-transport';
 import type { PageGuard } from '../src/main/tab-transport';
+import { guardPopupRequests, waitForPopupGuard } from '../src/main/popup-guard';
 import { eventually } from './eventually';
 
 type Message = Record<string, unknown>;
@@ -100,17 +101,20 @@ const DOCUMENTS = { patterns: [{ urlPattern: '*', resourceType: 'Document', requ
 const PAUSING = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
 
 function guard() {
-  const sent: { method: string; params: Message | undefined }[] = [];
-  let emit: (method: string, params: unknown) => void = () => undefined;
+  let notify: (params: Message) => void = () => undefined;
+  let installed = false;
   let closed = 0;
-  let broken = false;
+  const decisions: { method: string; params: Message }[] = [];
   const link: PageGuard = {
-    send(method, params) {
-      sent.push({ method, params });
-      return broken ? Promise.reject(new Error('The tab is gone.')) : Promise.resolve({});
+    onRequest(listener) {
+      installed = true;
+      notify = listener;
     },
-    onEvent(listener) {
-      emit = listener;
+    decide(requestId, allowed) {
+      decisions.push({
+        method: allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest',
+        params: allowed ? { requestId } : { requestId, errorReason: 'Aborted' },
+      });
     },
     close() {
       closed++;
@@ -118,18 +122,15 @@ function guard() {
   };
   return {
     link,
-    sent,
     closed: () => closed,
-    breakDown: () => {
-      broken = true;
-    },
-    emit: (method: string, params: unknown) => {
-      emit(method, params);
+    installed: () => installed,
+    notify: (params: Message) => {
+      notify(params);
     },
     pause: (requestId: string, more: Message = {}) => {
-      emit('Fetch.requestPaused', { requestId, frameId: 'POPUP', request: { url: 'https://example.org/' }, ...more });
+      notify({ requestId, frameId: 'POPUP', request: { url: 'https://example.org/' }, ...more });
     },
-    answers: () => sent.slice(1),
+    answers: () => decisions,
   };
 }
 
@@ -340,59 +341,216 @@ void test('keeps the cookie jar of the shared profile away from the agent', asyn
   assert.deepEqual((await agent.call('Network.enable', {}, 'S1')).result, { ran: 'Network.enable' });
 });
 
-void test('screens the commands a client wraps for a frame or worker', async () => {
-  const { transport, sent } = chrome();
-  const agent = await client(transport);
-  await agent.call('Target.setAutoAttach', { autoAttach: true, flatten: true });
-  const wrap = (method: string, params?: Message): Message => ({
+void test('screens commands and events on both flattened and nested sessions', async () => {
+  const { transport, sent, emit } = chrome();
+  const agent = await client(transport, 'TAB1');
+  const child = (sessionId: string) => ({ sessionId, targetInfo: { type: 'iframe', url: 'https://example.org/' } });
+  emit('Target.attachedToTarget', child('CHILD'), 'S1');
+  const nestedEvent = (method: string, params: Message) => ({
     sessionId: 'CHILD',
-    message: JSON.stringify({ id: 7, method, ...(params !== undefined ? { params } : {}) }),
+    message: JSON.stringify({ method, params }),
   });
-  const before = sent.length;
-
+  emit('Target.receivedMessageFromTarget', nestedEvent('Target.attachedToTarget', child('FRAME')), 'S1');
+  const wrap = (sessionId: string, method: string, params: Message = {}) => ({
+    sessionId,
+    message: JSON.stringify({ id: 7, method, params }),
+  });
   for (const method of [
     'Network.getAllCookies',
-    'Storage.getCookies',
-    'Page.setDownloadBehavior',
-    'Browser.close',
-    'Target.attachToTarget',
-    'Target.getTargets',
+    'DOM.setFileInputFiles',
+    'IO.read',
+    'Network.loadNetworkResource',
+    'Fetch.fulfillRequest',
+    'Network.setExtraHTTPHeaders',
+    'Debugger.enable',
     'Target.createTarget',
+    'Tracing.start',
   ]) {
     const refused = { code: -32601, message: `'${method}' wasn't found` };
-    assert.deepEqual((await agent.call('Target.sendMessageToTarget', wrap(method), 'S1')).error, refused);
     assert.deepEqual(
-      (await agent.call('Target.sendMessageToTarget', wrap('Target.sendMessageToTarget', wrap(method)), 'S1')).error,
+      (await agent.call(method, {}, 'CHILD')).error,
+      method === 'Target.createTarget' ? undefined : refused,
+    );
+    assert.deepEqual((await agent.call('Target.sendMessageToTarget', wrap('CHILD', method))).error, refused);
+    assert.deepEqual(
+      (
+        await agent.call(
+          'Target.sendMessageToTarget',
+          wrap('CHILD', 'Target.sendMessageToTarget', wrap('FRAME', method)),
+        )
+      ).error,
       refused,
     );
   }
-  for (const message of [undefined, 7, 'not a command', '[]', '{"id":1}', '{"method":7}']) {
-    assert.deepEqual((await agent.call('Target.sendMessageToTarget', { sessionId: 'CHILD', message }, 'S1')).error, {
-      code: -32602,
-      message: 'The message for the target must hold one command.',
-    });
+  for (const message of [undefined, '[]', 'not json', '{}']) {
+    assert.equal(
+      ((await agent.call('Target.sendMessageToTarget', { sessionId: 'CHILD', message })).error as Message).code,
+      -32602,
+    );
   }
-  assert.equal(sent.length, before);
+  const twice = '{"id":7,"method":"BAD","method":"Page.enable"}';
+  await agent.call('Target.sendMessageToTarget', { sessionId: 'CHILD', message: twice });
+  assert.deepEqual(sent.at(-1)?.params, wrap('CHILD', 'Page.enable'));
+  assert.deepEqual(
+    (
+      await agent.call(
+        'Target.sendMessageToTarget',
+        wrap('CHILD', 'Target.sendMessageToTarget', wrap('FRAME', 'Runtime.evaluate')),
+      )
+    ).result,
+    { ran: 'Target.sendMessageToTarget' },
+  );
+  const unknown = { code: -32001, message: 'Session not found.' };
+  assert.deepEqual(
+    (await agent.call('Target.sendMessageToTarget', wrap('STRANGER', 'Runtime.evaluate'))).error,
+    unknown,
+  );
+  assert.deepEqual(
+    (
+      await agent.call('Target.sendMessageToTarget', {
+        sessionId: 'CHILD',
+        message: '{"id":3,"method":"Page.enable","sessionId":"OTHER"}',
+      })
+    ).error,
+    unknown,
+  );
+  assert.deepEqual((await agent.call('Target.detachFromTarget', { sessionId: 'FRAME' })).error, unknown);
+  assert.deepEqual((await agent.call('Target.detachFromTarget', { sessionId: 'CHILD' })).result, {
+    ran: 'Target.detachFromTarget',
+  });
+  emit('Target.detachedFromTarget', { sessionId: 'FRAME' }, 'S1');
+  emit('Target.receivedMessageFromTarget', { sessionId: 'STRANGER', message: '{}' }, 'S1');
+  emit('Target.receivedMessageFromTarget', { sessionId: 'CHILD', message: '{"id":4,"result":{}}' }, 'S1');
+  assert.deepEqual(agent.events('Target.receivedMessageFromTarget').at(-1)?.params, {
+    sessionId: 'CHILD',
+    message: '{"id":4,"result":{}}',
+  });
+  for (const targetInfo of [
+    null,
+    { type: 'service_worker' },
+    { type: 'page', targetId: 'UNKNOWN' },
+    { type: 'iframe', url: 'chrome-extension://test/page' },
+  ]) {
+    emit('Target.attachedToTarget', { sessionId: 'BLOCKED', targetInfo }, 'S1');
+    assert.deepEqual((await agent.call('Runtime.enable', {}, 'BLOCKED')).error, unknown);
+  }
+  for (const info of [
+    { type: 'page', targetId: 'TAB2', url: 'about:blank' },
+    { type: 'worker', url: 'blob:https://example.org/id' },
+    { type: 'iframe', url: '' },
+  ]) {
+    emit('Target.attachedToTarget', { sessionId: 'OK', targetInfo: info }, 'S1');
+    assert.deepEqual((await agent.call('Runtime.enable', {}, 'OK')).result, { ran: 'Runtime.enable' });
+  }
+});
 
-  const twice = '{"id":7,"method":"Network.getAllCookies","method":"Page.enable","sessionId":"GRANDCHILD"}';
-  await agent.call('Target.sendMessageToTarget', { sessionId: 'CHILD', message: twice }, 'S1');
-  assert.deepEqual(sent.at(-1), {
-    method: 'Target.sendMessageToTarget',
-    params: { sessionId: 'CHILD', message: '{"id":7,"method":"Page.enable","sessionId":"GRANDCHILD","params":{}}' },
-    sessionId: 'S1',
+void test('permits web navigation and document decisions without accepting native resources or request overrides', async () => {
+  const { transport, sent, opened } = chrome();
+  const agent = await client(transport, 'TAB1');
+  for (const url of [
+    'file:///local.txt',
+    'chrome-extension://test/options.html',
+    'keela://app/index.html',
+    'devtools://tools',
+  ]) {
+    assert.notEqual((await agent.call('Target.createTarget', { url })).error, undefined);
+    assert.notEqual((await agent.call('Page.navigate', { url })).error, undefined);
+  }
+  assert.deepEqual(opened, []);
+  assert.notEqual((await agent.call('Page.navigate', {})).error, undefined);
+  assert.deepEqual((await agent.call('Page.navigate', { url: 'https://example.org/' })).result, {
+    ran: 'Page.navigate',
   });
+  await agent.call('Fetch.enable', DOCUMENTS);
+  assert.deepEqual(sent.at(-1)?.params, DOCUMENTS);
+  await agent.call('Fetch.continueRequest', {
+    requestId: 'one',
+    url: 'file:///local.txt',
+    headers: [{ name: 'Cookie', value: 'private' }],
+  });
+  assert.deepEqual(sent.at(-1)?.params, { requestId: 'one' });
+  await agent.call('Page.createIsolatedWorld', { frameId: 'F', grantUniveralAccess: true });
+  assert.deepEqual(sent.at(-1)?.params, { frameId: 'F', grantUniveralAccess: false });
+});
 
-  const inner = wrap('Target.sendMessageToTarget', wrap('Runtime.evaluate', { expression: '1' }));
-  await agent.call('Target.sendMessageToTarget', inner, 'S1');
-  const outer = JSON.parse(String(sent.at(-1)?.params?.message)) as { params: { message: string } };
-  assert.deepEqual(JSON.parse(outer.params.message), {
-    id: 7,
-    method: 'Runtime.evaluate',
-    params: { expression: '1' },
+void test('removes credential-bearing network metadata before delivering debugger events', async () => {
+  const { transport, emit } = chrome();
+  const agent = await client(transport, 'TAB1');
+  emit('Target.attachedToTarget', { sessionId: 'CHILD', targetInfo: { type: 'iframe' } }, 'S1');
+  const fields = {
+    associatedCookies: [{ value: 'private' }],
+    blockedCookies: [],
+    cookiePartitionKey: 'private',
+    postData: 'private',
+    postDataEntries: [{ bytes: 'private' }],
+    requestHeadersText: 'private',
+    response: { headers: { AUTHORIZATION: 'private', 'content-type': 'text/plain', Cookie: 'private' } },
+    responseHeaders: [{ name: 'Set-Cookie', value: 'private' }, { name: 'Location', value: '/next' }, null, {}],
+    headers: undefined,
+  };
+  const visible = {
+    associatedCookies: [],
+    blockedCookies: [],
+    response: { headers: { 'content-type': 'text/plain' } },
+    responseHeaders: [{ name: 'Location', value: '/next' }],
+    headers: {},
+  };
+  emit('Network.requestWillBeSentExtraInfo', fields, 'S1');
+  assert.deepEqual(agent.events('Network.requestWillBeSentExtraInfo')[0]?.params, visible);
+  const inner = { method: 'Network.responseReceivedExtraInfo', params: { ...fields, headers: 23 } };
+  emit('Target.receivedMessageFromTarget', { sessionId: 'CHILD', message: JSON.stringify(inner) }, 'S1');
+  const nested = agent.events('Target.receivedMessageFromTarget').at(-1)?.params as Message;
+  assert.deepEqual(JSON.parse(String(nested.message)), { method: inner.method, params: visible });
+  const before = agent.messages.length;
+  emit('Network.unknownPrivateEvent', fields, 'S1');
+  emit(
+    'Target.receivedMessageFromTarget',
+    { sessionId: 'CHILD', message: JSON.stringify({ method: 'Fetch.authRequired', params: fields }) },
+    'S1',
+  );
+  assert.equal(agent.messages.length, before);
+});
+
+void test('holds actual popup navigations and each redirect until the client decides', async () => {
+  const request = { id: 1, webContentsId: 42, resourceType: 'mainFrame', method: 'GET', url: 'https://example.org/' };
+  assert.equal(await waitForPopupGuard(request), true);
+  const gate = guardPopupRequests(42, 'POPUP');
+  assert.equal(await waitForPopupGuard(request), false);
+  assert.equal(await waitForPopupGuard({ id: 7, resourceType: 'mainFrame', url: 'about:blank', method: 'GET' }), false);
+  assert.equal(
+    await waitForPopupGuard({
+      id: 7,
+      webContents: { id: 99 },
+      resourceType: 'mainFrame',
+      url: 'about:blank',
+      method: 'GET',
+    }),
+    true,
+  );
+  const events: Message[] = [];
+  gate.onRequest((event) => events.push(event));
+  assert.equal(await waitForPopupGuard({ ...request, resourceType: 'subFrame' }), false);
+  const initial = waitForPopupGuard(request);
+  assert.deepEqual(events[0], {
+    requestId: '1',
+    frameId: 'POPUP',
+    resourceType: 'Document',
+    request: { url: request.url, method: 'GET', headers: {} },
   });
-  assert.deepEqual((await agent.call('Target.sendMessageToTarget', wrap('Target.setAutoAttach'), 'S1')).result, {
-    ran: 'Target.sendMessageToTarget',
-  });
+  gate.decide('bad', true);
+  gate.decide('1', true);
+  assert.equal(await initial, true);
+  assert.equal(await waitForPopupGuard({ ...request, resourceType: 'subFrame' }), true);
+  const redirected = waitForPopupGuard({ ...request, url: 'https://elsewhere.example/' });
+  assert.equal(events[1]?.redirectedRequestId, '1');
+  gate.decide('2', false);
+  assert.equal(await redirected, false);
+  const waiting = waitForPopupGuard({ ...request, id: 9 });
+  assert.equal(events[2]?.redirectedRequestId, undefined);
+  gate.close();
+  assert.equal(await waiting, false);
+  assert.equal(await waitForPopupGuard({ ...request, webContentsId: 99 }), true);
+  assert.equal(await waitForPopupGuard({ id: 77, resourceType: 'mainFrame', url: 'about:blank', method: 'GET' }), true);
 });
 
 void test('describes the browser and its tabs to a browser session', async () => {
@@ -734,11 +892,7 @@ void test('holds a tab a page opens until the client that pauses new tabs resume
 
   const popup = guard();
   openTab('POPUP', popup.link);
-  assert.deepEqual(
-    popup.sent,
-    [{ method: 'Fetch.enable', params: DOCUMENTS }],
-    'Documents pause before the tab loads.',
-  );
+  assert.equal(popup.installed(), true, 'Documents pause before the tab loads.');
   await eventually(() => attached(agent).includes('S3'), 'the client hears about the tab');
   assert.deepEqual(agent.events('Target.attachedToTarget').at(-1)?.params, {
     sessionId: 'S3',
@@ -793,12 +947,12 @@ void test('lets a tab a page opens load at once when no client pauses new tabs',
   const agent = await client(transport);
   const unwatched = guard();
   openTab('POPUP1', unwatched.link);
-  assert.deepEqual([unwatched.sent, unwatched.closed()], [[], 1]);
+  assert.deepEqual([unwatched.installed(), unwatched.closed()], [false, 1]);
 
   await agent.call('Target.setAutoAttach', { autoAttach: true, flatten: true });
   const unpaused = guard();
   openTab('POPUP2', unpaused.link);
-  assert.deepEqual([unpaused.sent, unpaused.closed()], [[], 1]);
+  assert.deepEqual([unpaused.installed(), unpaused.closed()], [false, 1]);
   await eventually(() => attached(agent).length === 4, 'the client hears about the tabs');
   for (const event of agent.events('Target.attachedToTarget')) {
     assert.equal((event.params as Message).waitingForDebugger, false);
@@ -823,18 +977,11 @@ void test('continues a held tab’s documents itself when no client decides them
   await agent.call('Runtime.runIfWaitingForDebugger', {}, 'S3');
   assert.deepEqual(popup.answers(), [{ method: 'Fetch.continueRequest', params: { requestId: 'job-1' } }]);
   popup.pause('job-2');
-  popup.emit('Fetch.requestPaused', { requestId: 3 });
-  popup.emit('Fetch.requestPaused', 'not an object');
-  popup.emit('Network.requestWillBeSent', { requestId: 'job-4' });
+  popup.notify({ requestId: 3 });
   assert.deepEqual(
     popup.answers().map((command) => command.params),
     [{ requestId: 'job-1' }, { requestId: 'job-2' }],
   );
-
-  popup.breakDown();
-  popup.pause('job-5');
-  await agent.call('Target.getBrowserContexts');
-  assert.equal(popup.answers().length, 3, 'A tab that closed mid-decision is left alone.');
 });
 
 void test('asks every client that decides documents before a held tab’s document goes out', async () => {
@@ -863,11 +1010,14 @@ void test('asks every client that decides documents before a held tab’s docume
     code: -32602,
     message: 'Invalid InterceptionId.',
   });
+  await second.call('Fetch.continueRequest', { requestId: 'POPUP/job-1' });
+  await third.call('Fetch.continueRequest', { requestId: 'POPUP/job-1' }, nested);
+  assert.deepEqual(popup.answers(), []);
+  await third.call('Fetch.continueRequest', { requestId: 'POPUP/job-1' });
+  assert.deepEqual(popup.answers(), [{ method: 'Fetch.continueRequest', params: { requestId: 'job-1' } }]);
   await second.call('Fetch.disable');
   await third.call('Target.detachFromTarget', { sessionId: nested });
-  assert.deepEqual(popup.answers(), []);
   third.session.close();
-  assert.deepEqual(popup.answers(), [{ method: 'Fetch.continueRequest', params: { requestId: 'job-1' } }]);
 
   popup.pause('job-2');
   assert.deepEqual(
@@ -900,35 +1050,48 @@ void test('pauses only document requests, before they are sent', async () => {
   assert.equal((await agent.call('Fetch.enable', DOCUMENTS, 'S1')).error !== undefined, true);
 });
 
-void test('lets a held tab go when the sessions waiting on it end', async () => {
-  const { transport, openTab, emit } = chrome();
-  const leaving = await client(transport);
-  const detaching = await client(transport);
-  const stopping = await client(transport);
-  for (const agent of [leaving, detaching, stopping]) await agent.call('Target.setAutoAttach', PAUSING);
+void test('closes a popup when setup fails or a paused session disappears before resuming it', async () => {
+  const { transport, openTab, replies } = chrome();
+  const client1 = await client(transport);
+  await client1.call('Target.setAutoAttach', PAUSING);
+  const guard1 = guard();
+  openTab('POPUP', guard1.link);
+  await eventually(() => attached(client1).length === 3, 'attached to the popup');
+  client1.session.close();
+  assert.equal(guard1.closed(), 1);
+  const client2 = await client(transport);
+  await client2.call('Target.setAutoAttach', PAUSING);
+  replies.set('Target.attachToTarget', () => ({}));
+  const guard2 = guard();
+  openTab('NEW', guard2.link);
+  await eventually(() => guard2.closed() === 1, 'closed the unguarded popup');
+  assert.notEqual((await client2.call('Target.getTargetInfo', { targetId: 'NEW' })).error, undefined);
+});
 
-  const popup = guard();
-  openTab('POPUP', popup.link);
-  popup.pause('job-1');
-  await eventually(
-    () => [leaving, detaching, stopping].every((agent) => attached(agent).length === 3),
-    'every client hears about the tab',
-  );
-  const waiting = (agent: Client): string => String(attached(agent).at(-1));
-
-  leaving.session.close();
-  emit('Target.detachedFromTarget', { sessionId: waiting(detaching), targetId: 'POPUP' });
-  assert.deepEqual(popup.answers(), []);
-  await stopping.call('Target.setAutoAttach', { autoAttach: false });
-  assert.deepEqual(popup.answers(), [{ method: 'Fetch.continueRequest', params: { requestId: 'job-1' } }]);
-
-  const late = await client(transport);
-  await late.call('Target.setAutoAttach', PAUSING);
-  assert.equal(
-    late.events('Target.attachedToTarget').some((event) => (event.params as Message).waitingForDebugger === true),
-    false,
-    'A tab that already exists is never reported as waiting.',
-  );
+void test('keeps Fetch-only guard requests closed if their voter disconnects or disables interception', async () => {
+  const { transport, openTab } = chrome();
+  const first = await client(transport);
+  const second = await client(transport);
+  await first.call('Fetch.enable', DOCUMENTS);
+  await second.call('Fetch.enable', DOCUMENTS);
+  const native = guardPopupRequests(95, 'POPUP');
+  openTab('POPUP', native);
+  const request = { id: 1, webContentsId: 95, method: 'GET', url: 'https://example.org/', resourceType: 'mainFrame' };
+  const pending = waitForPopupGuard(request);
+  await eventually(() => second.events('Fetch.requestPaused').length === 1, 'the Fetch-only voter hears the request');
+  await first.call('Fetch.continueRequest', { requestId: 'POPUP/1' });
+  second.session.close();
+  assert.equal(await pending, false);
+  const next = waitForPopupGuard(request);
+  await eventually(() => first.events('Fetch.requestPaused').length === 2, 'next request awaits a decision');
+  await first.call('Fetch.disable');
+  assert.equal(await next, false);
+  await first.call('Fetch.enable', DOCUMENTS);
+  const queued = guardPopupRequests(96, 'QUEUED');
+  openTab('QUEUED', queued);
+  const early = waitForPopupGuard({ ...request, webContentsId: 96 });
+  first.session.close();
+  assert.equal(await early, false);
 });
 
 void test('stops guarding a tab a page opened once it closes or nobody is connected', async () => {
@@ -948,11 +1111,6 @@ void test('stops guarding a tab a page opened once it closes or nobody is connec
   assert.equal(agent.events('Fetch.requestPaused').length, 1);
   assert.equal((await agent.call('Fetch.continueRequest', { requestId: 'POPUP1/job-1' })).error !== undefined, true);
   assert.deepEqual(closing.answers(), []);
-
-  const failing = guard();
-  failing.breakDown();
-  openTab('POPUP2', failing.link);
-  await eventually(() => failing.closed() === 1, 'a tab whose documents cannot pause is let go');
 
   const abandoned = guard();
   openTab('POPUP3', abandoned.link);

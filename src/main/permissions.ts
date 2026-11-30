@@ -10,6 +10,11 @@ function device(value: string): value is Device {
   return DEVICES.some((known) => known === value);
 }
 
+export function permissionOrigin(input: string): string | undefined {
+  const url = URL.parse(input);
+  return url?.protocol === 'https:' || url?.protocol === 'http:' ? url.origin : undefined;
+}
+
 export function requested(permission: string, mediaTypes: readonly string[] = []): Device[] | undefined {
   if (permission === 'notifications') return ['notifications'];
   if (permission === 'geolocation') return ['location'];

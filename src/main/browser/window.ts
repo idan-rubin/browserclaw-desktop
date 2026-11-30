@@ -1,4 +1,4 @@
-import { BaseWindow, clipboard, Menu, nativeTheme, WebContentsView } from 'electron';
+import { BaseWindow, clipboard, Menu, nativeTheme, session, WebContentsView } from 'electron';
 import type {
   BrowserWindowConstructorOptions,
   ContextMenuParams,
@@ -8,7 +8,7 @@ import type {
   WindowOpenHandlerResponse,
 } from 'electron';
 import { join } from 'node:path';
-import { resolveAddress } from '../../shared/address';
+import { isAgentAddress, resolveAddress } from '../../shared/address';
 import type { AgentBrowserState, FindState, TabState, WindowCommand, WindowFrame, WindowState } from '../../shared/api';
 import type { Library, Visit } from '../library';
 import { restorable } from '../session-store';
@@ -34,6 +34,7 @@ const MAX_REOPENABLE = 25;
 const ERR_ABORTED = -3;
 export const AGENTS_ADDRESS = 'keela://agents';
 export const PARTITION = 'persist:browser';
+export const AGENT_PARTITION = 'persist:agent-browser';
 
 interface Tab {
   id: number;
@@ -216,7 +217,7 @@ export class KeelaWindow {
       ...(this.finding !== undefined ? { find: this.finding } : {}),
       tabs: this.tabs.map((tab) => this.describe(tab)),
       activeId: active?.id ?? 0,
-      activeContentsId: active?.kind === 'web' && contents !== undefined ? contents.id : -1,
+      activeContentsId: !this.agent && active?.kind === 'web' && contents !== undefined ? contents.id : -1,
       address: active === undefined ? '' : this.address(active),
       canGoBack: contents?.navigationHistory.canGoBack() ?? false,
       canGoForward: contents?.navigationHistory.canGoForward() ?? false,
@@ -467,7 +468,8 @@ export class KeelaWindow {
   private createTab(address: string | undefined, options: { background?: boolean; keepFocus?: boolean }): Tab {
     const tab = this.adopt(this.webView(), 'web', options);
     if (address === undefined) {
-      void tab.view.webContents.loadURL(NEW_TAB_URL);
+      if (this.agent) this.load(tab, 'about:blank');
+      else void tab.view.webContents.loadURL(NEW_TAB_URL);
       if (options.background !== true && options.keepFocus !== true) this.focusAddress();
     } else {
       this.load(tab, address);
@@ -480,12 +482,20 @@ export class KeelaWindow {
     if (tab !== undefined) action(tab);
   }
 
+  private get partition(): string {
+    return this.agent ? AGENT_PARTITION : PARTITION;
+  }
+
   private webView(options?: BrowserWindowConstructorOptions): WebContentsView {
     const adopted = (options as { webContents?: WebContents } | undefined)?.webContents;
-    if (adopted !== undefined) return new WebContentsView({ webContents: adopted });
+    if (adopted !== undefined) {
+      if (adopted.session !== session.fromPartition(this.partition))
+        throw new Error('The popup belongs to another profile.');
+      return new WebContentsView({ webContents: adopted });
+    }
     return new WebContentsView({
       webPreferences: {
-        partition: PARTITION,
+        partition: this.partition,
         contextIsolation: true,
         sandbox: true,
         nodeIntegration: false,
@@ -517,7 +527,7 @@ export class KeelaWindow {
     view.setVisible(false);
     this.window.contentView.addChildView(view);
     this.watch(tab);
-    if (kind === 'web') this.host.tabAdded(contents, this);
+    if (kind === 'web' && !this.agent) this.host.tabAdded(contents, this);
     if (options.background !== true || this.active === undefined) this.select(tab, options.keepFocus !== true);
     else this.changed();
     const openedByPage = options.openedByPage === true ? contents : undefined;
@@ -563,10 +573,11 @@ export class KeelaWindow {
     contents.on('did-fail-load', (_event, code, reason, url, mainFrame) => {
       if (!mainFrame || code === ERR_ABORTED || url.startsWith(ERROR_URL)) return;
       tab.failed = url;
-      void contents.loadURL(ownPage(ERROR_PAGE, { url, reason })).catch(() => undefined);
+      if (!this.agent) void contents.loadURL(ownPage(ERROR_PAGE, { url, reason })).catch(() => undefined);
     });
     const keepOut = (event: { url: string; preventDefault(): void }): void => {
-      if (isOwnPage(event.url)) event.preventDefault();
+      if (isOwnPage(event.url) || (this.agent && event.url !== 'about:srcdoc' && !isAgentAddress(event.url)))
+        event.preventDefault();
     };
     contents.on('will-frame-navigate', (event) => {
       keepOut(event);
@@ -591,7 +602,8 @@ export class KeelaWindow {
   }
 
   private opening(opener: Tab, details: HandlerDetails): WindowOpenHandlerResponse {
-    if (isOwnPage(details.url)) return { action: 'deny' };
+    if (isOwnPage(details.url) || (this.agent && !isAgentAddress(details.url || 'about:blank')))
+      return { action: 'deny' };
     return {
       action: 'allow',
       createWindow: (options) => {
@@ -607,6 +619,7 @@ export class KeelaWindow {
   }
 
   private load(tab: Tab, url: string): void {
+    if (this.agent && !isAgentAddress(url)) return;
     tab.failed = undefined;
     tab.pending = url;
     void tab.view.webContents.loadURL(url).catch(() => undefined);
@@ -656,7 +669,7 @@ export class KeelaWindow {
     tab.shown = ++this.shows;
     tab.view.setVisible(true);
     if (tab.asleep !== undefined && tab.pending === undefined) this.load(tab, tab.asleep.url);
-    if (tab.kind === 'web') this.host.tabSelected(tab.view.webContents);
+    if (tab.kind === 'web' && !this.agent) this.host.tabSelected(tab.view.webContents);
     this.layout();
     if (focus) tab.view.webContents.focus();
     this.changed();
@@ -803,7 +816,7 @@ export class KeelaWindow {
         },
       );
     }
-    const fromExtensions = this.host.pageMenu(contents, params);
+    const fromExtensions = this.agent ? [] : this.host.pageMenu(contents, params);
     if (fromExtensions.length > 0) items.push({ type: 'separator' }, ...fromExtensions);
     items.push(
       { type: 'separator' },

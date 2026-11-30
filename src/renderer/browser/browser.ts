@@ -180,6 +180,7 @@ function seek(forward: boolean, again: boolean): void {
 }
 
 function renderExtensions(state: WindowState): void {
+  extensions.hidden = state.agent;
   if (state.activeContentsId < 0) extensions.removeAttribute('tab');
   else extensions.setAttribute('tab', String(state.activeContentsId));
 }

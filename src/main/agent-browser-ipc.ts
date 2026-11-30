@@ -1,30 +1,13 @@
 import { app } from 'electron';
-import type { WebContents } from 'electron';
 import { AgentBrowser } from './agent-browser';
 import type { AgentChrome } from './agent-browser';
 import type { AgentControls, BrowserShell } from './browser/shell';
 import type { CodexBridge } from './codex-bridge';
+import { guardPopupRequests } from './popup-guard';
 import { TabTransport } from './tab-transport';
-import type { PageGuard } from './tab-transport';
 import { broadcast, handle } from './trusted-ipc';
 
 const HOLDER = 'agent-browser';
-
-function guard(page: WebContents): PageGuard {
-  const inspector = page.debugger;
-  inspector.attach('1.3');
-  return {
-    send: (method, params) => inspector.sendCommand(method, params) as Promise<unknown>,
-    onEvent: (listener) => {
-      inspector.on('message', (_event, method, params: unknown) => {
-        listener(method, params);
-      });
-    },
-    close: () => {
-      if (!page.isDestroyed() && inspector.isAttached()) inspector.detach();
-    },
-  };
-}
 
 function openAgentWindow(shell: BrowserShell): AgentChrome {
   const window = shell.open({ agent: true });
@@ -54,7 +37,15 @@ function openAgentWindow(shell: BrowserShell): AgentChrome {
       bounds: () => window.bounds(),
       onOpened: (listener) => {
         window.onTabOpened((targetId, openedByPage) => {
-          listener(targetId, openedByPage === undefined ? undefined : guard(openedByPage));
+          if (openedByPage === undefined) {
+            listener(targetId);
+            return;
+          }
+          const held = guardPopupRequests(openedByPage.id, targetId);
+          openedByPage.once('destroyed', () => {
+            held.close();
+          });
+          listener(targetId, held);
         });
       },
       onClosed: (listener) => {

@@ -3,9 +3,10 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type {
@@ -15,6 +16,7 @@ import type {
   Page,
 } from 'playwright-core';
 import type { AgentChrome } from '../src/main/agent-browser';
+import { localFilesAreIsolated } from '../src/main/browser/local-files';
 import { callKeelaTool } from './codex-model';
 import { eventually } from './eventually';
 import { close, codexCli, launchKeela, listen, openAgentsPage, registerWithCodex, root } from './harness';
@@ -222,12 +224,68 @@ async function signIn(application: ElectronApplication, base: string, password: 
 const status = (window: Page, text: string): Promise<void> =>
   window.locator('#agent-status').filter({ hasText: text }).waitFor();
 
+async function checkLocalDocuments(app: ElectronApplication, dir: string): Promise<void> {
+  const documentPath = join(dir, 'local document.html');
+  writeFileSync(
+    documentPath,
+    '<!doctype html><title>Local document fixture</title><iframe src="preview.html"></iframe>',
+  );
+  writeFileSync(join(dir, 'preview.html'), '<!doctype html><title>Preview fixture</title><p>Preview text</p>');
+  const isolated = await localFilesAreIsolated(await app.evaluate(() => process.execPath));
+  for (const partition of ['persist:browser', 'persist:agent-browser']) {
+    const shouldOpen = isolated && partition === 'persist:browser';
+    const result = await app.evaluate(
+      async ({ WebContentsView }, options) => {
+        const view = new WebContentsView({
+          webPreferences: {
+            partition: options.partition,
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+          },
+        });
+        const contents = view.webContents;
+        try {
+          // Chromium can show an error document or reject the navigation when file access is denied.
+          await contents.loadURL(options.url).catch(() => undefined);
+          const title = contents.getTitle();
+          const previewReadable =
+            options.shouldOpen &&
+            title === 'Local document fixture' &&
+            (await contents.executeJavaScript(
+              'document.querySelector("iframe")?.contentDocument?.title === "Preview fixture"',
+            )) === true;
+          return { title, childFrames: contents.mainFrame.frames.length, previewReadable };
+        } finally {
+          contents.close();
+        }
+      },
+      { partition, shouldOpen, url: pathToFileURL(documentPath).href },
+    );
+    assert.equal(
+      result.title === 'Local document fixture',
+      shouldOpen,
+      `Unexpected local document access in ${partition}.`,
+    );
+    if (shouldOpen) {
+      assert.equal(result.childFrames, 1, 'The local document should contain the preview frame.');
+      assert.equal(result.previewReadable, false, 'The local document could inspect a separate file’s document.');
+    }
+  }
+}
+
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), 'browserclaw-agent-'));
   const keelaData = join(temp, 'keela data');
   const codexHome = join(temp, 'codex');
   const cwd = join(temp, 'project');
   for (const dir of [keelaData, codexHome, cwd]) mkdirSync(dir);
+  writeFileSync(
+    join(keelaData, 'library.json'),
+    JSON.stringify({
+      bookmarks: [{ title: 'Personal fixture bookmark', url: 'https://example.invalid/private-bookmark' }],
+    }),
+  );
   const connectionFile = join(keelaData, 'agent-browser.json');
   const site = shop();
   const base = await listen(site.server);
@@ -251,6 +309,21 @@ async function main(): Promise<void> {
     if (process.platform !== 'win32') assert.equal(statSync(connectionFile).mode & 0o777, 0o600);
     const { token } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
     assert.equal(await agentWindowIsOpen(app), true);
+    await checkLocalDocuments(app, temp);
+    const agentProfile = await app.evaluate(async ({ session, webContents }, site) => {
+      const personal = session.fromPartition('persist:browser');
+      const agent = session.fromPartition('persist:agent-browser');
+      await personal.cookies.set({ url: site, name: 'profile-check', value: 'personal', httpOnly: true });
+      return {
+        pages: webContents
+          .getAllWebContents()
+          .filter((page) => page.session === agent)
+          .map((page) => page.getURL()),
+        cookies: await agent.cookies.get({ name: 'profile-check' }),
+        extensions: agent.extensions.getAllExtensions().map((extension) => extension.id),
+      };
+    }, base);
+    assert.deepEqual(agentProfile, { pages: ['about:blank'], cookies: [], extensions: [] });
 
     const open = await codex('browser_status', 'Check the agent browser with browserclaw keela.');
     assert.match(open.output, /The agent browser is open and yours to use\./);

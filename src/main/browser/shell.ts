@@ -2,16 +2,18 @@ import { app, dialog, screen, session, systemPreferences } from 'electron';
 import type { Session, WebContents } from 'electron';
 import { existsSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
+import { isAgentAddress } from '../../shared/address';
+import { waitForPopupGuard } from '../popup-guard';
 import type { AgentBrowserState, WindowCommand } from '../../shared/api';
 import type { Library } from '../library';
-import { question, requested } from '../permissions';
+import { permissionOrigin, question, requested } from '../permissions';
 import type { Device, Permissions } from '../permissions';
 import type { Frame, SavedWindow, SessionStore } from '../session-store';
 import { handle, listen, trust } from '../trusted-ipc';
 import { isBackgroundPage } from './background-pages';
 import { Extensions } from './extensions';
 import { serveOwnPages } from './own-pages';
-import { KeelaWindow, PARTITION } from './window';
+import { AGENT_PARTITION, KeelaWindow, PARTITION } from './window';
 
 const NEW_TAB_TILES = 'renderer/newtab/tiles.json';
 const TILES_SHOWN = 8;
@@ -88,8 +90,6 @@ function saveDownloads(browsing: Session): void {
   });
 }
 
-const site = (url: string): string => (URL.canParse(url) ? new URL(url).origin : '');
-
 async function systemAllows(devices: readonly Device[]): Promise<boolean> {
   if (process.platform !== 'darwin') return true;
   for (const name of devices) {
@@ -107,14 +107,15 @@ export class BrowserShell {
   readonly extensions: Extensions;
   private readonly windows = new Set<KeelaWindow>();
   private front: KeelaWindow | undefined;
-  private readonly asking = new Map<string, Promise<boolean>>();
   private saving: NodeJS.Timeout | undefined;
   private frozen = false;
 
   constructor(
     readonly library: Library,
-    private readonly permissions: Permissions,
+    permissions: Permissions,
+    agentPermissions: Permissions,
     private readonly sessions: SessionStore,
+    localFilesAllowed: boolean,
   ) {
     const browsing = session.fromPartition(PARTITION);
     serveOwnPages(session.defaultSession);
@@ -126,7 +127,34 @@ export class BrowserShell {
           .map(({ url, title, favicon }) => ({ url, title, favicon })),
     });
     saveDownloads(browsing);
-    this.guard(browsing);
+    this.guard(browsing, permissions);
+    if (!localFilesAllowed)
+      browsing.protocol.handle(
+        'file',
+        () => new Response('Use npm start to open local files safely.', { status: 403 }),
+      );
+    const agent = session.fromPartition(AGENT_PARTITION);
+    agent.protocol.handle('file', () => new Response(null, { status: 403 }));
+    agent.webRequest.onBeforeRequest((details, decide) => {
+      if (details.resourceType !== 'mainFrame' && details.resourceType !== 'subFrame') {
+        decide({});
+        return;
+      }
+      if (!isAgentAddress(details.url) && details.url !== 'about:srcdoc') {
+        decide({ cancel: true });
+        return;
+      }
+      void waitForPopupGuard(details).then(
+        (ready) => {
+          decide({ cancel: !ready });
+        },
+        () => {
+          decide({ cancel: true });
+        },
+      );
+    });
+    saveDownloads(agent);
+    this.guard(agent, agentPermissions);
     this.extensions = new Extensions(browsing, {
       createTab: (url, active) => {
         const window = this.mine() ?? this.open();
@@ -236,12 +264,7 @@ export class BrowserShell {
 
   openLink(url: string): void {
     if (!/^(https?|file):/i.test(url)) return;
-    const mine = this.mine();
-    if (mine === undefined) this.open({ address: url }).focus();
-    else {
-      mine.newTab(url);
-      mine.focus();
-    }
+    this.openPersonalTab(url);
   }
 
   current(): KeelaWindow | undefined {
@@ -256,48 +279,62 @@ export class BrowserShell {
     for (const window of this.windows) window.changed();
   }
 
+  openPersonalTab(url: string): void {
+    const window = this.mine();
+    if (window === undefined) this.open({ address: url }).focus();
+    else {
+      window.newTab(url);
+      window.focus();
+    }
+  }
+
   openAgents(): void {
     const window = this.mine() ?? this.open();
     window.openAgents();
     window.focus();
   }
 
-  private guard(browsing: Session): void {
+  private guard(browsing: Session, permissions: Permissions): void {
+    const asking = new Map<string, Promise<boolean>>();
     browsing.setPermissionRequestHandler((contents, permission, decide, details) => {
       if (GRANTED_PERMISSIONS.has(permission)) {
         decide(true);
         return;
       }
       const devices = requested(permission, 'mediaTypes' in details ? details.mediaTypes : undefined);
-      const origin = site(details.requestingUrl);
-      if (devices === undefined || origin === '' || isBackgroundPage(contents)) {
+      const origin = permissionOrigin(details.requestingUrl);
+      if (devices === undefined || origin === undefined || isBackgroundPage(contents)) {
         decide(false);
         return;
       }
-      void this.ask(contents, origin, devices).then(decide);
+      const key = `${origin} ${devices.join(' ')}`;
+      let pending = asking.get(key);
+      if (pending === undefined) {
+        pending = this.ask(contents, origin, devices, permissions).finally(() => asking.delete(key));
+        asking.set(key, pending);
+      }
+      void pending.then(decide, () => {
+        decide(false);
+      });
     });
     browsing.setPermissionCheckHandler((contents, permission, origin, details) => {
       if (GRANTED_PERMISSIONS.has(permission)) return true;
       if (isBackgroundPage(contents)) return false;
       const devices = requested(permission, details.mediaType === undefined ? undefined : [details.mediaType]);
-      return devices !== undefined && this.permissions.answer(site(origin), devices) === true;
+      const webOrigin = permissionOrigin(origin);
+      return devices !== undefined && webOrigin !== undefined && permissions.answer(webOrigin, devices) === true;
     });
   }
 
-  private ask(contents: WebContents, origin: string, devices: Device[]): Promise<boolean> {
-    const known = this.permissions.answer(origin, devices);
-    if (known === false) return Promise.resolve(false);
+  private async ask(
+    contents: WebContents,
+    origin: string,
+    devices: Device[],
+    permissions: Permissions,
+  ): Promise<boolean> {
+    const known = permissions.answer(origin, devices);
+    if (known === false) return false;
     if (known === true) return systemAllows(devices);
-    const key = `${origin} ${devices.join(' ')}`;
-    let asking = this.asking.get(key);
-    if (asking === undefined) {
-      asking = this.prompt(contents, origin, devices).finally(() => this.asking.delete(key));
-      this.asking.set(key, asking);
-    }
-    return asking;
-  }
-
-  private async prompt(contents: WebContents, origin: string, devices: Device[]): Promise<boolean> {
     const owner = this.holder(contents);
     if (owner === undefined) return false;
     const { response } = await dialog.showMessageBox(owner.window, {
@@ -308,7 +345,7 @@ export class BrowserShell {
       defaultId: 1,
       cancelId: 1,
     });
-    this.permissions.remember(origin, devices, response === 0);
+    permissions.remember(origin, devices, response === 0);
     return response === 0 && (await systemAllows(devices));
   }
 

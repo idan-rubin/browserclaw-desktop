@@ -114,17 +114,104 @@ export function describeAccess(manifest: unknown): string {
   return [...reach, `It ${reach.length > 0 ? 'also ' : ''}asks for: ${[...features].join(', ')}.`].join('\n');
 }
 
+interface Grant {
+  kind: 'feature' | 'host' | 'script' | 'style' | 'connection' | 'extension-sender' | 'manifest';
+  permission: string;
+  optional?: boolean;
+  restrictions?: string;
+  label: string;
+}
+
+// The short hostnames in the install summary are display labels. Update approval
+// compares the original match patterns, the kind of authority, and its conditions.
+function grants(manifest: unknown): Grant[] {
+  const data = fields(manifest);
+  const result: Grant[] = [];
+  for (const optional of [false, true]) {
+    const prefix = optional ? 'optional_' : '';
+    const hosts = strings(data[prefix + 'host_permissions']);
+    for (const permission of strings(data[prefix + 'permissions'])) {
+      if (permission === '<all_urls>' || SITE_PATTERN.test(permission)) hosts.push(permission);
+      else
+        result.push({ kind: 'feature', permission, optional, label: optional ? `optional ${permission}` : permission });
+    }
+    for (const permission of hosts) {
+      result.push({
+        kind: 'host',
+        permission,
+        optional,
+        label: `${optional ? 'optional' : 'required'} site access to ${permission}`,
+      });
+    }
+  }
+  for (const script of Array.isArray(data.content_scripts) ? data.content_scripts : []) {
+    // Keep selectors and frame/execution settings together for each registration.
+    // Script and stylesheet filenames can change without extending its authority.
+    const { matches, js, css, ...settings } = fields(script);
+    const stylesOnly = strings(js).length === 0 && strings(css).length > 0;
+    const rules = Object.entries(settings)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, value]) => [key, Array.isArray(value) ? [...(value as unknown[])].sort() : value]);
+    const restrictions = JSON.stringify(rules);
+    const scope =
+      rules.length === 0
+        ? 'all matching pages with default frame settings'
+        : rules.map(([key, value]) => `${String(key)} = ${JSON.stringify(value)}`).join(', ');
+    for (const permission of strings(matches)) {
+      result.push({
+        kind: stylesOnly ? 'style' : 'script',
+        permission,
+        restrictions,
+        label: `${stylesOnly ? 'stylesheets' : 'content scripts'} on ${permission} (${scope})`,
+      });
+    }
+  }
+  for (const [key, value] of Object.entries(data)) {
+    if (ACCESS_KEYS.has(key) || PLAIN_KEYS.has(key) || value === null || value === '' || value === false) continue;
+    if (key === 'externally_connectable') {
+      const { matches, ids, ...settings } = fields(value);
+      const restrictions = JSON.stringify(settings);
+      for (const permission of strings(matches)) {
+        result.push({ kind: 'connection', permission, restrictions, label: `messages from websites at ${permission}` });
+      }
+      for (const permission of strings(ids)) {
+        result.push({ kind: 'extension-sender', permission, label: `messages from extension ${permission}` });
+      }
+    } else {
+      const restrictions = key === 'devtools_page' ? '' : JSON.stringify(value);
+      result.push({
+        kind: 'manifest',
+        permission: key,
+        restrictions,
+        label: key === 'devtools_page' ? 'developer tools' : key,
+      });
+    }
+  }
+  // Omitting externally_connectable restores Chrome's default of accepting messages from all extensions.
+  if (data.externally_connectable == null) {
+    result.push({ kind: 'extension-sender', permission: '*', label: 'messages from all extensions' });
+  }
+  return result;
+}
+
+function covers(approved: Grant, offered: Grant): boolean {
+  if (
+    approved.kind !== offered.kind ||
+    (approved.optional === true && offered.optional !== true) ||
+    approved.restrictions !== offered.restrictions
+  )
+    return false;
+  if (approved.permission === offered.permission) return true;
+  if (approved.kind === 'extension-sender') return approved.permission === '*';
+  // Otherwise require approval unless the older pattern unambiguously covers it.
+  return approved.permission === '<all_urls>' && /^(?:https?|wss?|ftp|file|\*):\/\//i.test(offered.permission);
+}
+
 export function describeIncrease(approved: unknown, offered: unknown): string {
-  const had = access(approved);
-  const wants = access(offered);
-  const sites = had.sites.has(EVERY_SITE) ? [] : [...wants.sites].filter((name) => !had.sites.has(name));
-  const features = [...wants.features].filter((name) => !had.features.has(name));
-  const reach = sites.includes(EVERY_SITE)
-    ? ['It would read and change your data on all websites.']
-    : sites.length > 0
-      ? [`It would also read and change your data on: ${listed(sites)}.`]
-      : [];
-  return [...reach, ...(features.length > 0 ? [`It would also ask for: ${features.join(', ')}.`] : [])].join('\n');
+  const had = grants(approved);
+  const added = grants(offered).filter((grant) => !had.some((prior) => covers(prior, grant)));
+  const labels = [...new Set(added.map((grant) => grant.label))];
+  return labels.length > 0 ? `It would also ask for: ${labels.join(', ')}.` : '';
 }
 
 export const asksForMore = (approved: unknown, offered: unknown): boolean => describeIncrease(approved, offered) !== '';

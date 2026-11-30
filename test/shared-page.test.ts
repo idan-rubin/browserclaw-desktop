@@ -181,6 +181,9 @@ async function readThrough(t: TestContext, script: Script) {
   const lifecycle = (name: string, frameId = 'frame'): void => {
     emit('session', { method: 'Page.lifecycleEvent', params: { frameId, name } });
   };
+  const navigated = (url: string): void => {
+    emit('session', { method: 'Page.frameNavigated', params: { frame: { id: 'frame', url } } });
+  };
   // Lets the read run for up to `ms` of its own time, and returns how long it took to finish.
   const pass = async (ms: number): Promise<number> => {
     let elapsed = 0;
@@ -191,7 +194,7 @@ async function readThrough(t: TestContext, script: Script) {
     }
     return elapsed;
   };
-  return { reader, reading, commands, lifecycle, pass, isSettled: () => settled };
+  return { reader, reading, commands, lifecycle, navigated, pass, isSettled: () => settled };
 }
 
 void test('reads the text once it has stopped changing on an idle page', async (t) => {
@@ -241,9 +244,18 @@ void test('keeps looking while the page replaces its context', async (t) => {
   assert.deepEqual((await reading)[0], page);
 });
 
+void test('remembers a different committed document even if its address later matches the grant', async (t) => {
+  const { reading, navigated, pass } = await readThrough(t, { looks: [{ title: 'Report', text: 'Heading' }] });
+  await pass(100);
+  navigated('https://example.com/another-report');
+  navigated('https://example.com/report');
+  await pass(1_000);
+  await assert.rejects(reading, /shared page changed address/);
+});
+
 void test('explains why a page could not be read, and always closes its tab', async (t) => {
   const failures: [Script, RegExp][] = [
-    [{ looks: ['redirected'] }, /This page redirected to another site/],
+    [{ looks: ['redirected'] }, /shared page changed address/],
     [{ looks: ['exception'] }, /keela could not read the shared page/],
     [{ looks: [new Error('Target crashed')] }, /Target crashed/],
     [{ looks: [], navigation: { frameId: 'frame', errorText: 'net::ERR_FAILED' } }, /keela could not open/],

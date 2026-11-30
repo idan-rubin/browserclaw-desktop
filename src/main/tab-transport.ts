@@ -1,3 +1,4 @@
+import { isAgentAddress } from '../shared/address';
 import { MAX_CDP_MESSAGE_BYTES } from './chrome-transport';
 import type { ChromeSession, ChromeTransport } from './chrome-transport';
 
@@ -10,8 +11,8 @@ export interface DebuggerLink {
 }
 
 export interface PageGuard {
-  send(method: string, params?: Message): Promise<unknown>;
-  onEvent(listener: (method: string, params: unknown) => void): void;
+  onRequest(listener: (request: Message) => void): void;
+  decide(requestId: string, allowed: boolean): void;
   close(): void;
 }
 
@@ -65,6 +66,12 @@ interface Decision {
   deciding: Set<BrowserSession>;
 }
 
+interface SessionOwner {
+  client: Client;
+  tab: string;
+  parent?: string;
+}
+
 interface TabSession {
   client: Client;
   targetId: string;
@@ -91,7 +98,6 @@ const BROWSER_TARGET = {
 };
 
 const TAB_TARGET_COMMANDS = new Set(['Target.attachToTarget', 'Target.getTargetInfo']);
-const RELATED_TARGET_COMMANDS = new Set(['Target.setAutoAttach', 'Target.detachFromTarget']);
 const NO_GPU_DETAILS = {
   devices: [],
   driverBugWorkarounds: [],
@@ -100,23 +106,128 @@ const NO_GPU_DETAILS = {
   imageDecoding: [],
 };
 const DOCUMENT_REQUESTS = { patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }] };
-const PROFILE_WIDE_COMMANDS = new Set([
-  'Page.setDownloadBehavior',
-  'Network.getAllCookies',
-  'Network.getCookies',
-  'Network.setCookie',
-  'Network.setCookies',
-  'Network.deleteCookies',
-  'Network.clearBrowserCookies',
-  'Storage.getCookies',
-  'Storage.setCookies',
-  'Storage.clearCookies',
-  'Storage.clearDataForOrigin',
-  'Storage.clearDataForStorageKey',
+// Only these tab-scoped debugger operations are part of the agent interface. Other
+// CDP commands can read host files, inspect the whole browser, or export profile data.
+const TAB_COMMANDS = new Set([
+  'Accessibility.enable',
+  'Accessibility.disable',
+  'Accessibility.getAXNodeAndAncestors',
+  'Accessibility.getFullAXTree',
+  'Accessibility.getPartialAXTree',
+  'Accessibility.queryAXTree',
+  'DOM.describeNode',
+  'DOM.disable',
+  'DOM.discardSearchResults',
+  'DOM.enable',
+  'DOM.getBoxModel',
+  'DOM.getContentQuads',
+  'DOM.getDocument',
+  'DOM.getFrameOwner',
+  'DOM.getSearchResults',
+  'DOM.performSearch',
+  'DOM.pushNodesByBackendIdsToFrontend',
+  'DOM.requestNode',
+  'DOM.resolveNode',
+  'DOM.scrollIntoViewIfNeeded',
+  'DOM.setAttributeValue',
+  'Emulation.clearDeviceMetricsOverride',
+  'Emulation.setDefaultBackgroundColorOverride',
+  'Emulation.setDeviceMetricsOverride',
+  'Emulation.setEmulatedMedia',
+  'Emulation.setFocusEmulationEnabled',
+  'Emulation.setLocaleOverride',
+  'Emulation.setTimezoneOverride',
+  'Emulation.setTouchEmulationEnabled',
+  'Fetch.disable',
+  'Fetch.failRequest',
+  'Input.dispatchKeyEvent',
+  'Input.dispatchMouseEvent',
+  'Input.dispatchTouchEvent',
+  'Input.insertText',
+  'Inspector.enable',
+  'Log.enable',
+  'Network.disable',
+  'Network.enable',
+  'Network.getResponseBody',
+  'Network.setCacheDisabled',
+  'Page.addScriptToEvaluateOnNewDocument',
+  'Page.bringToFront',
+  'Page.captureScreenshot',
+  'Page.close',
+  'Page.disable',
+  'Page.enable',
+  'Page.getFrameTree',
+  'Page.getLayoutMetrics',
+  'Page.getNavigationHistory',
+  'Page.handleJavaScriptDialog',
+  'Page.navigateToHistoryEntry',
+  'Page.reload',
+  'Page.removeScriptToEvaluateOnNewDocument',
+  'Page.screencastFrameAck',
+  'Page.setInterceptFileChooserDialog',
+  'Page.setLifecycleEventsEnabled',
+  'Page.startScreencast',
+  'Page.stopLoading',
+  'Page.stopScreencast',
+  'Runtime.addBinding',
+  'Runtime.callFunctionOn',
+  'Runtime.disable',
+  'Runtime.enable',
+  'Runtime.evaluate',
+  'Runtime.getProperties',
+  'Runtime.releaseObject',
+  'Runtime.releaseObjectGroup',
+  'Runtime.runIfWaitingForDebugger',
 ]);
+const NETWORK_EVENTS = new Set([
+  'Network.requestWillBeSent',
+  'Network.requestWillBeSentExtraInfo',
+  'Network.requestServedFromCache',
+  'Network.responseReceived',
+  'Network.responseReceivedExtraInfo',
+  'Network.loadingFinished',
+  'Network.loadingFailed',
+  'Network.dataReceived',
+  'Fetch.requestPaused',
+]);
+const PUBLIC_HEADERS = new Set(['content-type', 'content-length', 'location', 'cache-control']);
+const CHILD_TARGETS = [{ type: 'iframe' }, { type: 'worker' }, { exclude: true }];
 
 function record(value: unknown): value is Message {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// A CDP network event can carry a complete cookie object as well as several copies of
+// the raw request or response headers. Use the same filter for redirects and frames.
+function networkDetails(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(networkDetails);
+  if (!record(value)) return value;
+  const result: Message = {};
+  for (const [key, field] of Object.entries(value)) {
+    if (/cookie/i.test(key)) {
+      if (Array.isArray(field)) result[key] = [];
+    } else if (/headersText$/i.test(key) || key === 'postData' || key === 'postDataEntries') {
+      continue;
+    } else if (/headers$/i.test(key)) {
+      result[key] = Array.isArray(field)
+        ? field.filter(
+            (entry: unknown) =>
+              record(entry) && typeof entry.name === 'string' && PUBLIC_HEADERS.has(entry.name.toLowerCase()),
+          )
+        : Object.fromEntries(
+            Object.entries(record(field) ? field : {}).filter(([name]) => PUBLIC_HEADERS.has(name.toLowerCase())),
+          );
+    } else {
+      result[key] = networkDetails(field);
+    }
+  }
+  return result;
+}
+
+function documentAddress(input: unknown): string {
+  if (typeof input !== 'string' || !isAgentAddress(input))
+    throw new ProtocolError(-32602, 'The agent can open only web pages.');
+  return input;
 }
 
 function documentsOnly(params: Message): boolean {
@@ -153,7 +264,7 @@ const unknownSession = (): ProtocolError => new ProtocolError(-32001, 'Session n
 
 export class TabTransport implements ChromeTransport {
   private readonly clients = new Set<Client>();
-  private readonly owners = new Map<string, { client: Client; tab: string }>();
+  private readonly owners = new Map<string, SessionOwner>();
   private readonly tabSessions = new Map<string, TabSession>();
   private readonly announced = new Map<string, Promise<void>>();
   private readonly popups = new Map<string, Popup>();
@@ -225,16 +336,16 @@ export class TabTransport implements ChromeTransport {
 
   private disconnect(client: Client): void {
     if (!this.clients.delete(client)) return;
+    for (const browser of client.browsers.values()) this.stopPausingDocuments(browser);
     for (const [sessionId, session] of this.tabSessions) if (session.client === client) this.detach(sessionId);
     for (const [sessionId, owner] of this.owners) if (owner.client === client) this.owners.delete(sessionId);
-    for (const browser of client.browsers.values()) this.stopPausingDocuments(browser);
     client.browsers.clear();
     if (this.clients.size === 0) this.unguardAll();
   }
 
   private detach(sessionId: string): void {
     this.tabSessions.delete(sessionId);
-    this.resumed(sessionId);
+    this.resumed(sessionId, false);
     void this.link.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
   }
 
@@ -338,7 +449,10 @@ export class TabTransport implements ChromeTransport {
           const targetInfo = await this.targetInfo(targetId).catch(() => undefined);
           if (targetInfo !== undefined) this.emit(browser, 'Target.targetCreated', { targetInfo });
         }
-        if (browser.autoAttach) await this.autoAttach(browser, targetId);
+        if (browser.autoAttach) {
+          const session = await this.autoAttach(browser, targetId);
+          if (session === undefined && browser.pausesNewTabs && this.popups.has(targetId)) this.tabs.close(targetId);
+        }
       });
       announcing = Promise.all(work).then(() => undefined);
       this.announced.set(targetId, announcing);
@@ -347,19 +461,14 @@ export class TabTransport implements ChromeTransport {
   }
 
   private hold(targetId: string, guard: PageGuard): Popup | undefined {
-    if (!this.sessions().some((browser) => browser.autoAttach && browser.pausesNewTabs)) {
+    if (!this.sessions().some((browser) => browser.pausesNewTabs || browser.pausesDocuments)) {
       guard.close();
       return undefined;
     }
     const popup: Popup = { targetId, guard, announcing: true, waiting: new Set(), queued: [] };
     this.popups.set(targetId, popup);
-    guard.onEvent((method, params) => {
-      if (method === 'Fetch.requestPaused' && record(params) && this.popups.get(targetId) === popup) {
-        this.paused(popup, params);
-      }
-    });
-    guard.send('Fetch.enable', DOCUMENT_REQUESTS).catch(() => {
-      this.unguard(popup);
+    guard.onRequest((params) => {
+      if (this.popups.get(targetId) === popup) this.paused(popup, params);
     });
     return popup;
   }
@@ -374,8 +483,12 @@ export class TabTransport implements ChromeTransport {
     for (const params of popup.queued.splice(0)) this.offer(popup, params);
   }
 
-  private resumed(sessionId: string): void {
-    for (const popup of this.popups.values()) if (popup.waiting.delete(sessionId)) this.settle(popup);
+  private resumed(sessionId: string, authorized: boolean): void {
+    for (const popup of this.popups.values()) {
+      if (!popup.waiting.delete(sessionId)) continue;
+      if (authorized) this.settle(popup);
+      else this.tabs.close(popup.targetId);
+    }
   }
 
   private offer(popup: Popup, params: Message): void {
@@ -383,7 +496,7 @@ export class TabTransport implements ChromeTransport {
     if (typeof requestId !== 'string') return;
     const deciding = new Set(this.sessions().filter((browser) => browser.pausesDocuments));
     if (deciding.size === 0) {
-      this.answer(popup, 'Fetch.continueRequest', { requestId });
+      popup.guard.decide(requestId, true);
       return;
     }
     const scoped = (real: string): string => `${popup.targetId}/${real}`;
@@ -391,12 +504,9 @@ export class TabTransport implements ChromeTransport {
     this.decisions.set(id, { id, popup, requestId, deciding });
     const redirected =
       typeof redirectedRequestId === 'string' ? { redirectedRequestId: scoped(redirectedRequestId) } : {};
+    const details = networkDetails(params) as Message;
     for (const browser of deciding)
-      this.emit(browser, 'Fetch.requestPaused', { ...params, requestId: id, ...redirected });
-  }
-
-  private answer(popup: Popup, method: string, params: Message): void {
-    void popup.guard.send(method, params).catch(() => undefined);
+      this.emit(browser, 'Fetch.requestPaused', { ...details, requestId: id, ...redirected });
   }
 
   private decision(browser: BrowserSession, requestId: unknown): Decision {
@@ -405,17 +515,21 @@ export class TabTransport implements ChromeTransport {
     return decision;
   }
 
-  private conclude(decision: Decision, method: string, params: Message): void {
+  private conclude(decision: Decision, allowed: boolean): void {
     this.decisions.delete(decision.id);
-    this.answer(decision.popup, method, { ...params, requestId: decision.requestId });
+    decision.popup.guard.decide(decision.requestId, allowed);
   }
 
   private stopPausingDocuments(browser: BrowserSession): void {
+    if (!browser.pausesDocuments) return;
     browser.pausesDocuments = false;
-    for (const decision of [...this.decisions.values()]) {
-      if (decision.deciding.delete(browser) && decision.deciding.size === 0) {
-        this.conclude(decision, 'Fetch.continueRequest', {});
+    for (const popup of this.popups.values()) {
+      for (const request of popup.queued.splice(0)) {
+        if (typeof request.requestId === 'string') popup.guard.decide(request.requestId, false);
       }
+    }
+    for (const decision of this.decisions.values()) {
+      if (decision.deciding.has(browser)) this.conclude(decision, false);
     }
   }
 
@@ -443,7 +557,7 @@ export class TabTransport implements ChromeTransport {
 
   private forget(tabSession: string): void {
     this.tabSessions.delete(tabSession);
-    this.resumed(tabSession);
+    this.resumed(tabSession, false);
     for (const [sessionId, owner] of this.owners) if (owner.tab === tabSession) this.owners.delete(sessionId);
   }
 
@@ -454,12 +568,42 @@ export class TabTransport implements ChromeTransport {
     }
     const owner = this.owners.get(sessionId);
     if (owner === undefined) return;
-    if (record(params) && typeof params.sessionId === 'string') {
-      if (method === 'Target.attachedToTarget') this.owners.set(params.sessionId, owner);
-      if (method === 'Target.detachedFromTarget') this.owners.delete(params.sessionId);
-    }
     const { client } = owner;
-    client.message(JSON.stringify({ method, params, ...(sessionId === client.root ? {} : { sessionId }) }));
+    const details = this.eventDetails(sessionId, owner, method, params);
+    if (details !== undefined)
+      client.message(JSON.stringify({ method, params: details, ...(sessionId === client.root ? {} : { sessionId }) }));
+  }
+
+  private eventDetails(parent: string, owner: SessionOwner, method: string, params: unknown): unknown {
+    if (method.startsWith('Network.') || method.startsWith('Fetch.')) {
+      return NETWORK_EVENTS.has(method) ? networkDetails(params) : undefined;
+    }
+    if (!record(params) || typeof params.sessionId !== 'string') return params;
+    const child = params.sessionId;
+    if (method === 'Target.attachedToTarget') {
+      const info = params.targetInfo;
+      if (!record(info)) return undefined;
+      const related = info.type === 'iframe' || info.type === 'worker';
+      const agentPage = info.type === 'page' && this.tabs.list().includes(String(info.targetId));
+      if (!related && !agentPage) return undefined;
+      const url = info.url;
+      if (typeof url === 'string' && url !== '' && !isAgentAddress(url) && !/^blob:https?:\/\//i.test(url))
+        return undefined;
+      this.owners.set(child, { client: owner.client, tab: owner.tab, parent });
+    } else if (method === 'Target.detachedFromTarget') {
+      if (this.owners.get(child)?.parent !== parent) return undefined;
+      this.owners.delete(child);
+    } else if (method === 'Target.receivedMessageFromTarget') {
+      const childOwner = this.owners.get(child);
+      if (childOwner?.parent !== parent || typeof params.message !== 'string') return undefined;
+      const inner = JSON.parse(params.message) as Message;
+      if (typeof inner.method === 'string') {
+        const details = this.eventDetails(child, childOwner, inner.method, inner.params);
+        if (details === undefined) return undefined;
+        return { ...params, message: JSON.stringify({ ...inner, params: details }) };
+      }
+    }
+    return params;
   }
 
   private detached(params: Message): void {
@@ -540,25 +684,39 @@ export class TabTransport implements ChromeTransport {
     if (browser !== undefined) return this.browserCommand(browser, method, params);
     if (method === 'Target.attachToTarget') this.allowed(params.targetId);
     else if (method === 'Target.getTargetInfo' && params.targetId !== undefined) this.allowed(params.targetId);
-    const screened = TAB_TARGET_COMMANDS.has(method) ? params : this.screened(method, params);
-    if (method === 'Runtime.runIfWaitingForDebugger') this.resumed(session);
+    const screened = TAB_TARGET_COMMANDS.has(method) ? params : this.screened(method, params, session);
+    if (method === 'Runtime.runIfWaitingForDebugger') this.resumed(session, true);
     return this.link.send(method, screened, session);
   }
 
-  private screened(method: string, params: Message): Message {
-    if (method.startsWith('Browser.') || PROFILE_WIDE_COMMANDS.has(method)) throw unknownMethod(method);
+  private screened(method: string, params: Message, parent: string): Message {
+    if (method === 'Page.navigate') return { ...params, url: documentAddress(params.url) };
+    if (method === 'Page.createIsolatedWorld') return { ...params, grantUniveralAccess: false };
+    if (method === 'Target.setAutoAttach') return { ...params, filter: CHILD_TARGETS };
+    if (method === 'Fetch.enable' && documentsOnly(params)) return DOCUMENT_REQUESTS;
+    if (method === 'Fetch.continueRequest') return { requestId: params.requestId };
+
     if (method === 'Target.sendMessageToTarget') {
       const command = wrapped(params.message);
-      const inner = this.screened(command.method, record(command.params) ? command.params : {});
-      return { ...params, message: JSON.stringify({ ...command, params: inner }) };
+      const child = params.sessionId;
+      if (typeof child !== 'string' || this.owners.get(child)?.parent !== parent || command.sessionId !== undefined) {
+        throw unknownSession();
+      }
+      const inner = this.screened(command.method, record(command.params) ? command.params : {}, child);
+      return { sessionId: child, message: JSON.stringify({ id: command.id, method: command.method, params: inner }) };
     }
-    if (method.startsWith('Target.') && !RELATED_TARGET_COMMANDS.has(method)) throw unknownMethod(method);
+    if (method === 'Target.detachFromTarget') {
+      if (typeof params.sessionId !== 'string' || this.owners.get(params.sessionId)?.parent !== parent)
+        throw unknownSession();
+      return { sessionId: params.sessionId };
+    }
+    if (!TAB_COMMANDS.has(method)) throw unknownMethod(method);
     return params;
   }
 
   private async create(params: Message): Promise<Message> {
     const url = typeof params.url === 'string' && params.url !== '' ? params.url : 'about:blank';
-    const targetId = this.tabs.open(url, params.background === true);
+    const targetId = this.tabs.open(documentAddress(url), params.background === true);
     await this.announce(targetId);
     return { targetId };
   }
@@ -630,11 +788,11 @@ export class TabTransport implements ChromeTransport {
       case 'Fetch.continueRequest': {
         const decision = this.decision(browser, params.requestId);
         decision.deciding.delete(browser);
-        if (decision.deciding.size === 0) this.conclude(decision, method, params);
+        if (decision.deciding.size === 0) this.conclude(decision, true);
         return {};
       }
       case 'Fetch.failRequest':
-        this.conclude(this.decision(browser, params.requestId), method, params);
+        this.conclude(this.decision(browser, params.requestId), false);
         return {};
       default:
         throw unknownMethod(method);
