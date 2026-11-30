@@ -13,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { describeAccess, describeIncrease } from '../extension-access';
 import { EXTENSION_ID, ExtensionPackages } from './extension-packages';
 import type { Staged } from './extension-packages';
+import { enforceExtensionAccess, extensionPage } from './extension-policy';
 import { ExtensionUpdates } from './extension-updates';
 import { serveWebStore } from './web-store';
 
@@ -74,6 +75,7 @@ export class Extensions {
         host.removeWindow(window);
       },
     });
+    enforceExtensionAccess(this.api, session.defaultSession);
     ElectronChromeExtensions.handleCRXProtocol(session.defaultSession);
     const changed = (): void => {
       for (const listener of this.listeners) listener();
@@ -128,7 +130,7 @@ export class Extensions {
       return {
         id: extension.id,
         name: extension.name,
-        options: typeof page === 'string' ? new URL(page, extension.url).href : undefined,
+        options: extensionPage(extension.id, page),
         updateWaiting: this.updates.needsApproval(extension.id),
       };
     });
@@ -177,7 +179,7 @@ export class Extensions {
     const { response } = await ask(this.owner(frame), {
       type: 'question',
       message: `Add “${staged.name}” to keela?`,
-      detail: `${describeAccess(staged.manifest)}\n\nExtensions run in every keela window, including the agent window.`,
+      detail: `${describeAccess(staged.manifest)}\n\nExtensions run in your personal browsing windows.`,
       buttons: ['Add Extension', 'Cancel'],
       defaultId: 1,
       cancelId: 1,

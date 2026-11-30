@@ -38,8 +38,8 @@ Early. What works today:
 
 Not built yet:
 
-- **Sign-ins and profiles.** Every keela window, the agent window included, uses one browsing profile. Bringing sign-ins over from Chrome, separate profiles and clearing a profile are not built.
-- **Every extension.** Electron lacks some of the extension features Chrome has, so an extension that depends on them can fail. Extensions run in every keela window, the agent window included.
+- **Sign-ins and profiles.** Personal windows share a profile. The agent window has its own persistent sign-ins. Importing sign-ins from Chrome and managing additional profiles are not built.
+- **Every extension.** Electron lacks some of the extension features Chrome has, so an extension that depends on them can fail. Installed extensions run in personal browsing windows. Manifest V3 extensions can use Chromium’s scripting API. The legacy `tabs.insertCSS` API is disabled because the extension bridge cannot bind it to the authorized document. Cookie access requires a host grant that covers every port on that host.
 - **Location on a packaged Mac build.** keela asks per site and passes an allowed request to macOS. Getting a position back has not been checked on a packaged build.
 - **More agents.** Claude Code and Cursor.
 - **Releases.** Developer ID signing, notarization, auto-update, Intel Macs and Windows.
@@ -65,7 +65,7 @@ Everything that connects Codex lives on one page inside keela. Open it with the 
 ## Let Codex act in a browser
 
 1. On the Agents page, copy the Codex setup command and run it once in your terminal. Start a new Codex session so it loads the tool. In the project where you will start Codex, run `npm install browserclaw` so a Node.js script in that project can import the library.
-2. Choose **Open agent browser** on the Agents page, or **File → Open Agent Window** (⇧⌘N). keela opens the agent window. It uses the same browsing profile as your other keela windows, apart from your everyday Chrome, so sites you are signed in to in keela are signed in there too. To sign in to something new, choose **Take control** first.
+2. Choose **Open agent browser** on the Agents page, or **File → Open Agent Window** (⇧⌘N). keela opens the agent window. It starts with an empty tab and a separate profile. Choose **Take control** to sign in to a site you want the agent to use. That sign-in persists the next time you open the agent window.
 3. When the page is ready, choose **Hand back** if you took control. Start Codex with local network access, then ask it, for example, “Use the browserclaw keela browser to add the report to my reading list.”
 
    ```bash
@@ -85,7 +85,7 @@ Open the page in keela and sign in to the site as usual.
 2. Run the Codex setup command once if you have not already, and start a new Codex session.
 3. Ask Codex, for example, “Read my shared report with browserclaw keela and tell me the invoice total.” You can keep working in your tabs. **Stop sharing** or quit keela to end access.
 
-Each read loads the approved address in a page keela keeps out of sight, with the sign-ins you have in keela, and closes it afterwards. That page cannot open windows, show dialogs, download files or use your camera, microphone or notifications. Unsaved edits in an already-open tab are outside the reader. The tool returns the page title and a bounded amount of visible text.
+Each read requires the approved document URL, including its query and fragment. Share the final address if the page redirects. keela loads the page out of sight, with the sign-ins you have in keela, and closes it afterwards. That page cannot open windows, show dialogs, download files or use your camera, microphone or notifications. Unsaved edits in an already-open tab are outside the reader. The tool returns the page title and a bounded amount of visible text.
 
 ## Run from source
 
@@ -99,7 +99,7 @@ npm start
 
 On macOS, `npm start` also names the local Electron app keela, so the menu bar reads keela while you develop.
 
-Run from source, a local HTML file you open can read other files on your computer, because that is how Electron ships. The packaged app turns this off. Open HTML files you do not trust in the packaged app.
+`npm start` applies the packaged app’s local-file isolation setting to the development Electron binary. A direct source launch with stock Electron blocks local files until you run `npm start`.
 
 ## Test
 
@@ -135,10 +135,10 @@ npm run dist:mac   # release/keela-<version>-arm64.dmg and .zip
 - **Websites** run sandboxed in their own views with no bridge to keela, in a browsing profile separate from the one the toolbar and the Agents page use.
 - **The Codex connection** exists only while a page is shared or the agent window is open. It listens on `127.0.0.1`, on a port picked when it opens, and accepts only requests carrying a token generated at that moment. The port and token sit in a file only your user can read.
 - **The agent window** is debugged from inside keela, so no debugging port is opened. The agent connects to keela’s authenticated address on `127.0.0.1`, and keela passes through only the web tabs of the agent window. keela's own pages and your other windows are out of its reach. Its script reads the address and current token from `agent-browser.json`, a file readable only by your user. Taking control ends existing client sessions. Handing back issues a fresh token.
-- **One profile.** The agent window shares the browsing profile of your other keela windows, so an agent connected to it can act as you on any site you are signed in to in keela. keela refuses the debugger commands that read or change the cookie jar, whether sent to a tab or wrapped for one of its frames or workers, so an agent cannot export your sign-ins that way. It also ignores commands that change where downloads are saved. Sign in only to what you want the agent to reach.
+- **Agent profile.** The agent window keeps its own cookies and site permissions. It opens web pages in an extension-free profile. The agent connection restricts debugger commands and network data and ignores attempts to change the download directory. Sign in there only to sites you want the agent to reach.
 - **Tabs a page opens** in the agent window start paused. keela holds their first request, tells the connected agent client a new tab is waiting, and sends the request only when that client allows it. With no client connected, such as while you have control, they load straight away.
 - **Extensions** come from the Chrome Web Store through [electron-chrome-extensions](https://github.com/samuelmaddock/electron-browser-shell) and are stored with the rest of your app data. Only the store’s own address can ask keela to add or remove an extension, and keela asks you each time. The install prompt is written from the package keela downloaded, including the sites its content scripts run on. The download waits outside the extensions folder until you agree, so quitting with the prompt open installs nothing.
-- **Local HTML files** open the way they do in Chrome: in the packaged app, a page loaded from a file cannot read other files.
+- **Local HTML files** use Chromium’s file isolation in the packaged app and in development launches prepared by `npm start`. They open in personal windows.
 - **App data** lives in the OS app-data folder (`~/Library/Application Support/browserclaw` on macOS), including the browsing profile, extensions, bookmarks, history, your open tabs and your answers to site permission prompts. keela does not store the pages Codex reads.
 
 ## Layout

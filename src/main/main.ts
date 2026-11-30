@@ -8,6 +8,7 @@ import { registerOwnPages } from './browser/own-pages';
 import { BrowserShell } from './browser/shell';
 import { CodexBridge } from './codex-bridge';
 import { registerCodexSharing } from './codex-sharing';
+import { localFilesAreIsolated } from './browser/local-files';
 import { Library } from './library';
 import { Permissions } from './permissions';
 import { SessionStore } from './session-store';
@@ -55,14 +56,16 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     if (!app.isPackaged) app.dock?.setIcon(join(__dirname, '..', '..', 'resources', 'icon.png'));
     app.setAboutPanelOptions({ applicationName: APP_NAME });
     const userData = app.getPath('userData');
     const browser = new BrowserShell(
       new Library(join(userData, 'library.json')),
       new Permissions(join(userData, 'permissions.json')),
+      new Permissions(join(userData, 'agent-permissions.json')),
       new SessionStore(join(userData, 'session.json')),
+      app.isPackaged || (await localFilesAreIsolated(process.execPath).catch(() => false)),
     );
     app.on('before-quit', () => {
       browser.freeze();

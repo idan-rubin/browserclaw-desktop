@@ -77,12 +77,12 @@ export function shareable(address: string): boolean {
   }
 }
 
-// The origin check and the DOM read share one evaluation, so a redirect cannot slip between them.
+// Check the live address in the same isolated-world evaluation that reads the text.
 // It runs inside the page, where the unit tests cannot measure it; the Codex end-to-end test covers it.
 /* c8 ignore start */
-function extractText(origin: string): PageText | 'pending' | 'redirected' {
+function extractText(address: string): PageText | 'pending' | 'redirected' {
   if (location.href === 'about:blank') return 'pending';
-  if (location.origin !== origin) return 'redirected';
+  if (location.href !== address) return 'redirected';
   const body = document.querySelector('body');
   if (document.readyState === 'loading' || body === null) return 'pending';
   const parts: string[] = [];
@@ -91,6 +91,21 @@ function extractText(origin: string): PageText | 'pending' | 'redirected' {
     'script,style,noscript,template,input,textarea,select,button,[contenteditable],[hidden],[inert],[aria-hidden="true"],' +
     '[role="textbox"],[role="searchbox"],[role="combobox"],[role="listbox"],[role="option"],[role="button"],' +
     '[role="slider"],[role="spinbutton"],[role="switch"],[role="checkbox"],[role="radio"]';
+  const redactions = new WeakMap<Element, boolean>();
+  function redacted(element: Element): boolean {
+    const known = redactions.get(element);
+    if (known !== undefined) return known;
+    const style = getComputedStyle(element);
+    const hidden =
+      style.getPropertyValue('-webkit-text-security') !== 'none' ||
+      style.filter !== 'none' ||
+      style.maskImage !== 'none' ||
+      style.clipPath !== 'none' ||
+      (element.parentElement !== null && redacted(element.parentElement));
+    redactions.set(element, hidden);
+    return hidden;
+  }
+  const range = document.createRange();
   if (document.designMode.toLowerCase() !== 'on') {
     const nodes = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     for (let i = 0; i < 20_000 && remaining > 0; i++) {
@@ -100,9 +115,14 @@ function extractText(origin: string): PageText | 'pending' | 'redirected' {
       if (
         !parent ||
         parent.closest(excluded) ||
-        !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
+        redacted(parent)
       )
         continue;
+      const fill = getComputedStyle(parent).getPropertyValue('-webkit-text-fill-color');
+      if (fill === 'transparent' || (fill.startsWith('rgba(') && fill.endsWith(', 0)'))) continue;
+      range.selectNodeContents(node);
+      if (![...range.getClientRects()].some((rect) => rect.width > 0 && rect.height > 0)) continue;
       const line = (node.textContent ?? '').slice(0, remaining).replace(/\s+/g, ' ').trim();
       if (line !== '') {
         parts.push(line);
@@ -122,21 +142,31 @@ interface Reply {
 
 interface LifecycleEvent {
   method?: string;
-  params?: { frameId: string; name: string };
+  params?: { frameId?: string; name?: string; url?: string; frame?: { id: string; url: string; urlFragment?: string } };
 }
 
-function trackNetworkIdle(cdp: PageLink, sessionId: string) {
+function trackPage(cdp: PageLink, sessionId: string, address: string) {
   const idleFrames = new Set<string>();
+  const redirectedFrames = new Set<string>();
   const track = (event: TargetMessage): void => {
     if (event.sessionId !== sessionId) return;
     const { method, params } = JSON.parse(event.message) as LifecycleEvent;
-    if (method !== 'Page.lifecycleEvent' || params === undefined) return;
-    if (params.name === 'init') idleFrames.delete(params.frameId);
-    if (params.name === 'networkIdle') idleFrames.add(params.frameId);
+    if (method === 'Page.frameNavigated' && params?.frame !== undefined) {
+      const frame = params.frame;
+      const url = frame.url + (frame.urlFragment ?? '');
+      if (url !== 'about:blank' && url !== address) redirectedFrames.add(frame.id);
+    }
+    if (params?.frameId === undefined) return;
+    if (method === 'Page.navigatedWithinDocument' && params.url !== address) redirectedFrames.add(params.frameId);
+    if (method === 'Page.lifecycleEvent') {
+      if (params.name === 'init') idleFrames.delete(params.frameId);
+      if (params.name === 'networkIdle') idleFrames.add(params.frameId);
+    }
   };
   cdp.on('Target.receivedMessageFromTarget', track);
   return {
     idleFrames,
+    redirectedFrames,
     stop: (): void => {
       cdp.off('Target.receivedMessageFromTarget', track);
     },
@@ -187,12 +217,12 @@ async function readTarget(grant: Grant): Promise<PageText> {
     { url: 'about:blank', background: true },
     { timeout: READ_TIMEOUT_MS },
   );
-  let network: ReturnType<typeof trackNetworkIdle> | undefined;
+  let network: ReturnType<typeof trackPage> | undefined;
   try {
     signal.throwIfAborted();
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: false }, { signal });
     const command = targetCommands(cdp, sessionId, signal);
-    network = trackNetworkIdle(cdp, sessionId);
+    network = trackPage(cdp, sessionId, url.href);
     await command('Page.enable', {});
     await command('Page.setLifecycleEventsEnabled', { enabled: true });
     await command('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -202,7 +232,7 @@ async function readTarget(grant: Grant): Promise<PageText> {
       throw new Error('keela could not open the shared page.');
     }
 
-    const expression = `(${extractText.toString()})(${JSON.stringify(url.origin)})`;
+    const expression = `(${extractText.toString()})(${JSON.stringify(url.href)})`;
     let text: string | undefined;
     let changedAt = 0;
     let firstReadAt: number | undefined;
@@ -229,8 +259,8 @@ async function readTarget(grant: Grant): Promise<PageText> {
         )
           throw error;
       }
-      if (value === 'redirected')
-        throw new Error('This page redirected to another site. Sign in in keela, then share the final page.');
+      if (value === 'redirected' || network.redirectedFrames.has(frameId))
+        throw new Error('The shared page changed address. Open the final page in keela and share its address.');
       if (
         typeof value === 'object' &&
         value !== null &&

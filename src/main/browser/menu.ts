@@ -68,9 +68,9 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
         : [
             {
               label: 'Options',
-              click: inAnyWindow((window) => {
-                window.newTab(options);
-              }),
+              click: () => {
+                shell.openPersonalTab(options);
+              },
             },
           ]),
       {
@@ -359,9 +359,9 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
       submenu: [
         {
           label: 'Chrome Web Store',
-          click: inAnyWindow((window) => {
-            window.newTab(WEB_STORE);
-          }),
+          click: () => {
+            shell.openPersonalTab(WEB_STORE);
+          },
         },
         { type: 'separator' },
         ...(installed.length === 0 ? [{ label: 'No Extensions', enabled: false }] : installed.map(extension)),

@@ -1,0 +1,415 @@
+import type {
+  Session,
+  IpcMainInvokeEvent,
+  IpcMainServiceWorkerInvokeEvent,
+  IpcMainServiceWorkerEvent,
+  ServiceWorkerMain,
+  WebContents,
+} from 'electron';
+
+type Fields = Record<string, unknown>;
+type InvokeEvent = IpcMainInvokeEvent | IpcMainServiceWorkerInvokeEvent;
+
+function fields(value: unknown): Fields {
+  return value !== null && typeof value === 'object' ? (value as Fields) : {};
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+function url(value: unknown): URL | undefined {
+  return typeof value === 'string' && URL.canParse(value) ? new URL(value) : undefined;
+}
+
+function hostGranted(origins: string[], address: unknown, allPorts = false): boolean {
+  const target = url(address);
+  if (target === undefined || !['http:', 'https:'].includes(target.protocol)) return false;
+  return origins.some((pattern) => {
+    if (pattern === '<all_urls>') return true;
+    const match = /^(https?|\*):\/\/(\*|(?:\*\.)?[\w.-]+|\[[\da-f:]+\])(?::(\d+|\*))?\/.*$/i.exec(pattern);
+    if (match === null) return false;
+    const [, scheme, host, port] = match;
+    if (scheme !== '*' && scheme !== target.protocol.slice(0, -1)) return false;
+    const actualPort = target.port || (target.protocol === 'https:' ? '443' : '80');
+    if (port !== undefined && port !== '*' && (allPorts || port !== actualPort)) return false;
+    const domain = host?.toLowerCase();
+    if (domain?.startsWith('*.') === true) {
+      return target.hostname === domain.slice(2) || target.hostname.endsWith(domain.slice(1));
+    }
+    return domain === '*' || domain === target.hostname;
+  });
+}
+
+interface Grants {
+  permissions: string[];
+  origins: string[];
+}
+
+// The SDK doesn't track Chrome's temporary activeTab grant. Keep it on the
+// clicked tab until a main-frame navigation leaves that origin or the tab closes.
+const activeTabs = new WeakMap<Grants, Map<number, string>>();
+
+function grantActiveTab(grants: Grants, contents: WebContents): void {
+  const address = url(contents.getURL());
+  if (
+    !grants.permissions.includes('activeTab') ||
+    address === undefined ||
+    !['http:', 'https:'].includes(address.protocol)
+  )
+    return;
+  const tabs = activeTabs.get(grants) ?? new Map<number, string>();
+  if (tabs.has(contents.id)) return;
+  activeTabs.set(grants, tabs);
+  const id = contents.id;
+  tabs.set(id, address.origin);
+  const revoke = (): void => {
+    tabs.delete(id);
+    contents.off('did-start-navigation', navigation);
+    contents.off('destroyed', revoke);
+  };
+  const navigation = (event: { isMainFrame: boolean; url: string }): void => {
+    if (event.isMainFrame && url(event.url)?.origin !== address.origin) revoke();
+  };
+  contents.on('did-start-navigation', navigation);
+  contents.once('destroyed', revoke);
+}
+
+function tabHost(grants: Grants, tab: Fields): boolean {
+  if (hostGranted(grants.origins, tab.url)) return true;
+  const active = typeof tab.id === 'number' ? activeTabs.get(grants)?.get(tab.id) : undefined;
+  return grants.permissions.includes('activeTab') && active !== undefined && active === url(tab.url)?.origin;
+}
+
+function readTab(grants: Grants, tab: Fields): boolean {
+  return grants.permissions.includes('tabs') || tabHost(grants, tab);
+}
+
+function tabFields(grants: Grants, tab: Fields, values: Fields = tab): Fields {
+  if (readTab(grants, tab)) return values;
+  const copy = { ...values };
+  delete copy.url;
+  delete copy.pendingUrl;
+  delete copy.title;
+  delete copy.favIconUrl;
+  return copy;
+}
+
+// Match tab-query wildcards without passing private title/URL selectors into the SDK,
+// which otherwise rewrites cached tab indexes based on its unredacted matches.
+function wildcard(pattern: string, value: string): boolean {
+  const parts = pattern.split('*');
+  if (parts.length === 1) return pattern === value;
+  const start = parts.shift() ?? '';
+  const end = parts.pop() ?? '';
+  if (!value.startsWith(start) || !value.endsWith(end)) return false;
+  let offset = start.length;
+  for (const part of parts) {
+    offset = value.indexOf(part, offset);
+    if (offset < 0) return false;
+    offset += part.length;
+  }
+  return offset <= value.length - end.length;
+}
+
+function matchesQuery(details: Fields, tab: Fields): boolean {
+  if (typeof details.title === 'string' && (typeof tab.title !== 'string' || !wildcard(details.title, tab.title)))
+    return false;
+  if (details.url === undefined) return true;
+  const address = tab.url;
+  const patterns = typeof details.url === 'string' ? [details.url] : strings(details.url);
+  return (
+    typeof address === 'string' && patterns.some((pattern) => pattern === '<all_urls>' || wildcard(pattern, address))
+  );
+}
+
+function resultFields(grants: Grants, result: unknown): unknown {
+  if (Array.isArray(result)) return result.map((entry: unknown) => resultFields(grants, entry));
+  if (result === null || typeof result !== 'object') return result;
+  const data = fields(result);
+  if (Array.isArray(data.tabs)) return { ...data, tabs: resultFields(grants, data.tabs) };
+  return tabFields(grants, data);
+}
+
+// A domain cookie covers its subdomains. Only a grant for its own domain can authorize
+// an unscoped enumeration or change event. Secure cookies always require HTTPS access.
+function cookieAllowed(grants: Grants, cookie: Fields): boolean {
+  const host = typeof cookie.domain === 'string' ? cookie.domain.replace(/^\./, '') : '';
+  return (
+    host !== '' &&
+    (hostGranted(grants.origins, 'https://' + host, true) ||
+      (cookie.secure !== true && hostGranted(grants.origins, 'http://' + host, true)))
+  );
+}
+
+function denied(): never {
+  throw new Error('This extension does not have access.');
+}
+
+const UI_METHODS = new Set([
+  'browserAction.getState',
+  'browserAction.activate',
+  'browserAction.addObserver',
+  'browserAction.removeObserver',
+]);
+const NAMED_APIS = ['cookies', 'webNavigation', 'notifications', 'contextMenus'];
+
+function authorizedAPI(grants: Grants, name: string): boolean {
+  const api = name.split('.')[0] ?? '';
+  return !NAMED_APIS.includes(api) || grants.permissions.includes(api);
+}
+
+function extensionOrigin(address: string | undefined, id: string): boolean {
+  const actual = url(address);
+  return actual?.protocol === 'chrome-extension:' && actual.hostname === id;
+}
+
+export function extensionPage(id: string, path: unknown): string | undefined {
+  const base = 'chrome-extension://' + id + '/';
+  if (typeof path !== 'string' || path === '' || !URL.canParse(path, base)) return undefined;
+  const target = new URL(path, base);
+  return extensionOrigin(target.href, id) ? target.href : undefined;
+}
+
+function extensionNavigation(id: string, address: unknown): boolean {
+  const target = url(address);
+  return (
+    target?.protocol === 'https:' ||
+    target?.protocol === 'http:' ||
+    target?.href === 'about:blank' ||
+    extensionPage(id, address) !== undefined
+  );
+}
+
+function senderOrigin(event: InvokeEvent): string | undefined {
+  return event.type === 'service-worker' ? event.serviceWorker.scope : event.senderFrame?.origin;
+}
+
+type Listener =
+  { type: 'frame'; host: WebContents; extensionId: string } | { type: 'service-worker'; extensionId: string };
+
+type WorkerListener = (event: IpcMainServiceWorkerEvent, extensionId: string, eventName: string) => void;
+
+interface Router {
+  delegate: { onAddListener: WorkerListener; onRemoveListener: WorkerListener };
+  onExtensionMessage(event: InvokeEvent, id: string | undefined, method: string, ...args: unknown[]): Promise<unknown>;
+  addListener(listener: Listener, id: string, name: string): void;
+  sendEvent(id: string | undefined, name: string, ...args: unknown[]): void;
+  listeners: Map<string, Listener[]>;
+  filterListeners(keep: (listener: Listener) => boolean): void;
+}
+
+// This is the subset of the pinned SDK's internal interface used by this adapter.
+interface ExtensionSDK {
+  ctx: {
+    router: Router;
+    session: Session;
+    store: { getTabById(id: number): WebContents | undefined; getActiveTabOfCurrentWindow(): WebContents | undefined };
+  };
+  api: { permissions: { permissionMap: Map<string, Grants> } };
+}
+
+/** electron-chrome-extensions 4.10.0 delegates extension IPC to this router. Apply the
+ * user's grants in the main process before invoking handlers and before delivering data. */
+export function enforceExtensionAccess(instance: unknown, toolbarSession: Session): void {
+  const sdk = instance as ExtensionSDK;
+  const { router, store, session } = sdk.ctx;
+  const invoke = router.onExtensionMessage.bind(router);
+  const add = router.addListener.bind(router);
+  const permissions = sdk.api.permissions.permissionMap;
+
+  // The SDK drops the worker identity before addListener/removeListener. Bind its two
+  // worker IPC handlers to the actual scope before accepting a subscription change.
+  const secured = new WeakSet<ServiceWorkerMain>();
+  session.serviceWorkers.on('running-status-changed', ({ runningStatus, versionId }) => {
+    if (runningStatus !== 'starting') return;
+    const worker = session.serviceWorkers.getWorkerFromVersionID(versionId);
+    if (worker === undefined || secured.has(worker) || url(worker.scope)?.protocol !== 'chrome-extension:') return;
+    secured.add(worker);
+    const bind = (channel: string, handle: WorkerListener): void => {
+      worker.ipc.removeListener(channel, handle);
+      worker.ipc.on(channel, (event, id: unknown, name: unknown) => {
+        if (typeof id === 'string' && typeof name === 'string' && extensionOrigin(event.serviceWorker.scope, id)) {
+          handle(event, id, name);
+        }
+      });
+    };
+    bind('crx-add-listener', router.delegate.onAddListener);
+    bind('crx-remove-listener', router.delegate.onRemoveListener);
+  });
+
+  router.onExtensionMessage = async (event, id, method, ...args: unknown[]): Promise<unknown> => {
+    if (UI_METHODS.has(method)) {
+      if (
+        event.type !== 'frame' ||
+        event.sender.session !== toolbarSession ||
+        event.senderFrame !== event.sender.mainFrame ||
+        event.senderFrame.url !== 'keela://app/renderer/browser/index.html'
+      )
+        denied();
+      const click = fields(args[0]);
+      if (method === 'browserAction.activate' && click.eventType === 'click' && typeof click.extensionId === 'string') {
+        const target =
+          typeof click.tabId === 'number' && click.tabId >= 0
+            ? store.getTabById(click.tabId)
+            : store.getActiveTabOfCurrentWindow();
+        const grants = permissions.get(click.extensionId);
+        if (target !== undefined && grants !== undefined) grantActiveTab(grants, target);
+      }
+      return invoke(event, undefined, method, ...args);
+    }
+    if (typeof id !== 'string' || !extensionOrigin(senderOrigin(event), id)) denied();
+    const extension = session.extensions.getExtension(id);
+    if (extension === null) denied();
+    const grants = permissions.get(id);
+    if (grants === undefined) denied();
+    if (!authorizedAPI(grants, method)) denied();
+    const details = fields(args[0]);
+    if (method === 'tabs.create' || method === 'tabs.update' || method === 'windows.create') {
+      const target = method === 'tabs.update' && typeof args[0] !== 'object' ? fields(args[1]).url : details.url;
+      const addresses = Array.isArray(target) && method === 'windows.create' ? target : [target];
+      if (target !== undefined && !addresses.every((address: unknown) => extensionNavigation(id, address))) denied();
+    }
+    if (method === 'browserAction.setPopup' && details.popup !== '' && extensionPage(id, details.popup) === undefined)
+      denied();
+    if (method === 'runtime.openOptionsPage') {
+      const manifest = fields(extension.manifest);
+      if (extensionPage(id, fields(manifest.options_ui).page ?? manifest.options_page) === undefined) denied();
+    }
+
+    if (method === 'permissions.request' || method === 'permissions.remove') {
+      const manifest = fields(extension.manifest);
+      const optional = strings(manifest.optional_permissions);
+      const optionalHosts = strings(manifest.optional_host_permissions);
+      const names = strings(details.permissions);
+      const hosts = strings(details.origins);
+      if (method === 'permissions.remove') {
+        if (names.some((p) => !optional.includes(p)) || hosts.some((p) => !optionalHosts.includes(p))) return false;
+        if (names.includes('activeTab')) activeTabs.delete(grants);
+        grants.permissions = grants.permissions.filter((p) => !names.includes(p));
+        grants.origins = grants.origins.filter((p) => !hosts.includes(p));
+        return true;
+      }
+      // Optional permissions were included in keela's installation approval.
+      if (
+        names.some((p) => !optional.includes(p) && !grants.permissions.includes(p)) ||
+        hosts.some((p) => !optionalHosts.includes(p) && !grants.origins.includes(p))
+      )
+        return false;
+      grants.permissions = [...new Set([...grants.permissions, ...names])];
+      grants.origins = [...new Set([...grants.origins, ...hosts])];
+      return true;
+    }
+
+    if (method.startsWith('cookies.') && method !== 'cookies.getAllCookieStores') {
+      if ((method !== 'cookies.getAll' || details.url !== undefined) && !hostGranted(grants.origins, details.url, true))
+        denied();
+      if (method === 'cookies.set') {
+        const target = url(details.url);
+        if (target === undefined) denied();
+        // Chromium accepts Secure cookies on trustworthy HTTP loopback URLs as well.
+        const secure = details.secure === true || details.sameSite === 'no_restriction';
+        if (secure && !hostGranted(grants.origins, 'https://' + target.host, true)) denied();
+        const domain = details.domain ?? target.hostname;
+        if (!cookieAllowed(grants, { domain, secure: secure || target.protocol === 'https:' })) denied();
+      }
+    }
+    if (method === 'cookies.remove') {
+      if (typeof details.url !== 'string' || typeof details.name !== 'string') denied();
+      const [cookie] = await session.cookies.get({ url: details.url, name: details.name });
+      if (
+        permissions.get(id) !== grants ||
+        !authorizedAPI(grants, method) ||
+        !hostGranted(grants.origins, details.url, true)
+      )
+        denied();
+      if (cookie === undefined || !cookieAllowed(grants, fields(cookie))) return null;
+      // Electron's remove(url, name) can select a parent-domain cookie at deletion time.
+      // Expiring the authorized cookie by its precise domain, path and name avoids that race.
+      await session.cookies.set({
+        url: details.url,
+        name: cookie.name,
+        value: '',
+        path: cookie.path ?? '/',
+        expirationDate: 1,
+        secure: cookie.secure === true,
+        httpOnly: cookie.httpOnly === true,
+        sameSite: cookie.sameSite,
+        ...(cookie.hostOnly === false && cookie.domain !== undefined ? { domain: cookie.domain } : {}),
+      });
+      return { url: details.url, name: details.name };
+    }
+    // This legacy SDK method applies CSS to WebContents, which can change documents
+    // after authorization. MV3 extensions can use Chromium's permission-checked scripting API.
+    if (method === 'tabs.insertCSS') denied();
+    const filterTabs = method === 'tabs.query' && (details.url !== undefined || details.title !== undefined);
+    if (filterTabs) {
+      const publicQuery = { ...details };
+      delete publicQuery.url;
+      delete publicQuery.title;
+      args[0] = publicQuery;
+    }
+    const result = await invoke(event, id, method, ...args);
+    // Recheck grants if the extension was unloaded or optional access was revoked mid-call.
+    if (permissions.get(id) !== grants || !authorizedAPI(grants, method)) denied();
+    if (method === 'cookies.getAll') {
+      return Array.isArray(result) ? result.filter((cookie: unknown) => cookieAllowed(grants, fields(cookie))) : [];
+    }
+    if (method === 'cookies.get' || method === 'cookies.set') {
+      return cookieAllowed(grants, fields(result)) ? result : null;
+    }
+    if (method.startsWith('tabs.') || method.startsWith('windows.')) {
+      if (filterTabs && Array.isArray(result)) {
+        return result.filter((value: unknown) => {
+          const tab = fields(value);
+          return readTab(grants, tab) && matchesQuery(details, tab);
+        });
+      }
+      return resultFields(grants, result);
+    }
+    return result;
+  };
+  const validRecipient = (listener: Listener): boolean =>
+    listener.type === 'service-worker' ||
+    (!listener.host.isDestroyed() && extensionOrigin(listener.host.mainFrame.origin, listener.extensionId));
+  router.addListener = (listener, id, name) => {
+    const grants = permissions.get(id);
+    if (grants !== undefined && authorizedAPI(grants, name) && validRecipient(listener)) add(listener, id, name);
+  };
+  router.sendEvent = (targetId, name, ...args: unknown[]) => {
+    if (!router.listeners.has(name)) return;
+    // The SDK stores a WebContents for frame listeners. It may have navigated since registration.
+    router.filterListeners(validRecipient);
+    for (const listener of router.listeners.get(name) ?? []) {
+      const id = listener.extensionId;
+      if (targetId !== undefined && id !== targetId) continue;
+      const grants = permissions.get(id);
+      if (grants === undefined) continue;
+      const deliver = (recipient: Pick<WebContents, 'send'>): void => {
+        if (permissions.get(id) !== grants || !authorizedAPI(grants, name)) return;
+        if (router.listeners.get(name)?.includes(listener) !== true) return;
+        if (name === 'cookies.onChanged' && !cookieAllowed(grants, fields(fields(args[0]).cookie))) return;
+        let visible = args;
+        if (name === 'tabs.onUpdated') {
+          const tab = fields(args[2]);
+          const change = tabFields(grants, tab, fields(args[1]));
+          if (Object.keys(change).length === 0) return;
+          visible = [args[0], change, tabFields(grants, tab)];
+        } else if (name === 'tabs.onCreated' || name === 'browserAction.onClicked' || name.startsWith('windows.')) {
+          visible = args.map((value) => resultFields(grants, value));
+        } else if (name === 'contextMenus.onClicked') {
+          visible = [args[0], resultFields(grants, args[1])];
+        }
+        recipient.send('crx-' + name, ...visible);
+      };
+      if (listener.type === 'frame') deliver(listener.host.mainFrame);
+      else {
+        // Worker startup is asynchronous. Check the current grant just before delivery.
+        void session.serviceWorkers
+          .startWorkerForScope('chrome-extension://' + id + '/')
+          .then(deliver)
+          .catch(() => undefined);
+      }
+    }
+  };
+}

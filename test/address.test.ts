@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { resolveAddress } from '../src/shared/address';
+import { isAgentAddress, resolveAddress } from '../src/shared/address';
 
 const search = (text: string): string => 'https://www.google.com/search?q=' + encodeURIComponent(text);
 
@@ -13,6 +13,12 @@ void test('opens what looks like an address', () => {
   assert.equal(resolveAddress('devbox:3000/status'), 'https://devbox:3000/status');
   assert.equal(resolveAddress('about:blank'), 'about:blank');
   assert.equal(resolveAddress('file:///tmp/report.html'), 'file:///tmp/report.html');
+  assert.equal(
+    resolveAddress('https://example.com/team report?key=private#section'),
+    'https://example.com/team%20report?key=private#section',
+  );
+  assert.equal(resolveAddress('file:///tmp/team report.html'), 'file:///tmp/team%20report.html');
+  assert.equal(resolveAddress('https://bad host/private'), undefined);
 });
 
 void test('uses plain http for this computer and for numbered hosts', () => {
@@ -31,6 +37,21 @@ void test('searches for everything else', () => {
   assert.equal(resolveAddress('javascript:alert(1)'), search('javascript:alert(1)'));
   assert.equal(resolveAddress('data:text/html,<p>'), search('data:text/html,<p>'));
   assert.equal(resolveAddress('999.999.999.999:99999'), search('999.999.999.999:99999'));
-  assert.equal(resolveAddress('http://'), search('http://'));
+  assert.equal(resolveAddress('http://'), undefined);
   assert.equal(resolveAddress('devbox:99999'), search('devbox:99999'));
+});
+
+void test('limits inspectable agent documents to web pages and the empty page', () => {
+  for (const address of ['https://example.com/', 'HTTP://localhost:8000', 'about:blank']) {
+    assert.ok(isAgentAddress(address), address);
+  }
+  for (const address of [
+    'not an address',
+    'about:settings',
+    'file:///tmp/report.html',
+    'keela://app/',
+    'chrome-extension://id/page.html',
+  ]) {
+    assert.equal(isAgentAddress(address), false, address);
+  }
 });

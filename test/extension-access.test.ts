@@ -103,12 +103,12 @@ void test('counts what an extension gains from the rest of its manifest', () => 
   assert.equal(asksForMore(listening, listening), false);
   assert.equal(
     describeIncrease(listening, { externally_connectable: { matches: ['https://*.example.net/*'] } }),
-    'It would also ask for: messages from websites at *.example.net.',
+    'It would also ask for: messages from websites at https://*.example.net/*.',
   );
   const everyExtension = { externally_connectable: { ids: ['*'] } };
   assert.equal(
     describeIncrease(everyExtension, { externally_connectable: { ids: ['*'], matches: ['<all_urls>'] } }),
-    'It would also ask for: messages from websites at *.',
+    'It would also ask for: messages from websites at <all_urls>.',
   );
 });
 
@@ -127,7 +127,7 @@ void test('tells when a new version asks for more than the one in use', () => {
     content_scripts: [{ matches: ['https://docs.example.net/*'] }],
   };
   assert.equal(asksForMore(inUse, inUse), false);
-  assert.equal(asksForMore(inUse, { permissions: ['tabs'], host_permissions: ['https://docs.example.net/*'] }), false);
+  assert.equal(asksForMore(inUse, { permissions: ['tabs'], host_permissions: ['https://docs.example.net/*'] }), true);
   assert.equal(asksForMore(inUse, {}), false);
   assert.equal(asksForMore(inUse, { ...inUse, permissions: ['storage', 'cookies'] }), true);
   assert.equal(asksForMore(inUse, { ...inUse, optional_permissions: ['history'] }), true);
@@ -159,11 +159,57 @@ void test('says what a new version adds', () => {
       ...inUse,
       content_scripts: [{ matches: ['https://bank.example/*', '*://*.example.com/*'] }],
     }),
-    'It would also read and change your data on: *.example.com, bank.example.',
+    'It would also ask for: content scripts on https://bank.example/* (all matching pages with default frame settings), ' +
+      'content scripts on *://*.example.com/* (all matching pages with default frame settings).',
   );
   assert.equal(
     describeIncrease(inUse, { permissions: ['storage', 'tabs'], host_permissions: ['https://*:443/*'] }),
-    'It would read and change your data on all websites.\nIt would also ask for: tabs.',
+    'It would also ask for: tabs, required site access to https://*:443/*.',
+  );
+});
+
+void test('keeps original grant types, match patterns and frame restrictions when comparing updates', () => {
+  const script = (matches: string[], settings = {}) => ({
+    content_scripts: [{ matches, js: ['entry.js'], ...settings }],
+  });
+  const http = 'http://app.example/reports/*';
+  const https = 'https://app.example/reports/*';
+  const limited = script([http], { exclude_matches: ['http://app.example/reports/private/*'], all_frames: false });
+  assert.equal(asksForMore(limited, script([http])), true);
+  assert.equal(
+    asksForMore(limited, { ...limited, content_scripts: [{ ...limited.content_scripts[0], js: ['new.js'] }] }),
+    false,
+  );
+  assert.equal(asksForMore(script([http]), script([https])), true);
+  assert.equal(asksForMore(script([https]), script(['https://app.example/*'])), true);
+  assert.equal(asksForMore(script([https]), script([https], { all_frames: true })), true);
+  assert.equal(asksForMore(script([https]), { host_permissions: [https] }), true);
+  const stylesheet = { content_scripts: [{ matches: [https], css: ['page.css'] }] };
+  assert.equal(asksForMore(stylesheet, stylesheet), false);
+  assert.equal(asksForMore(stylesheet, script([https])), true);
+  const oneSender = { externally_connectable: { ids: ['a'.repeat(32)] } };
+  assert.equal(asksForMore({}, oneSender), false);
+  assert.equal(asksForMore(oneSender, { externally_connectable: { ids: ['b'.repeat(32)] } }), true);
+  assert.match(describeIncrease(oneSender, {}), /messages from all extensions/);
+  assert.equal(asksForMore({ host_permissions: [https] }, script([https])), true);
+  assert.equal(asksForMore({ optional_host_permissions: [https] }, { host_permissions: [https] }), true);
+  assert.equal(asksForMore({ host_permissions: [https] }, { optional_host_permissions: [https] }), false);
+  assert.equal(asksForMore({ permissions: ['<all_urls>'] }, { optional_permissions: [https] }), false);
+  assert.equal(asksForMore({ permissions: [http] }, { permissions: ['optionalFeature'] }), true);
+  assert.match(
+    describeIncrease({}, { optional_permissions: ['history'], optional_host_permissions: [https] }),
+    /optional history, optional site access/,
+  );
+  assert.equal(
+    asksForMore({ externally_connectable: { matches: [http] } }, { externally_connectable: { matches: [https] } }),
+    true,
+  );
+  assert.equal(
+    asksForMore(
+      { chrome_url_overrides: { history: 'history.html' } },
+      { chrome_url_overrides: { newtab: 'tab.html' } },
+    ),
+    true,
   );
 });
 

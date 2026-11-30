@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { Permissions, question, requested } from '../src/main/permissions';
+import { permissionOrigin, Permissions, question, requested } from '../src/main/permissions';
 
 function folder(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'keela-permissions-'));
@@ -86,4 +86,18 @@ void test('forgets the oldest sites past a thousand and survives an unwritable f
   }
   assert.equal(permissions.answer('https://site0.example', ['notifications']), undefined);
   assert.equal(permissions.answer('https://site1000.example', ['notifications']), true);
+});
+
+void test('ties permissions to web origins and rejects unpromptable origins', () => {
+  assert.equal(permissionOrigin('https://meet.example/room'), 'https://meet.example');
+  assert.equal(permissionOrigin('http://localhost:8000/'), 'http://localhost:8000');
+  for (const origin of [
+    'null',
+    '',
+    'file:///tmp/document.html',
+    'data:text/plain,hello',
+    'chrome-extension://test/popup.html',
+  ]) {
+    assert.equal(permissionOrigin(origin), undefined);
+  }
 });
