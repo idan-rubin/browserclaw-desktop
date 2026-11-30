@@ -1,0 +1,7 @@
+extends: electron-builder.yml
+electronFuses:
+  enableNodeCliInspectArguments: true
+mac:
+  identity: '-'
+  hardenedRuntime: false
+  notarize: false

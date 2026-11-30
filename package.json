@@ -25,9 +25,9 @@
     "test": "c8 node --enable-source-maps --test dist/tools/test/*.test.js",
     "test:codex": "tsx test/codex-e2e.ts",
     "test:agent": "tsx test/agent-e2e.ts",
-    "dist:mac": "electron-builder --mac --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false -c.mac.notarize=false",
+    "dist:mac": "electron-builder --mac --publish never --config electron-builder.adhoc.yml",
     "dist:mac:release": "electron-builder --mac --publish never -c.forceCodeSigning=true",
-    "dist:dir": "electron-builder --dir --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false -c.mac.notarize=false"
+    "dist:dir": "electron-builder --dir --publish never --config electron-builder.adhoc.yml"
   },
   "dependencies": {
     "electron-chrome-extensions": "4.10.0",

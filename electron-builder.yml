@@ -17,6 +17,9 @@ extraResources:
 npmRebuild: false
 publish: null
 electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
   grantFileProtocolExtraPrivileges: false
 mac:
   category: public.app-category.developer-tools

@@ -48,7 +48,7 @@ Not built yet:
 
 There are no releases yet. Every run of the [CI workflow](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml) on `main` uploads an Apple Silicon build as the `browserclaw-mac-arm64` artifact (GitHub sign-in required to download).
 
-You need an Apple Silicon Mac and the Codex CLI. To let Codex act in the agent window, you also need Node.js 22 or later, npm, and the browserclaw library in the project that runs the script.
+You need an Apple Silicon Mac, the Codex CLI and Node.js 22 or later, which Codex uses to start keela’s tool. To let Codex act in the agent window, you also need npm and the browserclaw library in the project that runs the script.
 
 The build is ad-hoc signed for now, so macOS will not open a downloaded copy on a double-click. After moving the app to Applications, either allow it under System Settings → Privacy & Security → Open Anyway, or run:
 
@@ -115,7 +115,7 @@ The end-to-end tests launch the real app and drive Codex through a local model f
 - `npm run test:codex` signs in to a local site in a keela tab, shares its report and has Codex read it while a simulated person keeps typing in another tab.
 - `npm run test:agent` opens the agent window, uses a BrowserClaw script to place an order, then takes control while a simulated person signs in. It checks that work already started in the page can finish, the old script loses access, and a fresh connection resumes on the same page. It also has a page open two tabs and checks that the one at a refused address is never requested. The test checks captured Codex inputs and script output for the password and connection tokens.
 
-On Linux, run them under a display: `xvfb-run -a npm run test:agent`. To test a packaged build, point them at the binary:
+On Linux, run them under a display: `xvfb-run -a npm run test:agent`. To test a packaged build, make an ad-hoc one with `npm run dist:dir` and point them at the binary:
 
 ```bash
 BROWSERCLAW_KEELA_EXECUTABLE="$PWD/release/mac-arm64/keela.app/Contents/MacOS/keela" npm run test:agent
@@ -140,10 +140,13 @@ APPLE_API_KEY_ID=XXXXXXXXXX
 APPLE_API_ISSUER=00000000-0000-0000-0000-000000000000
 ```
 
+No packaged build can be started as plain Node.js, and all of them ignore `NODE_OPTIONS`. The release build also ignores the inspector arguments, so the end-to-end tests need an ad-hoc build.
+
 ## How the pieces talk
 
 - **keela's own pages** (the toolbar of each window, the new tab page and the Agents page) have no Node access. They run sandboxed with context isolation and can only call the handful of functions in [`src/shared/api.ts`](./src/shared/api.ts). The main process answers those calls only for pages it loaded itself, never for a website. They are served from `keela://app/`, and a website cannot send a tab to them, open them or show them in a frame.
 - **Websites** run sandboxed in their own views with no bridge to keela, in a browsing profile separate from the one the toolbar and the Agents page use.
+- **The tool Codex starts** is a script inside the app that Codex runs with your own Node.js. It carries none of keela’s camera, microphone or location access.
 - **The Codex connection** exists only while a page is shared or the agent window is open. It listens on `127.0.0.1`, on a port picked when it opens, and accepts only requests carrying a token generated at that moment. The port and token sit in a file only your user can read.
 - **The agent window** is debugged from inside keela, so no debugging port is opened. The agent connects to keela’s authenticated address on `127.0.0.1`, and keela passes through only the web tabs of the agent window. keela's own pages and your other windows are out of its reach. Its script reads the address and current token from `agent-browser.json`, a file readable only by your user. Taking control ends existing client sessions. Handing back issues a fresh token.
 - **Agent profile.** The agent window keeps its own cookies and site permissions. It opens web pages in an extension-free profile. The agent connection restricts debugger commands and network data and ignores attempts to change the download directory. Sign in there only to sites you want the agent to reach.
@@ -154,16 +157,17 @@ APPLE_API_ISSUER=00000000-0000-0000-0000-000000000000
 
 ## Layout
 
-| Path                   | What it is                                          |
-| ---------------------- | --------------------------------------------------- |
-| `src/main`             | Main process: page sharing and the agent connection |
-| `src/main/browser`     | Browser windows, tabs and menus                     |
-| `src/preload`          | The bridges exposed to keela's own pages            |
-| `src/renderer`         | keela's pages: plain HTML, CSS and TypeScript       |
-| `src/shared`           | Types and address parsing shared by all three       |
-| `scripts`              | Build helper and the tool Codex starts              |
-| `test`                 | Unit tests and the two end-to-end tests             |
-| `electron-builder.yml` | Packaging config                                    |
+| Path                         | What it is                                          |
+| ---------------------------- | --------------------------------------------------- |
+| `src/main`                   | Main process: page sharing and the agent connection |
+| `src/main/browser`           | Browser windows, tabs and menus                     |
+| `src/preload`                | The bridges exposed to keela's own pages            |
+| `src/renderer`               | keela's pages: plain HTML, CSS and TypeScript       |
+| `src/shared`                 | Types and address parsing shared by all three       |
+| `scripts`                    | Build helper and the tool Codex starts              |
+| `test`                       | Unit tests and the two end-to-end tests             |
+| `electron-builder.yml`       | Packaging config, as the release build uses it      |
+| `electron-builder.adhoc.yml` | What ad-hoc builds change                           |
 
 ## License
 
