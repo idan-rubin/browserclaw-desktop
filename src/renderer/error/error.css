@@ -48,7 +48,8 @@ p {
   font: 12.5px/1.5 var(--mono);
 }
 
-button {
+#retry {
+  display: inline-block;
   margin-top: 20px;
   padding: 9px 16px;
   border: 0;
@@ -57,10 +58,11 @@ button {
   color: var(--on-accent);
   font: inherit;
   font-weight: 650;
+  text-decoration: none;
   cursor: pointer;
 }
 
-button:focus-visible {
+#retry:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 2px;
 }

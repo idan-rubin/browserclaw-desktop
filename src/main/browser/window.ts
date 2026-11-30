@@ -23,6 +23,7 @@ const ERROR_PAGE = 'renderer/error/index.html';
 const AGENTS_PAGE = 'renderer/index.html';
 const NEW_TAB_URL = ownPage(NEW_TAB_PAGE);
 const ERROR_URL = ownPage(ERROR_PAGE);
+const RETRY_URL = ownPage('renderer/error/retry');
 
 const TOOLBAR_HEIGHT = 80;
 const FIND_HEIGHT = 40;
@@ -466,7 +467,7 @@ export class KeelaWindow {
   private createTab(address: string | undefined, options: { background?: boolean; keepFocus?: boolean }): Tab {
     const tab = this.adopt(this.webView(), 'web', options);
     if (address === undefined) {
-      this.loadNewTabPage(tab);
+      void tab.view.webContents.loadURL(NEW_TAB_URL);
       if (options.background !== true && options.keepFocus !== true) this.focusAddress();
     } else {
       this.load(tab, address);
@@ -567,7 +568,10 @@ export class KeelaWindow {
     const keepOut = (event: { url: string; preventDefault(): void }): void => {
       if (isOwnPage(event.url)) event.preventDefault();
     };
-    contents.on('will-frame-navigate', keepOut);
+    contents.on('will-frame-navigate', (event) => {
+      keepOut(event);
+      if (event.url === RETRY_URL && tab.failed !== undefined) this.load(tab, tab.failed);
+    });
     contents.on('will-redirect', keepOut);
     contents.setWindowOpenHandler((details) => this.opening(tab, details));
     contents.on('context-menu', (_event, params) => {
@@ -604,14 +608,6 @@ export class KeelaWindow {
     tab.pending = url;
     void tab.view.webContents.loadURL(url).catch(() => undefined);
     this.changed();
-  }
-
-  private loadNewTabPage(tab: Tab): void {
-    const tiles = this.host.library
-      .bookmarks()
-      .slice(0, 8)
-      .map(({ url, title, favicon }) => ({ url, title, ...(favicon !== undefined ? { favicon } : {}) }));
-    void tab.view.webContents.loadURL(ownPage(NEW_TAB_PAGE, { tiles: JSON.stringify(tiles) }));
   }
 
   private find(text: string, forward: boolean, again: boolean): void {

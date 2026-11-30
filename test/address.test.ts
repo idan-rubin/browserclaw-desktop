@@ -8,7 +8,7 @@ void test('opens what looks like an address', () => {
   assert.equal(resolveAddress('example.com'), 'https://example.com/');
   assert.equal(resolveAddress('  example.com/a?b=c#d  '), 'https://example.com/a?b=c#d');
   assert.equal(resolveAddress('sub.example.co.uk:8443/path'), 'https://sub.example.co.uk:8443/path');
-  assert.equal(resolveAddress('https://example.com/a b'.replace(' ', '%20')), 'https://example.com/a%20b');
+  assert.equal(resolveAddress('https://example.com/a%20b'), 'https://example.com/a%20b');
   assert.equal(resolveAddress('http://example.com'), 'http://example.com/');
   assert.equal(resolveAddress('devbox:3000/status'), 'https://devbox:3000/status');
   assert.equal(resolveAddress('about:blank'), 'about:blank');

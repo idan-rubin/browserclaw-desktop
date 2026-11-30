@@ -9,7 +9,9 @@ const ROOT_FILES = pathToFileURL(join(__dirname, '..', '..', 'web') + sep).href;
 const NOT_FOUND = { status: 404 };
 
 export function registerOwnPages(): void {
-  protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true } }]);
+  protocol.registerSchemesAsPrivileged([
+    { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  ]);
 }
 
 export function ownPage(path: string, query: Record<string, string> = {}): string {
@@ -20,8 +22,13 @@ export function ownPage(path: string, query: Record<string, string> = {}): strin
 
 export const isOwnPage = (url: string): boolean => url.startsWith(`${SCHEME}:`);
 
-export function serveOwnPages(session: Session): void {
+export function serveOwnPages(session: Session, answers: Record<string, () => unknown> = {}): void {
+  const answered = new Map(Object.entries(answers).map(([path, answer]) => [ownPage(path), answer]));
   session.protocol.handle(SCHEME, async (request) => {
+    const answer = answered.get(request.url);
+    if (answer !== undefined) {
+      return Response.json(answer(), { headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+    }
     const file = new URL(`.${new URL(request.url).pathname}`, ROOT_FILES).href;
     if (!request.url.startsWith(ROOT_URL) || !file.startsWith(ROOT_FILES)) return new Response(null, NOT_FOUND);
     const served = await net.fetch(file).catch(() => undefined);

@@ -13,6 +13,9 @@ import { Extensions } from './extensions';
 import { serveOwnPages } from './own-pages';
 import { KeelaWindow, PARTITION } from './window';
 
+const NEW_TAB_TILES = 'renderer/newtab/tiles.json';
+const TILES_SHOWN = 8;
+
 export interface AgentControls {
   state(): AgentBrowserState;
   open(): Promise<void>;
@@ -115,7 +118,13 @@ export class BrowserShell {
   ) {
     const browsing = session.fromPartition(PARTITION);
     serveOwnPages(session.defaultSession);
-    serveOwnPages(browsing);
+    serveOwnPages(browsing, {
+      [NEW_TAB_TILES]: () =>
+        library
+          .bookmarks()
+          .slice(0, TILES_SHOWN)
+          .map(({ url, title, favicon }) => ({ url, title, favicon })),
+    });
     saveDownloads(browsing);
     this.guard(browsing);
     this.extensions = new Extensions(browsing, {

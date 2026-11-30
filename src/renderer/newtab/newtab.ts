@@ -6,17 +6,14 @@ interface Tile {
   favicon?: string;
 }
 
-function tilesFromAddress(): Tile[] {
-  try {
-    const listed: unknown = JSON.parse(new URLSearchParams(location.search).get('tiles') ?? '[]');
-    if (!Array.isArray(listed)) return [];
-    return listed.filter((tile): tile is Tile => {
-      const { url, title } = tile as Partial<Tile>;
-      return typeof url === 'string' && /^https?:\/\//.test(url) && typeof title === 'string';
-    });
-  } catch {
-    return [];
-  }
+async function bookmarkTiles(): Promise<Tile[]> {
+  const reply = await fetch('tiles.json');
+  const listed: unknown = await reply.json();
+  if (!Array.isArray(listed)) return [];
+  return listed.filter((tile): tile is Tile => {
+    const { url, title } = tile as Partial<Tile>;
+    return typeof url === 'string' && /^https?:\/\//.test(url) && typeof title === 'string';
+  });
 }
 
 function draw(tile: Tile): HTMLAnchorElement {
@@ -45,7 +42,9 @@ function draw(tile: Tile): HTMLAnchorElement {
   return link;
 }
 
-document.getElementById('tiles')?.append(...tilesFromAddress().map(draw));
+void bookmarkTiles().then((tiles) => {
+  document.getElementById('tiles')?.append(...tiles.map(draw));
+});
 document.getElementById('search')?.addEventListener('submit', (event) => {
   event.preventDefault();
   const query = document.getElementById('query');
