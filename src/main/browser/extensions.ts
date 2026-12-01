@@ -201,7 +201,7 @@ export class Extensions {
           this.browsing.extensions.removeExtension(extension.id);
         });
       } catch {
-        await ask(owner?.isDestroyed() ? undefined : owner, {
+        await ask(owner?.isDestroyed() === true ? undefined : owner, {
           type: 'error',
           message: 'keela could not finish removing this extension.',
           detail: 'Check that the app can write to your browser profile, then try Remove again.',

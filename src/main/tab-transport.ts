@@ -35,6 +35,7 @@ export interface AgentTabs {
 
 interface Client {
   pending: number;
+  attaching: number;
   root: string;
   message(text: string): void;
   ended(): void;
@@ -98,7 +99,9 @@ const BROWSER_TARGET = {
   canAccessOpener: false,
 };
 
-const TAB_TARGET_COMMANDS = new Set(['Target.attachToTarget', 'Target.getTargetInfo']);
+const MAX_BROWSER_SESSIONS = 8;
+const MAX_CLIENT_DEBUGGERS = 128;
+const MAX_DEBUGGERS = 256;
 const NO_GPU_DETAILS = {
   devices: [],
   driverBugWorkarounds: [],
@@ -318,6 +321,9 @@ const unknownSession = (): ProtocolError => new ProtocolError(-32001, 'Session n
 export class TabTransport implements ChromeTransport {
   private readonly clients = new Set<Client>();
   private readonly owners = new Map<string, SessionOwner>();
+  // A native session still uses a slot while its requested detach is outstanding.
+  private readonly native = new Map<string, { client: Client; parent?: string }>();
+  private attaching = 0;
   private readonly tabSessions = new Map<string, TabSession>();
   private readonly announced = new Map<string, Promise<void>>();
   private readonly popups = new Map<string, Popup>();
@@ -359,6 +365,7 @@ export class TabTransport implements ChromeTransport {
     if (this.failure !== undefined) return;
     this.failure = error;
     this.owners.clear();
+    this.native.clear();
     this.tabSessions.clear();
     this.unguardAll();
     const clients = [...this.clients];
@@ -376,7 +383,14 @@ export class TabTransport implements ChromeTransport {
 
   async connect(onMessage: (text: string) => void, onClose: () => void, targetId?: string): Promise<ChromeSession> {
     if (this.failure !== undefined) throw this.failure;
-    const client: Client = { pending: 0, root: '', message: onMessage, ended: onClose, browsers: new Map() };
+    const client: Client = {
+      pending: 0,
+      attaching: 0,
+      root: '',
+      message: onMessage,
+      ended: onClose,
+      browsers: new Map(),
+    };
     if (targetId === undefined) {
       const browser = this.browserSession(client, undefined);
       client.root = browser.id;
@@ -403,12 +417,75 @@ export class TabTransport implements ChromeTransport {
   }
 
   private detach(sessionId: string): void {
-    this.tabSessions.delete(sessionId);
-    this.resumed(sessionId, false);
-    void this.link.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
+    this.forget(sessionId);
+    this.detachNative(sessionId);
+  }
+
+  private detachNative(sessionId: string, parent?: string): void {
+    void this.link.send('Target.detachFromTarget', { sessionId }, parent).then(
+      () => {
+        this.releaseNative(sessionId);
+      },
+      (error: unknown) => {
+        // A spontaneous detach may beat our command. Otherwise retain the slot until Chrome confirms removal.
+        if (error instanceof Error && /session.*not found|no session|target closed/i.test(error.message)) {
+          this.releaseNative(sessionId);
+        }
+      },
+    );
+  }
+
+  private requireCapacity(client: Client, pending: boolean): void {
+    let local = pending ? client.attaching : 0;
+    for (const session of this.native.values()) if (session.client === client) local++;
+    if (local >= MAX_CLIENT_DEBUGGERS || this.native.size + (pending ? this.attaching : 0) >= MAX_DEBUGGERS) {
+      throw new ProtocolError(-32000, 'Too many debugger sessions.');
+    }
+  }
+
+  private trackNative(sessionId: string, client: Client, parent?: string): void {
+    if (this.native.has(sessionId)) return;
+    this.requireCapacity(client, false);
+    this.native.set(sessionId, parent === undefined ? { client } : { client, parent });
+  }
+
+  private releaseNative(sessionId: string): void {
+    this.native.delete(sessionId);
+    this.owners.delete(sessionId);
+    for (const [child, session] of this.native) {
+      if (session.parent === sessionId) this.releaseNative(child);
+    }
+  }
+
+  private async attachNative(client: Client, params: Message, parent?: string): Promise<string> {
+    this.requireCapacity(client, true);
+    this.attaching++;
+    client.attaching++;
+    try {
+      const reply = await this.link.send('Target.attachToTarget', params, parent);
+      if (this.failure !== undefined) throw this.failure;
+      const sessionId = record(reply) ? reply.sessionId : undefined;
+      if (typeof sessionId !== 'string') throw new Error('Chrome did not return a debugging session.');
+      try {
+        this.trackNative(sessionId, client, parent);
+        if (parent !== undefined) {
+          const owner = this.owners.get(parent);
+          if (owner?.client !== client) throw unknownSession();
+          this.owners.set(sessionId, { client, tab: owner.tab, parent });
+        }
+        return sessionId;
+      } catch (error) {
+        this.detachNative(sessionId, parent);
+        throw error;
+      }
+    } finally {
+      client.attaching--;
+      this.attaching--;
+    }
   }
 
   private browserSession(client: Client, parent: BrowserSession | undefined): BrowserSession {
+    if (client.browsers.size >= MAX_BROWSER_SESSIONS) throw new ProtocolError(-32000, 'Too many browser sessions.');
     const browser: BrowserSession = {
       id: 'keela-browser-' + String(++this.sequence),
       parent,
@@ -472,16 +549,14 @@ export class TabTransport implements ChromeTransport {
     browser: BrowserSession | undefined,
     automatic = false,
   ): Promise<string> {
-    const reply = await this.link.send('Target.attachToTarget', { targetId, flatten: true });
-    if (this.failure !== undefined) throw this.failure;
-    const sessionId = record(reply) ? reply.sessionId : undefined;
-    if (typeof sessionId !== 'string') throw new Error('Chrome did not return a debugging session.');
+    const sessionId = await this.attachNative(client, { targetId, flatten: true });
     this.tabSessions.set(sessionId, { client, targetId, browser, automatic });
     this.owners.set(sessionId, { client, tab: sessionId });
     if (browser === undefined) return sessionId;
     try {
-      if (!client.browsers.has(browser.id)) throw unknownSession();
+      if (!client.browsers.has(browser.id) || (automatic && !browser.autoAttach)) throw unknownSession();
       const targetInfo = await this.targetInfo(targetId);
+      if (!this.tabSessions.has(sessionId)) throw unknownSession();
       const popup = this.popups.get(targetId);
       const waits = automatic && browser.pausesNewTabs && popup?.announcing === true;
       if (waits) popup.waiting.add(sessionId);
@@ -492,8 +567,7 @@ export class TabTransport implements ChromeTransport {
       });
       return sessionId;
     } catch (error) {
-      this.forget(sessionId);
-      this.detach(sessionId);
+      if (this.tabSessions.has(sessionId)) this.detach(sessionId);
       throw error;
     }
   }
@@ -622,6 +696,8 @@ export class TabTransport implements ChromeTransport {
   }
 
   private forget(tabSession: string): void {
+    const session = this.tabSessions.get(tabSession);
+    if (session?.automatic === true) session.browser?.attaching.delete(session.targetId);
     this.tabSessions.delete(tabSession);
     this.resumed(tabSession, false);
     for (const [sessionId, owner] of this.owners) if (owner.tab === tabSession) this.owners.delete(sessionId);
@@ -647,18 +723,24 @@ export class TabTransport implements ChromeTransport {
     if (!record(params) || typeof params.sessionId !== 'string') return params;
     const child = params.sessionId;
     if (method === 'Target.attachedToTarget') {
+      this.trackNative(child, owner.client, parent);
       const info = params.targetInfo;
-      if (!record(info)) return undefined;
-      const related = info.type === 'iframe' || info.type === 'worker';
-      const agentPage = info.type === 'page' && this.tabs.list().includes(String(info.targetId));
-      if (!related && !agentPage) return undefined;
-      const url = info.url;
-      if (typeof url === 'string' && url !== '' && !isAgentAddress(url) && !/^blob:https?:\/\//i.test(url))
+      const related = record(info) && (info.type === 'iframe' || info.type === 'worker');
+      const agentPage = record(info) && info.type === 'page' && this.tabs.list().includes(String(info.targetId));
+      const url = record(info) ? info.url : undefined;
+      if (
+        (!related && !agentPage) ||
+        (typeof url === 'string' && url !== '' && !isAgentAddress(url) && !/^blob:https?:\/\//i.test(url))
+      ) {
+        this.detachNative(child, parent);
         return undefined;
+      }
       this.owners.set(child, { client: owner.client, tab: owner.tab, parent });
     } else if (method === 'Target.detachedFromTarget') {
-      if (this.owners.get(child)?.parent !== parent) return undefined;
-      this.owners.delete(child);
+      if (this.native.get(child)?.parent !== parent) return undefined;
+      const visible = this.owners.has(child);
+      this.releaseNative(child);
+      if (!visible) return undefined;
     } else if (method === 'Target.receivedMessageFromTarget') {
       const childOwner = this.owners.get(child);
       if (childOwner?.parent !== parent || typeof params.message !== 'string') return undefined;
@@ -677,6 +759,7 @@ export class TabTransport implements ChromeTransport {
     const sessionId = params.sessionId;
     if (typeof sessionId !== 'string') return;
     const session = this.tabSessions.get(sessionId);
+    this.releaseNative(sessionId);
     if (session === undefined) return;
     this.forget(sessionId);
     const { client, browser, targetId } = session;
@@ -759,9 +842,13 @@ export class TabTransport implements ChromeTransport {
       }
     }
     if (browser !== undefined) return this.browserCommand(browser, method, params);
-    if (method === 'Target.attachToTarget') this.allowed(params.targetId);
-    else if (method === 'Target.getTargetInfo' && params.targetId !== undefined) this.allowed(params.targetId);
-    const screened = TAB_TARGET_COMMANDS.has(method) ? params : this.screened(method, params, session);
+    if (method === 'Target.attachToTarget') {
+      const targetId = this.allowed(params.targetId);
+      const sessionId = await this.attachNative(client, { targetId, flatten: params.flatten === true }, session);
+      return { sessionId };
+    }
+    if (method === 'Target.getTargetInfo' && params.targetId !== undefined) this.allowed(params.targetId);
+    const screened = method === 'Target.getTargetInfo' ? params : this.screened(method, params, session);
     if (method === 'Runtime.runIfWaitingForDebugger') this.resumed(session, true);
     return this.link.send(method, screened, session);
   }
@@ -848,16 +935,14 @@ export class TabTransport implements ChromeTransport {
         const sessionId = params.sessionId;
         const child = typeof sessionId === 'string' ? client.browsers.get(sessionId) : undefined;
         if (child?.parent !== undefined) {
-          this.release(child, true);
-          this.stopPausingDocuments(child);
-          client.browsers.delete(child.id);
-          this.emit(child.parent, 'Target.detachedFromTarget', { sessionId: child.id });
+          this.removeBrowser(child, child.parent);
           return {};
         }
         if (typeof sessionId !== 'string' || this.tabSessions.get(sessionId)?.client !== client) {
           throw new ProtocolError(-32602, 'No session with given id');
         }
         await this.link.send('Target.detachFromTarget', { sessionId });
+        this.detached({ sessionId });
         return {};
       }
       case 'Fetch.enable':
@@ -883,11 +968,19 @@ export class TabTransport implements ChromeTransport {
     }
   }
 
+  private removeBrowser(browser: BrowserSession, parent: BrowserSession): void {
+    for (const child of browser.client.browsers.values())
+      if (child.parent === browser) this.removeBrowser(child, browser);
+    this.release(browser, true);
+    this.stopPausingDocuments(browser);
+    browser.client.browsers.delete(browser.id);
+    this.emit(parent, 'Target.detachedFromTarget', { sessionId: browser.id });
+  }
+
   private release(browser: BrowserSession, all: boolean): void {
     browser.attaching.clear();
     for (const [sessionId, session] of this.tabSessions) {
       if (session.browser !== browser || !(all || session.automatic)) continue;
-      this.forget(sessionId);
       this.detach(sessionId);
       this.emit(browser, 'Target.detachedFromTarget', { sessionId, targetId: session.targetId });
     }

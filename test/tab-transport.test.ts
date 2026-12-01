@@ -804,6 +804,112 @@ void test('gives a client further browser sessions of its own', async () => {
   );
 });
 
+void test('bounds virtual browser sessions and releases a detached browser subtree', async () => {
+  const { transport } = chrome();
+  const agent = await client(transport);
+  let parent: string | undefined;
+  let first = '';
+  for (let n = 1; n < 8; n++) {
+    const reply = await agent.call('Target.attachToBrowserTarget', {}, parent);
+    parent = String((reply.result as Message).sessionId);
+    if (n === 1) first = parent;
+  }
+  assert.notEqual((await agent.call('Target.attachToBrowserTarget')).error, undefined);
+  const tab = (await agent.call('Target.attachToTarget', { targetId: 'TAB1', flatten: true }, parent))
+    .result as Message;
+  await agent.call('Target.detachFromTarget', { sessionId: first });
+  assert.notEqual((await agent.call('Target.getTargets', {}, parent)).error, undefined);
+  assert.notEqual((await agent.call('Runtime.enable', {}, tab.sessionId)).error, undefined);
+  assert.notEqual((await agent.call('Target.attachToBrowserTarget')).result, undefined);
+});
+
+const frameSession = (sessionId: string): Message => ({
+  sessionId,
+  targetInfo: { type: 'iframe', url: 'https://example.org/' },
+});
+const tabAttach = { targetId: 'TAB2', flatten: true };
+
+void test('reserves native capacity before concurrent tab attaches and frees all descendants on a frame detach', async () => {
+  const { transport, replies, emit, ran } = chrome();
+  const agent = await client(transport, 'TAB1');
+  emit('Target.attachedToTarget', frameSession('frame'), 'S1');
+  for (let i = 0; i < 125; i++) emit('Target.attachedToTarget', frameSession('worker' + String(i)), 'frame');
+  let finish!: (reply: Message) => void;
+  replies.set(
+    'Target.attachToTarget',
+    () =>
+      new Promise<Message>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const attaching = agent.call('Target.attachToTarget', tabAttach);
+  const over = await agent.call('Target.attachToTarget', tabAttach);
+  assert.deepEqual(over.error, { code: -32000, message: 'Too many debugger sessions.' });
+  assert.equal(ran('Target.attachToTarget').length, 2);
+  // Chromium may announce the requested attachment before returning its command response.
+  emit('Target.attachedToTarget', frameSession('requested'), 'S1');
+  finish({ sessionId: 'requested' });
+  assert.deepEqual((await attaching).result, { sessionId: 'requested' });
+  emit('Target.detachedFromTarget', { sessionId: 'frame' }, 'S1');
+  assert.notEqual((await agent.call('Runtime.enable', {}, 'worker0')).error, undefined);
+  replies.delete('Target.attachToTarget');
+  assert.notEqual((await agent.call('Target.attachToTarget', tabAttach)).result, undefined);
+  assert.notEqual((await agent.call('Runtime.enable', {}, 'requested')).result, undefined);
+});
+
+void test('holds shared debugger capacity until disconnected sessions finish detaching', async () => {
+  const { transport, emit, replies } = chrome();
+  const first = await client(transport, 'TAB1');
+  const second = await client(transport, 'TAB2');
+  const waiting = await client(transport);
+  for (let i = 0; i < 127; i++) {
+    emit('Target.attachedToTarget', frameSession('a' + String(i)), 'S1');
+    emit('Target.attachedToTarget', frameSession('b' + String(i)), 'S2');
+  }
+  const denied = { code: -32000, message: 'Too many debugger sessions.' };
+  assert.deepEqual((await waiting.call('Target.attachToTarget', tabAttach)).error, denied);
+  let finish!: () => void;
+  replies.set(
+    'Target.detachFromTarget',
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  first.session.close();
+  assert.deepEqual((await waiting.call('Target.attachToTarget', tabAttach)).error, denied);
+  finish();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.notEqual((await waiting.call('Target.attachToTarget', tabAttach)).result, undefined);
+  emit('Target.attachedToTarget', frameSession('over'), 'S2');
+  assert.equal(second.ended(), true);
+  assert.equal(waiting.ended(), false);
+  finish();
+});
+
+void test('cleans up a child when its parent detaches while Chromium is attaching', async () => {
+  const { transport, replies, emit, ran } = chrome();
+  const agent = await client(transport, 'TAB1');
+  emit('Target.attachedToTarget', frameSession('frame'), 'S1');
+  let finish!: (reply: Message) => void;
+  replies.set(
+    'Target.attachToTarget',
+    () =>
+      new Promise<Message>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const request = agent.call('Target.attachToTarget', tabAttach, 'frame');
+  emit('Target.detachedFromTarget', { sessionId: 'frame' }, 'S1');
+  finish({ sessionId: 'late' });
+  assert.notEqual((await request).error, undefined);
+  assert.deepEqual(ran('Target.detachFromTarget').at(-1), {
+    method: 'Target.detachFromTarget',
+    params: { sessionId: 'late' },
+    sessionId: 'frame',
+  });
+});
+
 void test('serves a single tab to a page client', async () => {
   const { transport, sent, emit } = chrome();
   const agent = await client(transport, 'TAB2');
