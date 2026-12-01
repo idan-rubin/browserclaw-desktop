@@ -93,7 +93,13 @@ export async function serveWebStore(browsing: Session, packages: ExtensionPackag
   const install = (id: string, frame: WebFrameMain): Promise<string> =>
     packages.staged(id, async (staged) => {
       if (staged === undefined) return 'manifest_error';
-      if (frame.isDestroyed() || !(await host.confirmInstall(staged, frame))) return 'user_cancelled';
+      if (
+        frame.isDestroyed() ||
+        !(await host.confirmInstall(staged, frame)) ||
+        frame.isDestroyed() ||
+        frame.origin !== STORE_ORIGIN
+      )
+        return 'user_cancelled';
       const home = await packages.adopt(id, staged);
       const extension = await browsing.extensions.loadExtension(home).catch(async (error: unknown) => {
         await packages.discard(home);

@@ -64,7 +64,7 @@ export class ExtensionUpdates {
   private async offered(extension: Extension): Promise<string | undefined> {
     const url = new URL(UPDATE_SERVICE);
     url.searchParams.set('response', 'updatecheck');
-    url.searchParams.set('acceptformat', 'crx2,crx3');
+    url.searchParams.set('acceptformat', 'crx3');
     url.searchParams.set('prodversion', process.versions.chrome);
     url.searchParams.set('x', new URLSearchParams({ id: extension.id, v: extension.version, uc: '' }).toString());
     const reply = await fetch(url);

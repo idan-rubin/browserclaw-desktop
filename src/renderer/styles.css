@@ -197,3 +197,15 @@ button:disabled {
   background: var(--primary);
   border-color: transparent;
 }
+
+#preview-title,
+#preview-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+#preview-text {
+  max-height: 24rem;
+  overflow-y: auto;
+}

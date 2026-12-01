@@ -31,7 +31,7 @@ void test('starts empty and returns the windows it saved', (t) => {
   const windows = [
     {
       tabs: [
-        { url: 'https://a.example/', title: 'A', favicon: 'https://a.example/icon.png' },
+        { url: 'https://a.example/', title: 'A', favicon: 'data:image/png;base64,AQID' },
         { url: 'https://b.example/', title: 'B' },
       ],
       active: 1,

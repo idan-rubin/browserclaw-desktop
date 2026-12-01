@@ -341,6 +341,40 @@ void test('keeps the cookie jar of the shared profile away from the agent', asyn
   assert.deepEqual((await agent.call('Network.enable', {}, 'S1')).result, { ran: 'Network.enable' });
 });
 
+void test('forwards ordinary editing keys with canonical native codes and no OS edit commands', async () => {
+  const { transport, sent } = chrome();
+  const agent = await client(transport, 'TAB1');
+  const input = { key: 'Enter', type: 'keyDown', text: '\r', commands: ['insertNewline'] };
+  await agent.call('Input.dispatchKeyEvent', input);
+  assert.deepEqual(sent.at(-1)?.params, {
+    key: 'Enter',
+    type: 'keyDown',
+    modifiers: 0,
+    windowsVirtualKeyCode: 13,
+    text: '\r',
+  });
+  assert.notEqual(
+    (await agent.call('Input.dispatchKeyEvent', { key: 'Insert', type: 'keyDown', modifiers: 8 })).error,
+    undefined,
+  );
+  for (const key of ['A', 'é', ' ']) {
+    assert.equal(
+      (await agent.call('Input.dispatchKeyEvent', { key, type: 'keyUp', modifiers: 8, unmodifiedText: key })).error,
+      undefined,
+    );
+  }
+  assert.notEqual(
+    (await agent.call('Input.dispatchKeyEvent', { key: 'Unidentified', type: 'keyDown' })).error,
+    undefined,
+  );
+  assert.notEqual((await agent.call('Input.dispatchKeyEvent', { key: 'Delete', modifiers: 8 })).error, undefined);
+  assert.notEqual((await agent.call('Input.dispatchKeyEvent', { key: 'a', modifiers: 2 })).error, undefined);
+  assert.notEqual(
+    (await agent.call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'middle' })).error,
+    undefined,
+  );
+});
+
 void test('screens commands and events on both flattened and nested sessions', async () => {
   const { transport, sent, emit } = chrome();
   const agent = await client(transport, 'TAB1');
@@ -540,17 +574,37 @@ void test('holds actual popup navigations and each redirect until the client dec
   gate.decide('bad', true);
   gate.decide('1', true);
   assert.equal(await initial, true);
-  assert.equal(await waitForPopupGuard({ ...request, resourceType: 'subFrame' }), true);
+  const embedded = waitForPopupGuard({ ...request, id: 2, resourceType: 'subFrame' });
+  gate.decide('2', true);
+  assert.equal(await embedded, true);
   const redirected = waitForPopupGuard({ ...request, url: 'https://elsewhere.example/' });
-  assert.equal(events[1]?.redirectedRequestId, '1');
-  gate.decide('2', false);
+  assert.equal(events[2]?.redirectedRequestId, '1');
+  gate.decide('3', false);
   assert.equal(await redirected, false);
   const waiting = waitForPopupGuard({ ...request, id: 9 });
-  assert.equal(events[2]?.redirectedRequestId, undefined);
+  assert.equal(events[3]?.redirectedRequestId, undefined);
   gate.close();
   assert.equal(await waiting, false);
   assert.equal(await waitForPopupGuard({ ...request, webContentsId: 99 }), true);
   assert.equal(await waitForPopupGuard({ id: 77, resourceType: 'mainFrame', url: 'about:blank', method: 'GET' }), true);
+});
+
+void test('bounds pending document approvals and retains redirect history across interleaved frames', async () => {
+  const guard = guardPopupRequests(105, 'POPUP');
+  const request = { webContentsId: 105, resourceType: 'mainFrame', method: 'GET', url: 'https://example.org/' };
+  const events: Message[] = [];
+  guard.onRequest((event) => events.push(event));
+  const held = Array.from({ length: 128 }, (_, id) => waitForPopupGuard({ ...request, id }));
+  assert.equal(await waitForPopupGuard({ ...request, id: 128 }), false);
+  for (const { requestId } of events) guard.decide(String(requestId), true);
+  assert.equal(
+    (await Promise.all(held)).every((decision) => decision),
+    true,
+  );
+  const next = waitForPopupGuard({ ...request, id: 129 });
+  guard.decide('129', true);
+  assert.equal(await next, true);
+  guard.close();
 });
 
 void test('describes the browser and its tabs to a browser session', async () => {
@@ -942,17 +996,17 @@ void test('holds a tab a page opens until the client that pauses new tabs resume
   });
 });
 
-void test('lets a tab a page opens load at once when no client pauses new tabs', async () => {
+void test('keeps popup requests guarded before clients have configured interception', async () => {
   const { transport, openTab } = chrome();
   const agent = await client(transport);
   const unwatched = guard();
   openTab('POPUP1', unwatched.link);
-  assert.deepEqual([unwatched.installed(), unwatched.closed()], [false, 1]);
+  assert.deepEqual([unwatched.installed(), unwatched.closed()], [true, 0]);
 
   await agent.call('Target.setAutoAttach', { autoAttach: true, flatten: true });
   const unpaused = guard();
   openTab('POPUP2', unpaused.link);
-  assert.deepEqual([unpaused.installed(), unpaused.closed()], [false, 1]);
+  assert.deepEqual([unpaused.installed(), unpaused.closed()], [true, 0]);
   await eventually(() => attached(agent).length === 4, 'the client hears about the tabs');
   for (const event of agent.events('Target.attachedToTarget')) {
     assert.equal((event.params as Message).waitingForDebugger, false);
@@ -961,10 +1015,10 @@ void test('lets a tab a page opens load at once when no client pauses new tabs',
   await agent.call('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: true });
   const ignored = guard();
   openTab('POPUP3', ignored.link);
-  assert.equal(ignored.closed(), 1);
+  assert.equal(ignored.installed(), true);
 });
 
-void test('continues a held tab’s documents itself when no client decides them', async () => {
+void test('rejects held documents when no client decides them', async () => {
   const { transport, openTab } = chrome();
   const agent = await client(transport);
   await agent.call('Target.setAutoAttach', PAUSING);
@@ -975,12 +1029,12 @@ void test('continues a held tab’s documents itself when no client decides them
   assert.deepEqual(popup.answers(), []);
 
   await agent.call('Runtime.runIfWaitingForDebugger', {}, 'S3');
-  assert.deepEqual(popup.answers(), [{ method: 'Fetch.continueRequest', params: { requestId: 'job-1' } }]);
+  assert.equal(popup.answers()[0]?.method, 'Fetch.failRequest');
   popup.pause('job-2');
   popup.notify({ requestId: 3 });
   assert.deepEqual(
-    popup.answers().map((command) => command.params),
-    [{ requestId: 'job-1' }, { requestId: 'job-2' }],
+    popup.answers().map((command) => command.params.requestId),
+    ['job-1', 'job-2'],
   );
 });
 
@@ -1094,7 +1148,7 @@ void test('keeps Fetch-only guard requests closed if their voter disconnects or 
   assert.equal(await early, false);
 });
 
-void test('stops guarding a tab a page opened once it closes or nobody is connected', async () => {
+void test('retains the popup guard across client disconnects and releases it on close', async () => {
   const { transport, openTab, closeTab } = chrome();
   const agent = await client(transport);
   await agent.call('Target.setAutoAttach', PAUSING);
@@ -1115,7 +1169,7 @@ void test('stops guarding a tab a page opened once it closes or nobody is connec
   const abandoned = guard();
   openTab('POPUP3', abandoned.link);
   agent.session.close();
-  assert.equal(abandoned.closed(), 1);
+  assert.equal(abandoned.installed(), true);
 
   const other = await client(transport);
   await other.call('Target.setAutoAttach', PAUSING);

@@ -31,9 +31,9 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
     };
   const visit = (page: Visit): MenuItemConstructorOptions => ({
     label: label(page),
-    click: inAnyWindow((window) => {
-      window.newTab(page.url);
-    }),
+    click: () => {
+      shell.openPersonalTab(page.url);
+    },
   });
   const agent = shell.agent;
   const state = agent?.state() ?? { running: false };

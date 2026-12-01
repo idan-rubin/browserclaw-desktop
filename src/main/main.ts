@@ -82,7 +82,8 @@ if (!app.requestSingleInstanceLock()) {
     app.on('did-become-active', showMenu);
     showMenu();
 
-    const cleanups = [registerCodexSharing(bridge, () => Promise.resolve(new BackgroundPages())), agent.finish];
+    const pageBridge = new CodexBridge(userData, 'page');
+    const cleanups = [registerCodexSharing(pageBridge, () => Promise.resolve(new BackgroundPages())), agent.finish];
     app.once('will-quit', (event) => {
       const pending = cleanups.map((cleanup) => cleanup()).filter((work) => work !== undefined);
       if (pending.length === 0) return;

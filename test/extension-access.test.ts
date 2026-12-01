@@ -1,62 +1,80 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { asksForMore, describeAccess, describeIncrease, message, messageName } from '../src/main/extension-access';
+import {
+  asksForMore,
+  describeAccess,
+  describeIncrease,
+  installAccessDetails,
+  message,
+  messageName,
+} from '../src/main/extension-access';
 
+const BASE_ACCESS = 'It can open, navigate, and close personal tabs and windows.';
 const EVERYWHERE = 'It can read and change your data on all websites.';
-const NOTHING = 'It asks for no access to websites or browser features.';
+const NOTHING = '';
+const describeAdditional = (manifest: unknown): string => {
+  const message = describeAccess(manifest);
+  assert.ok(message.endsWith(BASE_ACCESS));
+  return message.slice(0, -BASE_ACCESS.length).trimEnd();
+};
 
 void test('says an extension reaches every site however it asks for that', () => {
-  assert.equal(describeAccess({ host_permissions: ['<all_urls>'] }), EVERYWHERE);
-  assert.equal(describeAccess({ host_permissions: ['*://*/*'] }), EVERYWHERE);
-  assert.equal(describeAccess({ optional_host_permissions: ['https://*/*'] }), EVERYWHERE);
-  assert.equal(describeAccess({ permissions: ['http://*/*'] }), EVERYWHERE);
-  assert.equal(describeAccess({ content_scripts: [{ matches: ['<all_urls>'], js: ['page.js'] }] }), EVERYWHERE);
+  assert.equal(describeAdditional({ host_permissions: ['<all_urls>'] }), EVERYWHERE);
+  assert.equal(describeAdditional({ host_permissions: ['*://*/*'] }), EVERYWHERE);
+  assert.equal(describeAdditional({ optional_host_permissions: ['https://*/*'] }), EVERYWHERE);
+  assert.equal(describeAdditional({ permissions: ['http://*/*'] }), EVERYWHERE);
+  assert.equal(describeAdditional({ content_scripts: [{ matches: ['<all_urls>'], js: ['page.js'] }] }), EVERYWHERE);
   assert.equal(
-    describeAccess({ host_permissions: ['https://example.org/*'], content_scripts: [{}, { matches: ['*://*/*'] }] }),
+    describeAdditional({
+      host_permissions: ['https://example.org/*'],
+      content_scripts: [{}, { matches: ['*://*/*'] }],
+    }),
     EVERYWHERE,
   );
-  assert.equal(describeAccess({ host_permissions: ['*://*:*/*'] }), EVERYWHERE);
-  assert.equal(describeAccess({ content_scripts: [{ matches: ['https://*:443/*'] }] }), EVERYWHERE);
+  assert.equal(describeAdditional({ host_permissions: ['*://*:*/*'] }), EVERYWHERE);
+  assert.equal(describeAdditional({ content_scripts: [{ matches: ['https://*:443/*'] }] }), EVERYWHERE);
   const sevenSites = Array.from({ length: 7 }, (_, index) => `https://site${String(index)}.example/*`);
-  assert.equal(describeAccess({ host_permissions: [...sevenSites, 'https://*:8443/*'] }), EVERYWHERE);
+  assert.equal(describeAdditional({ host_permissions: [...sevenSites, 'https://*:8443/*'] }), EVERYWHERE);
 });
 
 void test('names the sites an extension is limited to', () => {
   assert.equal(
-    describeAccess({
+    describeAdditional({
       host_permissions: ['https://mail.example.org/*', '*://*.example.com/*'],
       content_scripts: [{ matches: ['https://mail.example.org/inbox/*', 'https://docs.example.net/*'] }],
     }),
     'It can read and change your data on: *.example.com, mail.example.org, docs.example.net.',
   );
   assert.equal(
-    describeAccess({ host_permissions: ['somewhere odd'] }),
+    describeAdditional({ host_permissions: ['somewhere odd'] }),
     'It can read and change your data on: somewhere odd.',
   );
   assert.equal(
-    describeAccess({ host_permissions: ['http://localhost:*/*', 'http://[::1]:8080/*', 'https://example.org:8443/*'] }),
+    describeAdditional({
+      host_permissions: ['http://localhost:*/*', 'http://[::1]:8080/*', 'https://example.org:8443/*'],
+    }),
     'It can read and change your data on: localhost, [::1], example.org.',
   );
   const many = Array.from({ length: 9 }, (_, index) => `https://site${String(index)}.example/*`);
   assert.equal(
-    describeAccess({ host_permissions: many }),
+    describeAdditional({ host_permissions: many }),
     'It can read and change your data on: site0.example, site1.example, site2.example, site3.example, ' +
-      'site4.example, site5.example and 3 more.',
+      'site4.example, site5.example, site6.example, site7.example, site8.example.',
   );
   assert.equal(
-    describeAccess({ host_permissions: [...many, '*://*.com/*', 'https://*.example.net:*/*'] }),
+    describeAdditional({ host_permissions: [...many, '*://*.com/*', 'https://*.example.net:*/*'] }),
     'It can read and change your data on: *.com, *.example.net, site0.example, site1.example, site2.example, ' +
-      'site3.example, site4.example, site5.example and 3 more.',
+      'site3.example, site4.example, site5.example, site6.example, site7.example, site8.example.',
   );
 });
 
 void test('lists the browser features an extension asks for, now or later', () => {
   assert.equal(
-    describeAccess({ permissions: ['storage', 'tabs', 'storage'], optional_permissions: ['cookies', 7] }),
+    describeAdditional({ permissions: ['storage', 'tabs', 'storage'], optional_permissions: ['cookies', 7] }),
     'It asks for: storage, tabs, cookies.',
   );
   assert.equal(
-    describeAccess({ permissions: ['scripting', 'file:///*'], host_permissions: ['<all_urls>'] }),
+    describeAdditional({ permissions: ['scripting', 'file:///*'], host_permissions: ['<all_urls>'] }),
     `${EVERYWHERE}\nIt also asks for: scripting, file:///*.`,
   );
 });
@@ -73,10 +91,10 @@ void test('counts what an extension gains from the rest of its manifest', () => 
     devtools_page: '',
     externally_connectable: null,
   };
-  assert.equal(describeAccess(plain), NOTHING);
-  assert.equal(describeAccess({ ...plain, devtools_page: 'devtools.html' }), 'It asks for: developer tools.');
+  assert.match(describeAdditional(plain), /expose page\.js to website <all_urls> at a stable address/);
+  assert.match(describeAdditional({ ...plain, devtools_page: 'devtools.html' }), /developer tools/);
   assert.equal(
-    describeAccess({
+    describeAdditional({
       permissions: ['storage'],
       host_permissions: ['<all_urls>'],
       externally_connectable: { matches: ['https://*.example.com/*'], ids: ['aaaabbbbccccddddeeeeffffgggghhhh'] },
@@ -85,9 +103,9 @@ void test('counts what an extension gains from the rest of its manifest', () => 
     `${EVERYWHERE}\nIt also asks for: storage, messages from websites at *.example.com, ` +
       'messages from the extension aaaabbbbccccddddeeeeffffgggghhhh, chrome_url_overrides.',
   );
-  assert.equal(describeAccess({ externally_connectable: {} }), 'It asks for: externally_connectable.');
+  assert.equal(describeAdditional({ externally_connectable: {} }), 'It asks for: externally_connectable.');
   assert.equal(
-    describeAccess({ externally_connectable: { matches: ['somewhere odd'] } }),
+    describeAdditional({ externally_connectable: { matches: ['somewhere odd'] } }),
     'It asks for: messages from websites at somewhere odd.',
   );
 
@@ -98,7 +116,7 @@ void test('counts what an extension gains from the rest of its manifest', () => 
     'It would also ask for: developer tools.',
   );
   assert.equal(asksForMore(everywhere, { ...everywhere, something_new: { enabled: true } }), true);
-  assert.equal(asksForMore(everywhere, { ...everywhere, ...plain }), false);
+  assert.equal(asksForMore(everywhere, { ...everywhere, ...plain }), true);
   const listening = { externally_connectable: { matches: ['https://app.example.com/*'] } };
   assert.equal(asksForMore(listening, listening), false);
   assert.equal(
@@ -113,10 +131,10 @@ void test('counts what an extension gains from the rest of its manifest', () => 
 });
 
 void test('says so when an extension asks for nothing', () => {
-  assert.equal(describeAccess({}), NOTHING);
-  assert.equal(describeAccess({ permissions: 'storage', content_scripts: 'everything' }), NOTHING);
-  assert.equal(describeAccess(undefined), NOTHING);
-  assert.equal(describeAccess(['<all_urls>']), NOTHING);
+  assert.equal(describeAdditional({}), NOTHING);
+  assert.equal(describeAdditional({ permissions: 'storage', content_scripts: 'everything' }), NOTHING);
+  assert.equal(describeAdditional(undefined), NOTHING);
+  assert.equal(describeAdditional(['<all_urls>']), NOTHING);
 });
 
 void test('tells when a new version asks for more than the one in use', () => {
@@ -224,4 +242,25 @@ void test('finds an extension’s translated name', () => {
   assert.equal(message(catalog, 'odd'), undefined);
   assert.equal(message(catalog, 'missing'), undefined);
   assert.equal(message(undefined, 'extName'), undefined);
+});
+
+void test('matches public resources to the recipient, file, and URL lifetime on update', () => {
+  const permission = (site: string, dynamic: boolean, path: string) => ({
+    web_accessible_resources: [{ resources: [path], matches: [site], use_dynamic_url: dynamic }],
+  });
+  const original = permission('https://one.example/*', true, 'image.png');
+  assert.equal(asksForMore(original, original), false);
+  assert.match(describeIncrease(original, permission('https://two.example/*', true, 'image.png')), /two\.example/);
+  assert.match(describeIncrease(original, permission('https://one.example/*', false, 'image.png')), /stable/);
+  assert.match(describeIncrease(original, permission('https://one.example/*', true, '*.png')), /\*\.png/);
+});
+
+void test('shows the complete approved patterns and built-in access at installation', () => {
+  const sites = Array.from({ length: 12 }, (_, i) => `https://site${String(i)}.example/*`);
+  const all = installAccessDetails({ host_permissions: sites });
+  assert.ok(all.includes(BASE_ACCESS));
+  for (const site of sites) assert.ok(all.includes(site));
+  const read = installAccessDetails({ web_accessible_resources: [{ resources: ['icon.png'], extension_ids: ['*'] }] });
+  assert.match(read, /expose icon.png to extension \*/);
+  assert.match(installAccessDetails({ externally_connectable: {} }), /open, navigate, and close/);
 });

@@ -21,8 +21,8 @@ const READER_COMMANDS = new Set([
 
 const background = new WeakSet<WebContents>();
 
-export const isBackgroundPage = (contents: WebContents | null): boolean =>
-  contents !== null && background.has(contents);
+export const canRequestSystemAccess = (contents: WebContents | null): boolean =>
+  contents !== null && !background.has(contents);
 
 interface Command {
   id: number;
@@ -91,6 +91,7 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
         sandbox: true,
         nodeIntegration: false,
         backgroundThrottling: false,
+        disableDialogs: true,
       },
     });
     this.host ??= new BaseWindow({

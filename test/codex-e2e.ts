@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ElectronApplication, Page } from 'playwright-core';
+import type { KeelaApi } from '../src/shared/api';
 import { callKeelaTool } from './codex-model';
 import { checkExtensionPermissions } from './extension-policy-e2e';
 import {
@@ -21,6 +22,12 @@ import {
   toolbar,
 } from './harness';
 
+declare global {
+  interface Window {
+    browserclaw: KeelaApi;
+  }
+}
+
 const editorHtml = `<!doctype html><title>My editor</title><label>Draft <textarea id="draft"></textarea></label>
 <script>
   document.addEventListener('visibilitychange', () => {
@@ -34,6 +41,7 @@ function fixture() {
   const maskedText = `Masked fixture ${randomBytes(12).toString('hex')}`;
   const blurredText = `Blurred fixture ${randomBytes(12).toString('hex')}`;
   const events = new EventEmitter();
+  let visits = 0;
   const visit = once(events, 'visit');
   const release = once(events, 'release');
   const server = createServer((req, res) => {
@@ -44,6 +52,7 @@ function fixture() {
     } else if (req.url === '/moved-report') {
       res.writeHead(302, { location: '/report' }).end();
     } else if (req.url === '/report' && req.headers.cookie?.split('; ').includes(cookie) === true) {
+      visits++;
       events.emit('visit');
       void release.then(() => {
         res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
@@ -66,6 +75,7 @@ requestAnimationFrame(() => setTimeout(() => { document.querySelector('main').te
     maskedText,
     blurredText,
     visit,
+    visits: () => visits,
     release: () => {
       events.emit('release');
     },
@@ -137,8 +147,15 @@ async function main(): Promise<void> {
     await registerWithCodex(app, agents, codexHome, cwd, keelaData);
     assert.doesNotMatch(readFileSync(join(codexHome, 'config.toml'), 'utf8'), /ELECTRON_RUN_AS_NODE/);
     await agents.locator('#shared-url').fill(base + '/report');
+    const original = await openPages(app);
+    const tabs = await bar.locator('.tab').count();
+    const windows = await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length);
     await agents.locator('#share-page').click();
-    await agents.locator('#stop-sharing').waitFor();
+    await site.visit;
+    const added = [...(await openPages(app))].filter((id) => !original.has(id));
+    assert.equal(added.length, 1, 'Previewing the report opens one temporary page.');
+    const [report] = added;
+    assert.ok(report !== undefined);
     await bar.locator('.tab').filter({ hasText: 'My editor' }).click();
     await editor.locator('#draft').click();
     await editor.keyboard.insertText('draft | suffix');
@@ -147,10 +164,27 @@ async function main(): Promise<void> {
       delete document.body.dataset.interrupted;
     });
     await checkFocus(editor, 'draft | suffix');
-    const original = await openPages(app);
-    const tabs = await bar.locator('.tab').count();
-    const windows = await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length);
-    let report: number;
+    site.release();
+    await verifyClosedReport(app, report, original);
+    await editor.keyboard.insertText('kept typing');
+    await checkFocus(editor, 'draft kept typing| suffix');
+    await bar.locator('#open-agents').click();
+    await agents.locator('#preview-text').filter({ hasText: site.reportText }).waitFor();
+    assert.equal(await agents.locator('#preview-title').textContent(), 'Quarterly report');
+    const unapproved = await callKeelaTool({
+      codexHome,
+      cwd,
+      tool: 'read_shared_page',
+      prompt: 'Read my shared report.',
+    });
+    assert.ok(!unapproved.modelInput.some((input) => input.includes(site.reportText)));
+    await agents.locator('#approve-page').click();
+    await agents.locator('#stop-sharing').waitFor();
+    await bar.locator('.tab').filter({ hasText: 'My editor' }).click();
+    await editor.locator('#draft').evaluate((field: HTMLTextAreaElement) => {
+      field.focus();
+      delete document.body.dataset.interrupted;
+    });
     const read = callKeelaTool({
       codexHome,
       cwd,
@@ -169,25 +203,8 @@ async function main(): Promise<void> {
         );
       }
     });
-    try {
-      await Promise.race([
-        site.visit,
-        read.then(() => {
-          throw new Error('Codex finished without visiting the protected report.');
-        }),
-      ]);
-      const added = [...(await openPages(app))].filter((id) => !original.has(id));
-      assert.equal(added.length, 1, 'The protected request must open exactly one page.');
-      const [opened] = added;
-      assert.ok(opened !== undefined);
-      report = opened;
-      await checkFocus(editor, 'draft | suffix');
-      await editor.keyboard.insertText('kept typing');
-      await checkFocus(editor, 'draft kept typing| suffix');
-    } finally {
-      site.release();
-      await read;
-    }
+    await read;
+    assert.equal(site.visits(), 1, 'The tool returns the approved copy without refreshing the site.');
     await checkFocus(editor, 'draft kept typing| suffix');
     assert.equal(await bar.locator('.tab').count(), tabs, 'Reading the report must not add a tab.');
     assert.equal(
@@ -195,23 +212,21 @@ async function main(): Promise<void> {
       windows,
       'Reading the report must not open a window.',
     );
-    await verifyClosedReport(app, report, original);
     await bar.locator('#open-agents').click();
     await agents.locator('#stop-sharing').click();
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
     assert.ok(!editor.isClosed(), 'Stopping sharing must leave the editor tab open.');
+    const prior = await agents.evaluate((url) => window.browserclaw.previewCodexPage(url), base + '/report');
+    await agents.reload();
+    await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
+    await assert.rejects(
+      agents.evaluate((id) => window.browserclaw.shareCodexPage(id), prior.id),
+      /Preview the page again/,
+    );
     await agents.locator('#shared-url').fill(base + '/moved-report');
     await agents.locator('#share-page').click();
-    await agents.locator('#stop-sharing').waitFor();
-    const moved = await callKeelaTool({
-      codexHome,
-      cwd,
-      tool: 'read_shared_page',
-      prompt: 'Read the shared page.',
-    });
-    assert.ok(!moved.output.includes(site.reportText), 'The reader returned text from a different document.');
-    assert.match(moved.output, /could not read the shared page/);
-    await agents.locator('#stop-sharing').click();
+    await agents.locator('#sharing-error').filter({ hasText: 'changed address' }).waitFor();
+    assert.equal(await agents.locator('#approve-page').isVisible(), false);
     await checkExtensionPermissions(app, temp, base);
     console.log('PASS: Codex read the signed-in report in keela while the editor tab kept focus, text and selection.');
   } finally {

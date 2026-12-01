@@ -66,12 +66,19 @@ function grantActiveTab(grants: Grants, contents: WebContents): void {
   const revoke = (): void => {
     tabs.delete(id);
     contents.off('did-start-navigation', navigation);
+    contents.off('did-redirect-navigation', navigation);
+    contents.off('did-navigate', committed);
     contents.off('destroyed', revoke);
   };
   const navigation = (event: { isMainFrame: boolean; url: string }): void => {
     if (event.isMainFrame && url(event.url)?.origin !== address.origin) revoke();
   };
+  const committed = (_event: unknown, address: string): void => {
+    if (url(address)?.origin !== tabs.get(id)) revoke();
+  };
   contents.on('did-start-navigation', navigation);
+  contents.on('did-redirect-navigation', navigation);
+  contents.on('did-navigate', committed);
   contents.once('destroyed', revoke);
 }
 
@@ -142,6 +149,27 @@ function cookieAllowed(grants: Grants, cookie: Fields): boolean {
   );
 }
 
+// Chromium lets trustworthy HTTP loopback origins replace Secure cookies. A normal
+// set or expiration can replace an existing Secure cookie with the same identity.
+function trustworthyHttp(target: URL): boolean {
+  const host = target.hostname.replace(/\.$/, '');
+  return (
+    target.protocol === 'http:' &&
+    (host === 'localhost' || host.endsWith('.localhost') || /^127\.\d+\.\d+\.\d+$/.test(host) || host === '[::1]')
+  );
+}
+
+function cookieMutationAllowed(grants: Grants, address: unknown, domain: unknown, secure: boolean): boolean {
+  const target = url(address);
+  if (target === undefined || !hostGranted(grants.origins, address, true)) return false;
+  const needsSecure = trustworthyHttp(target) || secure;
+  if (needsSecure && !hostGranted(grants.origins, 'https://' + target.host, true)) return false;
+  return cookieAllowed(grants, {
+    domain: domain ?? target.hostname,
+    secure: needsSecure || target.protocol === 'https:',
+  });
+}
+
 function denied(): never {
   throw new Error('This extension does not have access.');
 }
@@ -204,7 +232,7 @@ interface ExtensionSDK {
   ctx: {
     router: Router;
     session: Session;
-    store: { getTabById(id: number): WebContents | undefined; getActiveTabOfCurrentWindow(): WebContents | undefined };
+    store: { getTabById(id: number): WebContents | undefined };
   };
   api: {
     permissions: { permissionMap: Map<string, Grants> };
@@ -214,7 +242,11 @@ interface ExtensionSDK {
 
 /** electron-chrome-extensions 4.10.0 delegates extension IPC to this router. Apply the
  * user's grants in the main process before invoking handlers and before delivering data. */
-export function enforceExtensionAccess(instance: unknown, toolbarSession: Session): void {
+export function enforceExtensionAccess(
+  instance: unknown,
+  toolbarSession: Session,
+  selectedTab: (toolbar: WebContents) => number | undefined,
+): void {
   const sdk = instance as ExtensionSDK;
   const { router, store, session } = sdk.ctx;
   const invoke = router.onExtensionMessage.bind(router);
@@ -256,12 +288,12 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
         denied();
       const click = fields(args[0]);
       if (method === 'browserAction.activate' && click.eventType === 'click' && typeof click.extensionId === 'string') {
-        const target =
-          typeof click.tabId === 'number' && click.tabId >= 0
-            ? store.getTabById(click.tabId)
-            : store.getActiveTabOfCurrentWindow();
+        const active = selectedTab(event.sender);
+        if (active === undefined || active < 0 || click.tabId !== active) denied();
+        const target = store.getTabById(active);
+        if (target === undefined) denied();
         const grants = permissions.get(click.extensionId);
-        if (target !== undefined && grants !== undefined) grantActiveTab(grants, target);
+        if (grants !== undefined) grantActiveTab(grants, target);
       }
       return invoke(event, undefined, method, ...args);
     }
@@ -316,15 +348,16 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
     if (method.startsWith('cookies.') && method !== 'cookies.getAllCookieStores') {
       if ((method !== 'cookies.getAll' || details.url !== undefined) && !hostGranted(grants.origins, details.url, true))
         denied();
-      if (method === 'cookies.set') {
-        const target = url(details.url);
-        if (target === undefined) denied();
-        // Chromium accepts Secure cookies on trustworthy HTTP loopback URLs as well.
-        const secure = details.secure === true || details.sameSite === 'no_restriction';
-        if (secure && !hostGranted(grants.origins, 'https://' + target.host, true)) denied();
-        const domain = details.domain ?? target.hostname;
-        if (!cookieAllowed(grants, { domain, secure: secure || target.protocol === 'https:' })) denied();
-      }
+      if (
+        method === 'cookies.set' &&
+        !cookieMutationAllowed(
+          grants,
+          details.url,
+          details.domain,
+          details.secure === true || details.sameSite === 'no_restriction',
+        )
+      )
+        denied();
     }
     if (method === 'cookies.remove') {
       if (typeof details.url !== 'string' || typeof details.name !== 'string') denied();
@@ -335,7 +368,8 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
         !hostGranted(grants.origins, details.url, true)
       )
         denied();
-      if (cookie === undefined || !cookieAllowed(grants, fields(cookie))) return null;
+      if (cookie === undefined || !cookieMutationAllowed(grants, details.url, cookie.domain, cookie.secure === true))
+        return null;
       // Electron's remove(url, name) can select a parent-domain cookie at deletion time.
       // Expiring the authorized cookie by its precise domain, path and name avoids that race.
       await session.cookies.set({

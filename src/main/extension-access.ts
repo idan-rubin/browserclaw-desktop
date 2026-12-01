@@ -1,7 +1,6 @@
 const SITE_PATTERN = /^(?:\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)\//i;
 const PORT = /:(?:\*|\d+)$/;
 const MESSAGE_NAME = /^__MSG_(\w+)__$/;
-const SITES_SHOWN = 6;
 const EVERY_SITE = '*';
 const ACCESS_KEYS = new Set([
   'permissions',
@@ -9,6 +8,7 @@ const ACCESS_KEYS = new Set([
   'host_permissions',
   'optional_host_permissions',
   'content_scripts',
+  'web_accessible_resources',
 ]);
 const PLAIN_KEYS = new Set([
   'action',
@@ -18,7 +18,6 @@ const PLAIN_KEYS = new Set([
   'content_security_policy',
   'cross_origin_embedder_policy',
   'cross_origin_opener_policy',
-  'declarative_net_request',
   'default_locale',
   'description',
   'differential_fingerprint',
@@ -39,7 +38,6 @@ const PLAIN_KEYS = new Set([
   'update_url',
   'version',
   'version_name',
-  'web_accessible_resources',
 ]);
 
 type Fields = Record<string, unknown>;
@@ -97,8 +95,7 @@ function access(manifest: unknown): Access {
 function listed(sites: string[]): string {
   const broad = sites.filter((name) => name.includes('*'));
   const exact = sites.filter((name) => !name.includes('*'));
-  const shown = [...broad, ...exact.slice(0, SITES_SHOWN)].join(', ');
-  return exact.length > SITES_SHOWN ? `${shown} and ${String(exact.length - SITES_SHOWN)} more` : shown;
+  return [...broad, ...exact].join(', ');
 }
 
 export function describeAccess(manifest: unknown): string {
@@ -108,25 +105,50 @@ export function describeAccess(manifest: unknown): string {
     : sites.size > 0
       ? [`It can read and change your data on: ${listed([...sites])}.`]
       : [];
-  if (features.size === 0) {
-    return reach[0] ?? 'It asks for no access to websites or browser features.';
-  }
-  return [...reach, `It ${reach.length > 0 ? 'also ' : ''}asks for: ${[...features].join(', ')}.`].join('\n');
+  for (const resource of resourceGrants(fields(manifest))) features.add(resource.label);
+  const lines = [...reach];
+  if (features.size > 0) lines.push(`It ${reach.length > 0 ? 'also ' : ''}asks for: ${[...features].join(', ')}.`);
+  lines.push('It can open, navigate, and close personal tabs and windows.');
+  return lines.join('\n');
 }
 
 interface Grant {
-  kind: 'feature' | 'host' | 'script' | 'style' | 'connection' | 'extension-sender' | 'manifest';
+  kind: 'feature' | 'host' | 'script' | 'style' | 'connection' | 'extension-sender' | 'resource' | 'manifest';
   permission: string;
   optional?: boolean;
   restrictions?: string;
   label: string;
 }
 
+// A resource declaration links files, their recipients, and whether their URLs are stable.
+function resourceGrants(manifest: Fields): Grant[] {
+  const result: Grant[] = [];
+  for (const entry of Array.isArray(manifest.web_accessible_resources) ? manifest.web_accessible_resources : []) {
+    const data = fields(entry);
+    const recipients = [
+      ...strings(data.matches).map((match) => `website ${match}`),
+      ...strings(data.extension_ids).map((id) => `extension ${id}`),
+    ];
+    for (const recipient of recipients) {
+      for (const resource of strings(data.resources)) {
+        const dynamic = data.use_dynamic_url === true;
+        result.push({
+          kind: 'resource',
+          permission: recipient,
+          restrictions: JSON.stringify([resource, dynamic]),
+          label: `expose ${resource} to ${recipient} at a ${dynamic ? 'temporary' : 'stable'} address`,
+        });
+      }
+    }
+  }
+  return result;
+}
+
 // The short hostnames in the install summary are display labels. Update approval
 // compares the original match patterns, the kind of authority, and its conditions.
 function grants(manifest: unknown): Grant[] {
   const data = fields(manifest);
-  const result: Grant[] = [];
+  const result = resourceGrants(data);
   for (const optional of [false, true]) {
     const prefix = optional ? 'optional_' : '';
     const hosts = strings(data[prefix + 'host_permissions']);
@@ -192,6 +214,11 @@ function grants(manifest: unknown): Grant[] {
     result.push({ kind: 'extension-sender', permission: '*', label: 'messages from all extensions' });
   }
   return result;
+}
+
+export function installAccessDetails(manifest: unknown): string {
+  const labels = [...new Set(grants(manifest).map((grant) => grant.label))];
+  return [describeAccess(manifest), ...labels].join('\n');
 }
 
 function covers(approved: Grant, offered: Grant): boolean {

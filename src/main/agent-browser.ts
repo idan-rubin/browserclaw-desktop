@@ -9,6 +9,8 @@ import { writePrivateFile } from './private-file';
 export interface AgentChrome {
   readonly transport: ChromeTransport;
   exited: Promise<void>;
+  beginPrivateSignIn(): void;
+  finishPrivateSignIn(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -67,20 +69,29 @@ export class AgentBrowser {
 
   takeControl(): void {
     const running = this.required();
+    if (running.control === 'user') return;
     running.control = 'user';
     running.gateway.lock();
+    running.chrome.beginPrivateSignIn();
     this.announce();
   }
 
-  handBack(): void {
-    const running = this.required();
-    if (running.control === 'agent') return;
-    // Keep the gateway locked if publishing the new credential fails. The person can retry.
-    running.gateway.unlock((endpoint) => {
-      writePrivateFile(this.connectionFile, JSON.stringify(endpoint));
+  handBack(): Promise<void> {
+    return this.change(async () => {
+      const running = this.required();
+      if (running.control === 'agent') return;
+      await running.chrome.finishPrivateSignIn();
+      try {
+        running.gateway.unlock((endpoint) => {
+          writePrivateFile(this.connectionFile, JSON.stringify(endpoint));
+        });
+      } catch (error) {
+        running.chrome.beginPrivateSignIn();
+        throw error;
+      }
+      running.control = 'agent';
+      this.announce();
     });
-    running.control = 'agent';
-    this.announce();
   }
 
   // Resolves once the agent may act again, the browser has closed, or the wait has run out.
@@ -121,12 +132,15 @@ export class AgentBrowser {
       if (this.running !== undefined) this.announce();
     });
     try {
-      writePrivateFile(this.connectionFile, JSON.stringify(await gateway.start()));
+      chrome.beginPrivateSignIn();
+      await gateway.start();
+      gateway.lock();
+      rmSync(this.connectionFile, { force: true });
     } catch (error) {
       await this.stopServices(gateway, chrome);
       throw error;
     }
-    const running: Running = { chrome, gateway, control: 'agent' };
+    const running: Running = { chrome, gateway, control: 'user' };
     this.running = running;
     void chrome.exited.then(() => {
       if (this.running === running) void this.stop().catch(() => undefined);

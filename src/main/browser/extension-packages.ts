@@ -1,4 +1,4 @@
-import { downloadExtension } from 'electron-chrome-web-store';
+import { utilityProcess } from 'electron';
 import { mkdir, readFile, rename, rm, rmdir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { message, messageName } from '../extension-access';
@@ -38,6 +38,23 @@ async function displayName(folder: string, manifest: Manifest): Promise<string> 
   const locale = text(manifest.default_locale);
   if (name === undefined || !LOCALE.test(locale)) return text(manifest.name);
   return message(await json(join(folder, '_locales', locale, 'messages.json')), name) ?? text(manifest.name);
+}
+
+// Archive parsing, signature checks and ZIP expansion run outside the browser's main process.
+function downloadStorePackage(id: string, home: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const worker = utilityProcess.fork(require.resolve('./store-package'), [id, home, process.versions.chrome], {
+      serviceName: 'Extension download',
+    });
+    worker.once('message', (reply: { path?: string; error?: string }) => {
+      if (reply.path === undefined) reject(new Error(reply.error ?? 'Could not verify the extension.'));
+      else resolve(reply.path);
+      worker.kill();
+    });
+    worker.once('exit', () => {
+      reject(new Error('The extension download stopped.'));
+    });
+  });
 }
 
 export class ExtensionPackages {
@@ -82,7 +99,7 @@ export class ExtensionPackages {
       const home = join(this.staging, id);
       try {
         await rm(home, REMOVAL);
-        const path = await downloadExtension(id, this.staging);
+        const path = await downloadStorePackage(id, home);
         if (dirname(path) !== home) throw new Error('The extension unpacked outside its own folder.');
         const manifest = (await json(join(path, 'manifest.json'))) as Manifest | undefined;
         if (typeof manifest?.manifest_version !== 'number' || manifest.manifest_version < OLDEST_MANIFEST) {

@@ -10,7 +10,7 @@ import type {
 } from 'electron';
 import { ElectronChromeExtensions } from 'electron-chrome-extensions';
 import { setTimeout as delay } from 'node:timers/promises';
-import { describeAccess, describeIncrease } from '../extension-access';
+import { describeIncrease, installAccessDetails } from '../extension-access';
 import { EXTENSION_ID, ExtensionPackages } from './extension-packages';
 import type { Staged } from './extension-packages';
 import { enforceExtensionAccess, extensionPage } from './extension-policy';
@@ -25,6 +25,7 @@ export interface ExtensionHost {
   removeTab(contents: WebContents): void;
   createWindow(url: string | undefined): BaseWindow;
   removeWindow(window: Electron.BaseWindow): void;
+  selectedTab(toolbar: WebContents): number | undefined;
   windowOf(contents: WebContents): BaseWindow | undefined;
 }
 
@@ -46,6 +47,39 @@ function strings(value: unknown): string[] {
 
 function ask(owner: BaseWindow | undefined, options: MessageBoxOptions): Promise<{ response: number }> {
   return owner === undefined ? dialog.showMessageBox(options) : dialog.showMessageBox(owner, options);
+}
+
+// Native message boxes can clip a long permission list. Let the user read each
+// part before offering the action that installs the package.
+async function approve(
+  owner: BaseWindow | undefined,
+  message: string,
+  detail: string,
+  action: string,
+): Promise<boolean> {
+  const limit = 640;
+  const pages: string[] = [];
+  let left = detail;
+  while (left.length > limit) {
+    const breakAt = Math.max(left.lastIndexOf('\n', limit), left.lastIndexOf(' ', limit));
+    const end = breakAt > 0 ? breakAt : limit;
+    pages.push(left.slice(0, end));
+    left = left.slice(end).trimStart();
+  }
+  pages.push(left);
+  for (const [i, page] of pages.entries()) {
+    const next = i + 1 < pages.length;
+    const { response } = await ask(owner, {
+      type: 'question',
+      message,
+      detail: pages.length > 1 ? `Permissions (${String(i + 1)} of ${String(pages.length)})\n\n${page}` : page,
+      buttons: [next ? 'Continue' : action, 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    if (response !== 0) return false;
+  }
+  return true;
 }
 
 export class Extensions {
@@ -75,7 +109,7 @@ export class Extensions {
         host.removeWindow(window);
       },
     });
-    enforceExtensionAccess(this.api, session.defaultSession);
+    enforceExtensionAccess(this.api, session.defaultSession, (toolbar) => host.selectedTab(toolbar));
     ElectronChromeExtensions.handleCRXProtocol(session.defaultSession);
     const changed = (): void => {
       for (const listener of this.listeners) listener();
@@ -157,17 +191,9 @@ export class Extensions {
   }
 
   update(id: string, owner: BaseWindow | undefined): Promise<void> {
-    return this.updates.update(id, async (current, staged) => {
-      const { response } = await ask(owner, {
-        type: 'question',
-        message: `Update “${staged.name}”?`,
-        detail: `The new version asks for more than the one you have.\n\n${describeIncrease(current.manifest, staged.manifest)}`,
-        buttons: ['Update', 'Not Now'],
-        defaultId: 1,
-        cancelId: 1,
-      });
-      return response === 0;
-    });
+    return this.updates.update(id, (current, staged) =>
+      approve(owner, `Update “${staged.name}”?`, describeIncrease(current.manifest, staged.manifest), 'Update'),
+    );
   }
 
   private owner(frame: WebFrameMain): BaseWindow | undefined {
@@ -175,15 +201,12 @@ export class Extensions {
     return page === undefined ? undefined : this.host.windowOf(page);
   }
 
-  private async confirm(staged: Staged, frame: WebFrameMain): Promise<boolean> {
-    const { response } = await ask(this.owner(frame), {
-      type: 'question',
-      message: `Add “${staged.name}” to keela?`,
-      detail: `${describeAccess(staged.manifest)}\n\nExtensions run in your personal browsing windows.`,
-      buttons: ['Add Extension', 'Cancel'],
-      defaultId: 1,
-      cancelId: 1,
-    });
-    return response === 0;
+  private confirm(staged: Staged, frame: WebFrameMain): Promise<boolean> {
+    return approve(
+      this.owner(frame),
+      `Add “${staged.name}” to keela?`,
+      installAccessDetails(staged.manifest),
+      'Add Extension',
+    );
   }
 }

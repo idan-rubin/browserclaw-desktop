@@ -180,7 +180,7 @@ function seek(forward: boolean, again: boolean): void {
 }
 
 function renderExtensions(state: WindowState): void {
-  extensions.hidden = state.agent;
+  extensions.hidden = state.agent || state.activeContentsId < 0;
   if (state.activeContentsId < 0) extensions.removeAttribute('tab');
   else extensions.setAttribute('tab', String(state.activeContentsId));
 }
@@ -199,7 +199,7 @@ function render(state: WindowState): void {
     editing = false;
     address.value = state.address;
   }
-  document.body.classList.toggle('secure', !editing && state.address.startsWith('https://'));
+  document.body.classList.toggle('secure', !editing && state.secure);
   back.disabled = !state.canGoBack;
   forward.disabled = !state.canGoForward;
   reload.title = state.loading ? 'Stop' : 'Reload';
@@ -247,7 +247,9 @@ address.addEventListener('focus', () => {
   address.select();
 });
 address.addEventListener('blur', () => {
-  if (address.value === (shown?.address ?? '')) editing = false;
+  editing = false;
+  address.value = shown?.address ?? '';
+  document.body.classList.toggle('secure', shown?.secure === true);
 });
 address.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;

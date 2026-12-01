@@ -230,6 +230,46 @@ function documentAddress(input: unknown): string {
   return input;
 }
 
+// Derive native key codes from ordinary editing keys. An agent must never ask
+// the OS to paste from its clipboard or supply an independent native edit command.
+const EDIT_KEYS: Record<string, number> = {
+  Backspace: 8,
+  Tab: 9,
+  Enter: 13,
+  Shift: 16,
+  Escape: 27,
+  End: 35,
+  Home: 36,
+  ArrowLeft: 37,
+  ArrowUp: 38,
+  ArrowRight: 39,
+  ArrowDown: 40,
+  Delete: 46,
+  PageUp: 33,
+  PageDown: 34,
+};
+
+function editingKey(params: Message): Message {
+  const { key, type, text, unmodifiedText } = params;
+  const modifiers = params.modifiers ?? 0;
+  if (typeof key !== 'string' || (modifiers !== 0 && modifiers !== 8) || (key === 'Delete' && modifiers === 8)) {
+    throw new ProtocolError(-32602, 'The agent can send ordinary text and navigation keys only.');
+  }
+  let virtualKey = EDIT_KEYS[key];
+  if (!Object.hasOwn(EDIT_KEYS, key)) {
+    if (!/^[^\u0000-\u001f\u007f-\u009f]$/u.test(key)) throw new ProtocolError(-32602, 'Unsupported editing key.');
+    virtualKey = /^[A-Za-z0-9 ]$/.test(key) ? key.toUpperCase().charCodeAt(0) : 0;
+  }
+  return {
+    key,
+    type,
+    modifiers,
+    windowsVirtualKeyCode: virtualKey,
+    ...(typeof text === 'string' ? { text } : {}),
+    ...(typeof unmodifiedText === 'string' ? { unmodifiedText } : {}),
+  };
+}
+
 function documentsOnly(params: Message): boolean {
   const { patterns } = params;
   return (
@@ -340,7 +380,6 @@ export class TabTransport implements ChromeTransport {
     for (const [sessionId, session] of this.tabSessions) if (session.client === client) this.detach(sessionId);
     for (const [sessionId, owner] of this.owners) if (owner.client === client) this.owners.delete(sessionId);
     client.browsers.clear();
-    if (this.clients.size === 0) this.unguardAll();
   }
 
   private detach(sessionId: string): void {
@@ -460,11 +499,7 @@ export class TabTransport implements ChromeTransport {
     return announcing;
   }
 
-  private hold(targetId: string, guard: PageGuard): Popup | undefined {
-    if (!this.sessions().some((browser) => browser.pausesNewTabs || browser.pausesDocuments)) {
-      guard.close();
-      return undefined;
-    }
+  private hold(targetId: string, guard: PageGuard): Popup {
     const popup: Popup = { targetId, guard, announcing: true, waiting: new Set(), queued: [] };
     this.popups.set(targetId, popup);
     guard.onRequest((params) => {
@@ -496,7 +531,7 @@ export class TabTransport implements ChromeTransport {
     if (typeof requestId !== 'string') return;
     const deciding = new Set(this.sessions().filter((browser) => browser.pausesDocuments));
     if (deciding.size === 0) {
-      popup.guard.decide(requestId, true);
+      popup.guard.decide(requestId, false);
       return;
     }
     const scoped = (real: string): string => `${popup.targetId}/${real}`;
@@ -690,6 +725,13 @@ export class TabTransport implements ChromeTransport {
   }
 
   private screened(method: string, params: Message, parent: string): Message {
+    if (method === 'Input.dispatchKeyEvent') return editingKey(params);
+    if (
+      method === 'Input.dispatchMouseEvent' &&
+      (params.button === 'middle' || (typeof params.buttons === 'number' && (params.buttons & 4) !== 0))
+    ) {
+      throw new ProtocolError(-32602, 'The agent cannot use the system selection clipboard.');
+    }
     if (method === 'Page.navigate') return { ...params, url: documentAddress(params.url) };
     if (method === 'Page.createIsolatedWorld') return { ...params, grantUniveralAccess: false };
     if (method === 'Target.setAutoAttach') return { ...params, filter: CHILD_TARGETS };

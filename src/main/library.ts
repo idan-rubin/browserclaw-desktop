@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { writePrivateFile } from './private-file';
+import { isStoredIcon } from '../shared/favicon';
 
 export interface Visit {
   url: string;
@@ -23,7 +24,7 @@ function visit(value: unknown): Visit | undefined {
   return {
     url,
     title: typeof title === 'string' ? title.slice(0, MAX_TEXT) : url,
-    ...(typeof favicon === 'string' && favicon.length <= MAX_TEXT ? { favicon } : {}),
+    ...(isStoredIcon(favicon) && favicon.length <= MAX_TEXT ? { favicon } : {}),
   };
 }
 

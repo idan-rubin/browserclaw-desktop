@@ -1,7 +1,6 @@
 import { app, dialog, screen, session, systemPreferences } from 'electron';
 import type { Session, WebContents } from 'electron';
-import { existsSync } from 'node:fs';
-import { basename, extname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { isAgentAddress } from '../../shared/address';
 import { waitForPopupGuard } from '../popup-guard';
 import type { AgentBrowserState, WindowCommand } from '../../shared/api';
@@ -10,10 +9,10 @@ import { permissionOrigin, question, requested } from '../permissions';
 import type { Device, Permissions } from '../permissions';
 import type { Frame, SavedWindow, SessionStore } from '../session-store';
 import { handle, listen, trust } from '../trusted-ipc';
-import { isBackgroundPage } from './background-pages';
+import { canRequestSystemAccess } from './background-pages';
 import { Extensions } from './extensions';
 import { serveOwnPages } from './own-pages';
-import { AGENT_PARTITION, KeelaWindow, PARTITION } from './window';
+import { AGENT_PARTITION, KeelaWindow, PARTITION, SIGN_IN_PARTITION } from './window';
 
 const NEW_TAB_TILES = 'renderer/newtab/tiles.json';
 const TILES_SHOWN = 8;
@@ -68,24 +67,16 @@ function command(value: unknown): WindowCommand | undefined {
   return value as WindowCommand;
 }
 
-function freeDownloadPath(folder: string, name: string): string {
-  const extension = extname(name);
-  const stem = basename(name, extension);
-  let candidate = join(folder, name);
-  for (let copy = 1; existsSync(candidate); copy++) candidate = join(folder, `${stem} (${String(copy)})${extension}`);
-  return candidate;
-}
-
 function saveDownloads(browsing: Session): void {
   browsing.on('will-download', (event, item, contents) => {
-    if (isBackgroundPage(contents)) {
+    if (!canRequestSystemAccess(contents)) {
       event.preventDefault();
       return;
     }
-    const saved = freeDownloadPath(app.getPath('downloads'), item.getFilename());
-    item.setSavePath(saved);
+    const name = basename(item.getFilename());
+    item.setSaveDialogOptions({ defaultPath: join(app.getPath('downloads'), name) });
     item.once('done', (_done, state) => {
-      if (state === 'completed') app.dock?.downloadFinished(saved);
+      if (state === 'completed') app.dock?.downloadFinished(item.getSavePath());
     });
   });
 }
@@ -153,7 +144,22 @@ export class BrowserShell {
         },
       );
     });
-    saveDownloads(agent);
+    agent.on('will-download', (event) => {
+      event.preventDefault();
+    });
+    const signIn = session.fromPartition(SIGN_IN_PARTITION);
+    signIn.protocol.handle('file', () => new Response(null, { status: 403 }));
+    signIn.webRequest.onBeforeRequest((details, decide) => {
+      const document = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame';
+      decide({ cancel: document && !isAgentAddress(details.url) && details.url !== 'about:srcdoc' });
+    });
+    signIn.on('will-download', (event) => {
+      event.preventDefault();
+    });
+    signIn.setPermissionRequestHandler((_contents, _permission, decide) => {
+      decide(false);
+    });
+    signIn.setPermissionCheckHandler(() => false);
     this.guard(agent, agentPermissions);
     this.extensions = new Extensions(browsing, {
       createTab: (url, active) => {
@@ -173,6 +179,7 @@ export class BrowserShell {
       removeWindow: (window) => {
         void this.keela(window)?.close();
       },
+      selectedTab: (toolbar) => this.windowOf(toolbar)?.state().activeContentsId,
       windowOf: (contents) => this.holder(contents)?.window,
     });
     library.onChange(() => {
@@ -297,13 +304,17 @@ export class BrowserShell {
   private guard(browsing: Session, permissions: Permissions): void {
     const asking = new Map<string, Promise<boolean>>();
     browsing.setPermissionRequestHandler((contents, permission, decide, details) => {
+      if (!canRequestSystemAccess(contents)) {
+        decide(false);
+        return;
+      }
       if (GRANTED_PERMISSIONS.has(permission)) {
-        decide(true);
+        decide(browsing !== session.fromPartition(AGENT_PARTITION));
         return;
       }
       const devices = requested(permission, 'mediaTypes' in details ? details.mediaTypes : undefined);
       const origin = permissionOrigin(details.requestingUrl);
-      if (devices === undefined || origin === undefined || isBackgroundPage(contents)) {
+      if (devices === undefined || origin === undefined) {
         decide(false);
         return;
       }
@@ -318,8 +329,8 @@ export class BrowserShell {
       });
     });
     browsing.setPermissionCheckHandler((contents, permission, origin, details) => {
-      if (GRANTED_PERMISSIONS.has(permission)) return true;
-      if (isBackgroundPage(contents)) return false;
+      if (!canRequestSystemAccess(contents)) return false;
+      if (GRANTED_PERMISSIONS.has(permission)) return browsing !== session.fromPartition(AGENT_PARTITION);
       const devices = requested(permission, details.mediaType === undefined ? undefined : [details.mediaType]);
       const webOrigin = permissionOrigin(origin);
       return devices !== undefined && webOrigin !== undefined && permissions.answer(webOrigin, devices) === true;

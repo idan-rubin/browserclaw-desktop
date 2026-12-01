@@ -20,11 +20,11 @@ void test('starts empty and remembers visits, most recent first', (t) => {
   assert.deepEqual(library.bookmarks(), []);
 
   library.visited({ url: 'https://a.example/', title: 'A' });
-  library.visited({ url: 'https://b.example/', title: 'B', favicon: 'https://b.example/icon.png' });
+  library.visited({ url: 'https://b.example/', title: 'B', favicon: 'data:image/png;base64,AQID' });
   library.visited({ url: 'https://a.example/', title: 'A again' });
   assert.deepEqual(library.history(), [
     { url: 'https://a.example/', title: 'A again' },
-    { url: 'https://b.example/', title: 'B', favicon: 'https://b.example/icon.png' },
+    { url: 'https://b.example/', title: 'B', favicon: 'data:image/png;base64,AQID' },
   ]);
   assert.deepEqual(library.history(1), [{ url: 'https://a.example/', title: 'A again' }]);
 
@@ -48,9 +48,9 @@ void test('bookmarks a page, renames it on a later visit and removes it', (t) =>
 
   assert.equal(library.toggleBookmark({ url: 'https://a.example/', title: 'Loading' }), true);
   assert.equal(library.isBookmarked('https://a.example/'), true);
-  library.visited({ url: 'https://a.example/', title: 'A', favicon: 'https://a.example/icon.png' });
+  library.visited({ url: 'https://a.example/', title: 'A', favicon: 'data:image/png;base64,AQID' });
   assert.deepEqual(library.bookmarks(), [
-    { url: 'https://a.example/', title: 'A', favicon: 'https://a.example/icon.png' },
+    { url: 'https://a.example/', title: 'A', favicon: 'data:image/png;base64,AQID' },
   ]);
 
   assert.equal(library.toggleBookmark({ url: 'https://a.example/', title: 'A' }), false);

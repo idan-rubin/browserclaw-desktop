@@ -1,5 +1,4 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type { BridgeRoute } from './codex-bridge';
 
 const READ_TIMEOUT_MS = 20_000;
 const CLEANUP_TIMEOUT_MS = 5_000;
@@ -351,13 +350,16 @@ export class SharedPageReader {
   }
 }
 
-export function sharedPageRoute(reader: SharedPageReader): BridgeRoute {
-  return {
-    timeoutMs: READ_TIMEOUT_MS + CLEANUP_TIMEOUT_MS + 3_000,
-    handle: async () => {
-      if (!reader.enabled) return undefined;
-      const page = await reader.read();
-      return { title: page.title.slice(0, 512), text: page.text.slice(0, 32_768) };
-    },
-  };
+// Render invisible formatting controls explicitly in both the preview and the shared copy.
+export function previewText(page: PageText): PageText {
+  const visible = (value: string): string =>
+    value.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, (character) =>
+      character === '\n'
+        ? character
+        : character
+            .split('')
+            .map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'))
+            .join(''),
+    );
+  return { title: visible(page.title).slice(0, 512), text: visible(page.text).slice(0, 16_000) };
 }

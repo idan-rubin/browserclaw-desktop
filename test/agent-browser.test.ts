@@ -43,6 +43,8 @@ async function fixture(t: TestContext, userData?: string): Promise<Fixture> {
     launches.push(launched);
     return Promise.resolve({
       transport: upstream.transport,
+      beginPrivateSignIn: () => undefined,
+      finishPrivateSignIn: () => Promise.resolve(),
       exited,
       stop: () => {
         launched.stopped = true;
@@ -81,8 +83,11 @@ void test('opening starts Chrome once and publishes a private connection file', 
   assert.equal(browser.busy, true);
   await Promise.all([opening, browser.start()]);
   assert.equal(launches.length, 1);
+  assert.deepEqual(browser.state(), TAKEN);
+  assert.equal(existsSync(file), false);
+  await browser.handBack();
   assert.deepEqual(browser.state(), OPEN);
-  assert.deepEqual(states, [OPEN]);
+  assert.deepEqual(states, [TAKEN, OPEN]);
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
   const { endpoint, token, authorized } = connection();
   assert.match(endpoint, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -93,12 +98,13 @@ void test('opening starts Chrome once and publishes a private connection file', 
 void test('reports whether an agent is connected', async (t) => {
   const { browser, states, connection } = await fixture(t);
   await browser.start();
+  await browser.handBack();
   const { endpoint, token } = connection();
   const agent = await openSocket(endpoint, '/devtools/browser/keela', handshake(token));
   assert.deepEqual(browser.state(), { ...OPEN, agentConnected: true });
   agent.socket.destroy();
-  await eventually(() => states.length === 3, 'the agent is reported gone');
-  assert.deepEqual(states, [OPEN, { ...OPEN, agentConnected: true }, OPEN]);
+  await eventually(() => states.length === 4, 'the agent is reported gone');
+  assert.deepEqual(states, [TAKEN, OPEN, { ...OPEN, agentConnected: true }, OPEN]);
 });
 
 void test('taking control stops the agent until the browser is handed back', async (t) => {
@@ -106,10 +112,9 @@ void test('taking control stops the agent until the browser is handed back', asy
   assert.throws(() => {
     browser.takeControl();
   }, /Open the agent browser first/);
-  assert.throws(() => {
-    browser.handBack();
-  }, /Open the agent browser first/);
+  await assert.rejects(browser.handBack(), /Open the agent browser first/);
   await browser.start();
+  await browser.handBack();
   const { endpoint, token, authorized } = connection();
   const agent = await openSocket(endpoint, '/devtools/browser/keela', handshake(token));
 
@@ -119,31 +124,30 @@ void test('taking control stops the agent until the browser is handed back', asy
   await agent.closed;
   assert.equal((await request(endpoint, '/json/version', authorized)).status, 423);
 
-  browser.handBack();
+  await browser.handBack();
   const fresh = connection();
-  browser.handBack();
+  await browser.handBack();
   assert.deepEqual(browser.state(), OPEN);
   assert.notEqual(fresh.token, token);
   assert.equal(connection().token, fresh.token);
   assert.equal((await request(endpoint, '/json/version', authorized)).status, 403);
   assert.equal((await request(endpoint, '/json/version', fresh.authorized)).status, 200);
-  assert.deepEqual(states, [OPEN, { ...OPEN, agentConnected: true }, TAKEN, OPEN]);
+  assert.deepEqual(states, [TAKEN, OPEN, { ...OPEN, agentConnected: true }, TAKEN, OPEN]);
 });
 
 void test('keeps control with the person if new credentials cannot be published', async (t) => {
   const { browser, file, connection } = await fixture(t);
   await browser.start();
+  await browser.handBack();
   const old = connection();
   browser.takeControl();
   rmSync(file);
   mkdirSync(file);
-  assert.throws(() => {
-    browser.handBack();
-  });
+  await assert.rejects(browser.handBack());
   assert.deepEqual(browser.state(), TAKEN);
   assert.notEqual((await request(old.endpoint, '/json/version', old.authorized)).status, 200);
   rmSync(file, { recursive: true });
-  browser.handBack();
+  await browser.handBack();
   assert.equal((await request(old.endpoint, '/json/version', connection().authorized)).status, 200);
 });
 
@@ -152,6 +156,7 @@ void test('waiting for control ends when the browser is handed back, closed, or 
   const never = new AbortController().signal;
   assert.deepEqual(await browser.waitForControl(10_000, never), CLOSED);
   await browser.start();
+  await browser.handBack();
   assert.deepEqual(await browser.waitForControl(10_000, never), OPEN);
 
   browser.takeControl();
@@ -163,7 +168,7 @@ void test('waiting for control ends when the browser is handed back, closed, or 
   assert.deepEqual(await abandonedWait, TAKEN);
 
   const returned = Promise.all([browser.waitForControl(10_000, never), browser.waitForControl(10_000, never)]);
-  browser.handBack();
+  await browser.handBack();
   assert.deepEqual(await returned, [OPEN, OPEN]);
 
   browser.takeControl();
@@ -182,10 +187,11 @@ void test('serves its status and the wait to Codex', async (t) => {
   const never = new AbortController().signal;
   assert.deepEqual(await status.handle(never), CLOSED);
   await browser.start();
+  await browser.handBack();
   assert.deepEqual(await status.handle(never), OPEN);
   browser.takeControl();
   const waiting = wait.handle(never);
-  browser.handBack();
+  await browser.handBack();
   assert.deepEqual(await waiting, OPEN);
   assert.ok(wait.timeoutMs > 25_000 && wait.timeoutMs < 60_000, 'The wait must end before Codex gives up on a tool.');
 });
@@ -193,16 +199,18 @@ void test('serves its status and the wait to Codex', async (t) => {
 void test('closing stops Chrome, withdraws the connection file and refuses the agent', async (t) => {
   const { browser, file, states, launches, connection } = await fixture(t);
   await browser.start();
+  await browser.handBack();
   const { endpoint, token, authorized } = connection();
   await Promise.all([browser.stop(), browser.stop()]);
   assert.deepEqual(browser.state(), CLOSED);
   assert.equal(browser.busy, false);
-  assert.deepEqual(states, [OPEN, CLOSED]);
+  assert.deepEqual(states, [TAKEN, OPEN, CLOSED]);
   assert.equal(existsSync(file), false);
   assert.equal(launches[0]?.stopped, true);
   await assert.rejects(request(endpoint, '/json/version', authorized), { code: 'ECONNREFUSED' });
 
   await browser.start();
+  await browser.handBack();
   assert.equal(launches.length, 2);
   assert.notEqual(connection().token, token);
 });
@@ -210,16 +218,18 @@ void test('closing stops Chrome, withdraws the connection file and refuses the a
 void test('closes when Chrome quits', async (t) => {
   const { browser, file, states, launches } = await fixture(t);
   await browser.start();
+  await browser.handBack();
   launches[0]?.quit();
   await eventually(() => !browser.state().running, 'the browser is reported closed');
   await eventually(() => !browser.busy, 'the browser has finished closing');
-  assert.deepEqual(states, [OPEN, CLOSED]);
+  assert.deepEqual(states, [TAKEN, OPEN, CLOSED]);
   assert.equal(existsSync(file), false);
 });
 
 void test('closing still disconnects the agent and stops Chrome if removing the connection file fails', async (t) => {
   const { browser, file, states, launches, connection } = await fixture(t);
   await browser.start();
+  await browser.handBack();
   const { endpoint, token, authorized } = connection();
   const agent = await openSocket(endpoint, '/devtools/browser/keela', handshake(token));
   rmSync(file);
@@ -240,6 +250,7 @@ void test('stays closed when Chrome fails to start', async (t) => {
   assert.deepEqual(states, []);
   assert.equal(existsSync(file), false);
   await browser.start();
+  await browser.handBack();
   assert.equal(launches.length, 1);
 });
 

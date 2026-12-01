@@ -9,17 +9,12 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type {
-  chromium as chromeBrowserType,
-  ConnectOverCDPTransport,
-  ElectronApplication,
-  Page,
-} from 'playwright-core';
+import type { ElectronApplication, Page } from 'playwright-core';
 import type { AgentChrome } from '../src/main/agent-browser';
 import { localFilesAreIsolated } from '../src/main/browser/local-files';
 import { callKeelaTool } from './codex-model';
 import { eventually } from './eventually';
-import { close, codexCli, launchKeela, listen, openAgentsPage, registerWithCodex, root } from './harness';
+import { close, codexCli, launchKeela, listen, openAgentsPage, registerWithCodex, root, pageAt } from './harness';
 
 const agentScript = join(root, 'dist', 'tools', 'test', 'agent-script.js');
 
@@ -182,43 +177,17 @@ function agentWindowIsOpen(application: ElectronApplication): Promise<boolean> {
 }
 
 async function signIn(application: ElectronApplication, base: string, password: string): Promise<void> {
-  await application.evaluate(
-    async (_electron, fixture) => {
-      const chrome = (globalThis as MainWithTestChrome).__keelaTestAgentChrome;
-      if (!chrome) throw new Error('The agent window is not open.');
-      const requireFromTests = process.getBuiltinModule('node:module').createRequire(fixture.root + '/package.json');
-      const { chromium } = requireFromTests('playwright-core') as { chromium: typeof chromeBrowserType };
-      const transport: ConnectOverCDPTransport = {
-        send(message) {
-          session.send(JSON.stringify(message));
-        },
-        close() {
-          session.close();
-          transport.onclose?.();
-        },
-      };
-      const session = await chrome.transport.connect(
-        (message: string) => transport.onmessage?.(JSON.parse(message) as object),
-        () => transport.onclose?.(),
-      );
-      const person = await chromium.connectOverCDP(transport, { noDefaults: true });
-      try {
-        const tab = person
-          .contexts()
-          .flatMap((context) => context.pages())
-          .find((page) => page.url() === fixture.base + '/sign-in');
-        if (!tab) throw new Error('The sign-in page the agent left must still be open.');
-        // An action the agent sent before takeover updated the page while its connections were blocked.
-        await tab.getByText('Order status updated.', { exact: true }).waitFor();
-        await tab.getByLabel('Password').fill(fixture.password);
-        await tab.getByLabel('Password').press('Enter');
-        await tab.waitForURL(fixture.base + '/account');
-      } finally {
-        await person.close();
-      }
-    },
-    { base, password, root },
-  );
+  const signInTab = await application.evaluate(async ({ session, webContents }, address) => {
+    const privateSession = session.fromPartition('agent-private-sign-in');
+    const tab = webContents.getAllWebContents().find((contents) => contents.session === privateSession);
+    if (tab?.getURL() !== 'about:blank') throw new Error('Private sign-in must start with a new blank page.');
+    await tab.loadURL(address);
+    return tab.getURL();
+  }, base + '/sign-in');
+  const tab = await pageAt(application, signInTab);
+  await tab.getByLabel('Password').fill(password);
+  await tab.getByLabel('Password').press('Enter');
+  await tab.waitForURL(base + '/account');
 }
 
 const status = (window: Page, text: string): Promise<void> =>
@@ -305,6 +274,9 @@ async function main(): Promise<void> {
     told.push(...closed.modelInput);
 
     await window.locator('#open-agent-browser').click();
+    await status(window, 'You have control.');
+    assert.equal(existsSync(connectionFile), false);
+    await window.locator('#hand-back').click();
     await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
     if (process.platform !== 'win32') assert.equal(statSync(connectionFile).mode & 0o777, 0o600);
     const { token } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
@@ -408,6 +380,9 @@ async function main(): Promise<void> {
     await eventually(async () => !(await agentWindowIsOpen(keela)), 'the agent window has closed', 15_000);
 
     await window.locator('#open-agent-browser').click();
+    await status(window, 'You have control.');
+    assert.equal(existsSync(connectionFile), false);
+    await window.locator('#hand-back').click();
     await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
     assert.equal(await agentWindowIsOpen(app), true);
     await app.close();

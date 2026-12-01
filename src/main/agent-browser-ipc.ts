@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { app, dialog } from 'electron';
 import { AgentBrowser } from './agent-browser';
 import type { AgentChrome } from './agent-browser';
 import type { AgentControls, BrowserShell } from './browser/shell';
@@ -27,7 +27,7 @@ function openAgentWindow(shell: BrowserShell): AgentChrome {
     },
     {
       list: () => window.targets(),
-      open: (url, background) => window.newTab(url, { background, keepFocus: true }),
+      open: (url, background) => window.newAgentTarget(url, background),
       close: (targetId) => {
         window.closeTargetKeepingWindow(targetId);
       },
@@ -56,7 +56,15 @@ function openAgentWindow(shell: BrowserShell): AgentChrome {
   void window.closed.then(() => {
     transport.close();
   });
-  const chrome: AgentChrome = { transport, exited: window.closed, stop: () => window.close() };
+  const chrome: AgentChrome = {
+    transport,
+    exited: window.closed,
+    beginPrivateSignIn: () => {
+      window.beginPrivateSignIn();
+    },
+    finishPrivateSignIn: () => window.finishPrivateSignIn(),
+    stop: () => window.close(),
+  };
   if (process.env.BROWSERCLAW_KEELA_TEST === '1') {
     const main = globalThis as typeof globalThis & { __keelaTestAgentChrome?: AgentChrome };
     main.__keelaTestAgentChrome = chrome;
@@ -106,8 +114,8 @@ export function registerAgentBrowser(
     browser.takeControl();
     return browser.state();
   });
-  handle('agent-browser:hand-back', () => {
-    browser.handBack();
+  handle('agent-browser:hand-back', async () => {
+    await browser.handBack();
     return browser.state();
   });
   return {
@@ -119,7 +127,9 @@ export function registerAgentBrowser(
         browser.takeControl();
       },
       handBack: () => {
-        browser.handBack();
+        void browser.handBack().catch(() => {
+          dialog.showErrorBox('Could not hand back the browser', 'The agent is still disconnected. Try again.');
+        });
       },
     },
     finish: () => (browser.busy ? browser.stop() : undefined),
