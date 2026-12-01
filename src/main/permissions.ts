@@ -37,14 +37,18 @@ export function question(host: string, devices: readonly Device[]): string {
 }
 
 export class Permissions {
-  private readonly sites = new Map<string, Map<Device, boolean>>();
+  private sites = new Map<string, Map<Device, boolean>>();
+  private readonly pending = new Map<string, Map<string, Promise<boolean>>>();
+  onChange?: () => void;
 
   constructor(private readonly file: string) {
     for (const [origin, answers] of Object.entries(Permissions.read(file))) {
-      if (typeof answers !== 'object' || answers === null) continue;
+      if (permissionOrigin(origin) !== origin || typeof answers !== 'object' || answers === null) continue;
+      const known = new Map<Device, boolean>();
       for (const [name, allowed] of Object.entries(answers)) {
-        if (device(name) && typeof allowed === 'boolean') this.site(origin).set(name, allowed);
+        if (device(name) && typeof allowed === 'boolean') known.set(name, allowed);
       }
+      if (known.size > 0) this.sites.set(origin, known);
     }
   }
 
@@ -63,24 +67,62 @@ export class Permissions {
     return answers.every((allowed) => allowed === true) ? true : undefined;
   }
 
-  remember(origin: string, devices: readonly Device[], allowed: boolean): void {
-    for (const name of devices) this.site(origin).set(name, allowed);
-    for (const oldest of this.sites.keys()) {
-      if (this.sites.size <= MAX_SITES) break;
-      this.sites.delete(oldest);
-    }
-    const stored = Object.fromEntries([...this.sites].map(([site, answers]) => [site, Object.fromEntries(answers)]));
-    try {
-      writePrivateFile(this.file, JSON.stringify(stored));
-    } catch {}
+  origins(): string[] {
+    return [...this.sites.keys()].sort();
   }
 
-  private site(origin: string): Map<Device, boolean> {
-    let answers = this.sites.get(origin);
-    if (answers === undefined) {
-      answers = new Map();
-      this.sites.set(origin, answers);
+  remember(origin: string, devices: readonly Device[], allowed: boolean): void {
+    const sites = new Map(this.sites);
+    const answers = new Map(sites.get(origin));
+    for (const name of devices) answers.set(name, allowed);
+    sites.set(origin, answers);
+    for (const oldest of sites.keys()) {
+      if (sites.size <= MAX_SITES) break;
+      sites.delete(oldest);
     }
-    return answers;
+    this.save(sites);
+  }
+
+  reset(origin: string): void {
+    const sites = new Map(this.sites);
+    sites.delete(origin);
+    this.save(sites);
+    // Native prompts and operating-system permission checks can outlive a reset.
+    this.pending.delete(origin);
+  }
+
+  private save(sites: Map<string, Map<Device, boolean>>): void {
+    const stored = Object.fromEntries([...sites].map(([site, answers]) => [site, Object.fromEntries(answers)]));
+    writePrivateFile(this.file, JSON.stringify(stored));
+    this.sites = sites;
+    this.onChange?.();
+  }
+
+  request(
+    origin: string,
+    devices: readonly Device[],
+    ask: () => Promise<boolean>,
+    systemAllows: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const group = this.pending.get(origin) ?? new Map<string, Promise<boolean>>();
+    this.pending.set(origin, group);
+    const key = devices.join(' ');
+    const previous = group.get(key);
+    if (previous !== undefined) return previous;
+    const decide = async (): Promise<boolean> => {
+      let allowed = this.answer(origin, devices);
+      if (allowed === undefined) {
+        allowed = await ask();
+        if (this.pending.get(origin) !== group) return false;
+        this.remember(origin, devices, allowed);
+      }
+      return allowed && (await systemAllows()) && this.pending.get(origin) === group;
+    };
+    const result = decide().finally(() => {
+      group.delete(key);
+      if (group.size === 0 && this.pending.get(origin) === group) this.pending.delete(origin);
+    });
+    group.set(key, result);
+    return result;
   }
 }

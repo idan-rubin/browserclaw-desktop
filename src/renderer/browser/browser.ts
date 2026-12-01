@@ -161,7 +161,7 @@ function renderAgent(state: WindowState): void {
   takeControl.hidden = mine;
   handBack.hidden = !mine;
   if (mine) agentStatus.textContent = 'You have control';
-  else agentStatus.textContent = browser.agentConnected ? 'Agent connected' : 'Waiting for an agent';
+  else agentStatus.textContent = browser.agentConnected ? 'Agent connected' : 'Agent access enabled';
 }
 
 function renderFind(state: WindowState): void {

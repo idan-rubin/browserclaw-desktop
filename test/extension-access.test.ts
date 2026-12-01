@@ -4,6 +4,7 @@ import {
   asksForMore,
   describeAccess,
   describeIncrease,
+  extensionLabel,
   installAccessDetails,
   message,
   messageName,
@@ -263,4 +264,11 @@ void test('shows the complete approved patterns and built-in access at installat
   const read = installAccessDetails({ web_accessible_resources: [{ resources: ['icon.png'], extension_ids: ['*'] }] });
   assert.match(read, /expose icon.png to extension \*/);
   assert.match(installAccessDetails({ externally_connectable: {} }), /open, navigate, and close/);
+});
+
+void test('keeps extension names on their own line in the native confirmation', () => {
+  assert.equal(extensionLabel('Reader'), '"Reader"');
+  assert.equal(extensionLabel('Old\u202ename\nnew'), '"Old name new"');
+  assert.equal(extensionLabel('a'.repeat(80)), '"' + 'a'.repeat(72) + '…"');
+  assert.equal(extensionLabel(''), '""');
 });

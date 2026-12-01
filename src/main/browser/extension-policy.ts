@@ -304,6 +304,12 @@ export function enforceExtensionAccess(
     if (grants === undefined) denied();
     if (!authorizedAPI(grants, method)) denied();
     const details = fields(args[0]);
+    if (
+      method.startsWith('browserAction.') &&
+      details.tabId !== undefined &&
+      (typeof details.tabId !== 'number' || !Number.isSafeInteger(details.tabId) || details.tabId <= 0)
+    )
+      denied();
     if (method === 'tabs.create' || method === 'tabs.update' || method === 'windows.create') {
       const target = method === 'tabs.update' && typeof args[0] !== 'object' ? fields(args[1]).url : details.url;
       const addresses = Array.isArray(target) && method === 'windows.create' ? target : [target];

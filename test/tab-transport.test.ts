@@ -375,6 +375,33 @@ void test('forwards ordinary editing keys with canonical native codes and no OS 
   );
 });
 
+void test('bounds pending commands and releases capacity once Chrome completes them', async () => {
+  const { transport, replies } = chrome();
+  const agent = await client(transport, 'TAB1');
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  replies.set('Page.enable', () => pending);
+  for (let id = 1; id <= 64; id++) agent.session.send(JSON.stringify({ id, method: 'Page.enable' }));
+  assert.throws(() => {
+    agent.session.send(JSON.stringify({ id: 65, method: 'Page.enable' }));
+  }, /outstanding/);
+  finish();
+  await eventually(() => agent.messages.length === 64, 'all pending commands have completed');
+  assert.equal((await agent.call('Runtime.enable')).error, undefined);
+});
+
+void test('disconnects only the receiving client when a browser event exceeds its wire budget', async () => {
+  const { transport, emit } = chrome();
+  const agent = await client(transport, 'TAB1');
+  const other = await client(transport, 'TAB2');
+  emit('Page.loadEventFired', { notice: 'a'.repeat(MAX_CDP_MESSAGE_BYTES) }, 'S1');
+  assert.equal(agent.ended(), true);
+  assert.equal(other.ended(), false);
+  assert.equal((await other.call('Page.enable')).error, undefined);
+});
+
 void test('screens commands and events on both flattened and nested sessions', async () => {
   const { transport, sent, emit } = chrome();
   const agent = await client(transport, 'TAB1');

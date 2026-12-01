@@ -68,6 +68,8 @@ const RECORDED = new Set(['/submitted', '/confirmed', '/receipt', '/partner-offe
 function shop() {
   const events = new EventEmitter();
   const publish = once(events, 'publish');
+  const pendingNavigation = once(events, 'pending-navigation');
+  const finishNavigation = once(events, 'finish-navigation');
   const password = `secret-${randomBytes(12).toString('hex')}`;
   const cookie = `shop_session=${randomBytes(20).toString('hex')}`;
   const seen: string[] = [];
@@ -88,6 +90,11 @@ function shop() {
         void publish.then(() => res.writeHead(200, { 'content-type': 'text/plain' }).end('Order status updated.'));
         return;
       }
+      if (path === '/pending-navigation') {
+        events.emit('pending-navigation');
+        void finishNavigation.then(() => res.writeHead(303, { location: '/account' }).end());
+        return;
+      }
       let reply = { status: 404, headers: {}, body: '' };
       if (path === '/order') reply = page(orderHtml);
       else if (path === '/sign-in') reply = page(signInHtml);
@@ -104,7 +111,14 @@ function shop() {
       res.writeHead(reply.status, reply.headers).end(reply.body);
     });
   });
-  return { server, password, seen, publishOrderStatus: () => events.emit('publish') };
+  return {
+    server,
+    password,
+    seen,
+    pendingNavigation,
+    finishNavigation: () => events.emit('finish-navigation'),
+    publishOrderStatus: () => events.emit('publish'),
+  };
 }
 
 interface Agent {
@@ -176,7 +190,7 @@ function agentWindowIsOpen(application: ElectronApplication): Promise<boolean> {
   return application.evaluate(() => (globalThis as MainWithTestChrome).__keelaTestAgentChrome !== undefined);
 }
 
-async function signIn(application: ElectronApplication, base: string, password: string): Promise<void> {
+async function signIn(application: ElectronApplication, base: string, password: string): Promise<Page> {
   const signInTab = await application.evaluate(async ({ session, webContents }, address) => {
     const privateSession = session.fromPartition('agent-private-sign-in');
     const tab = webContents.getAllWebContents().find((contents) => contents.session === privateSession);
@@ -188,10 +202,30 @@ async function signIn(application: ElectronApplication, base: string, password: 
   await tab.getByLabel('Password').fill(password);
   await tab.getByLabel('Password').press('Enter');
   await tab.waitForURL(base + '/account');
+  await tab.evaluate(() => {
+    document.cookie = 'private_chips=fixture; Path=/; Secure; SameSite=None; Partitioned';
+  });
+  const cdp = await tab.context().newCDPSession(tab);
+  try {
+    const stored = await cdp.send('Network.getCookies', { urls: [tab.url()] });
+    assert.ok(
+      stored.cookies.some((cookie) => cookie.name === 'private_chips' && cookie.partitionKey !== undefined),
+      'The fixture must have a real partitioned cookie.',
+    );
+  } finally {
+    await cdp.detach();
+  }
+  return tab;
 }
 
-const status = (window: Page, text: string): Promise<void> =>
-  window.locator('#agent-status').filter({ hasText: text }).waitFor();
+async function status(window: Page, text: string): Promise<void> {
+  try {
+    await window.locator('#agent-status').filter({ hasText: text }).waitFor();
+  } catch (error) {
+    const detail = await window.locator('#agent-error').textContent();
+    throw new Error(`Expected agent status “${text}”. ${detail ?? ''}`, { cause: error });
+  }
+}
 
 async function checkLocalDocuments(app: ElectronApplication, dir: string): Promise<void> {
   const documentPath = join(dir, 'local document.html');
@@ -277,7 +311,7 @@ async function main(): Promise<void> {
     await status(window, 'You have control.');
     assert.equal(existsSync(connectionFile), false);
     await window.locator('#hand-back').click();
-    await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+    await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
     if (process.platform !== 'win32') assert.equal(statSync(connectionFile).mode & 0o777, 0o600);
     const { token } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
     assert.equal(await agentWindowIsOpen(app), true);
@@ -330,15 +364,39 @@ async function main(): Promise<void> {
     const keela = app;
     let handedBack: Promise<void> | undefined;
     const waited = await codex('wait_for_control', 'Wait until the agent browser is yours again.', async () => {
-      await signIn(keela, base, site.password);
+      const tab = await signIn(keela, base, site.password);
+      const navigating = tab.goto(base + '/pending-navigation');
+      try {
+        await site.pendingNavigation;
+        await window.locator('#hand-back').click();
+        await window.locator('#agent-error').filter({ hasText: 'finish navigating' }).waitFor();
+        assert.equal(
+          await keela.evaluate(
+            async ({ session }) =>
+              (await session.fromPartition('persist:agent-browser').cookies.get({ name: 'shop_session' })).length,
+          ),
+          0,
+        );
+      } finally {
+        site.finishNavigation();
+        await navigating;
+      }
       // Late enough that Codex is normally already waiting; either order must end the wait.
       handedBack = delay(1_500).then(() => window.locator('#hand-back').click());
     });
     await handedBack;
     assert.match(waited.output, /The browser is yours again\./);
     told.push(...waited.modelInput);
-    await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+    await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
 
+    assert.equal(
+      await keela.evaluate(
+        async ({ session }) =>
+          (await session.fromPartition('persist:agent-browser').cookies.get({ name: 'private_chips' })).length,
+      ),
+      0,
+      'A partitioned sign-in cookie must stay private.',
+    );
     const { token: renewed } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
     assert.ok(renewed !== token, 'Handback must issue a fresh credential.');
     working.process.stdin.end('handed back');
@@ -383,7 +441,7 @@ async function main(): Promise<void> {
     await status(window, 'You have control.');
     assert.equal(existsSync(connectionFile), false);
     await window.locator('#hand-back').click();
-    await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+    await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
     assert.equal(await agentWindowIsOpen(app), true);
     await app.close();
     app = undefined;

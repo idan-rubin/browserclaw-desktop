@@ -9,15 +9,12 @@ import type {
   WebFrameMain,
 } from 'electron';
 import { ElectronChromeExtensions } from 'electron-chrome-extensions';
-import { setTimeout as delay } from 'node:timers/promises';
-import { describeIncrease, installAccessDetails } from '../extension-access';
+import { describeIncrease, extensionLabel, installAccessDetails } from '../extension-access';
 import { EXTENSION_ID, ExtensionPackages } from './extension-packages';
 import type { Staged } from './extension-packages';
 import { enforceExtensionAccess, extensionPage } from './extension-policy';
 import { ExtensionUpdates } from './extension-updates';
 import { serveWebStore } from './web-store';
-
-const START_PATIENCE_MS = 3000;
 
 export interface ExtensionHost {
   createTab(url: string | undefined, active: boolean): [WebContents, BaseWindow];
@@ -126,19 +123,12 @@ export class Extensions {
     this.updates = new ExtensionUpdates(browsing, this.packages, changed);
   }
 
-  start(): Promise<void> {
-    const loading = serveWebStore(this.browsing, this.packages, {
+  async start(): Promise<void> {
+    await serveWebStore(this.browsing, this.packages, {
       confirmInstall: (staged, frame) => this.confirm(staged, frame),
       confirmRemoval: (extension, frame) => this.remove(extension.id, this.owner(frame)),
-    }).then(
-      () => {
-        this.updates.start();
-      },
-      (error: unknown) => {
-        console.error('keela could not load its extensions.', error);
-      },
-    );
-    return Promise.race([loading, delay(START_PATIENCE_MS)]);
+    });
+    this.updates.start();
   }
 
   onChange(listener: () => void): void {
@@ -146,6 +136,20 @@ export class Extensions {
   }
 
   addTab(contents: WebContents, window: BaseWindow): void {
+    // The SDK stores its last favicon on WebContents and reuses it when building
+    // a new tab record. Clear the old document's metadata before publishing a commit.
+    const clearFavicon = (): void => {
+      delete (contents as WebContents & { favicon?: string }).favicon;
+    };
+    const navigating = (event: { isMainFrame: boolean; isSameDocument: boolean }): void => {
+      if (event.isMainFrame && !event.isSameDocument) clearFavicon();
+    };
+    contents.on('did-start-navigation', navigating);
+    contents.on('did-redirect-navigation', navigating);
+    contents.on('did-navigate', () => {
+      clearFavicon();
+      contents.emit('tab-updated');
+    });
     this.api.addTab(contents, window);
   }
 
@@ -175,7 +179,7 @@ export class Extensions {
     if (extension === null || !EXTENSION_ID.test(extension.id)) return false;
     const { response } = await ask(owner, {
       type: 'question',
-      message: `Remove “${extension.name}” from keela?`,
+      message: `Remove ${extensionLabel(extension.name)} from keela?\nExtension ID ${extension.id}`,
       buttons: ['Remove', 'Cancel'],
       defaultId: 1,
       cancelId: 1,
@@ -192,7 +196,12 @@ export class Extensions {
 
   update(id: string, owner: BaseWindow | undefined): Promise<void> {
     return this.updates.update(id, (current, staged) =>
-      approve(owner, `Update “${staged.name}”?`, describeIncrease(current.manifest, staged.manifest), 'Update'),
+      approve(
+        owner,
+        `Update ${extensionLabel(current.name)}?\nNew version name ${extensionLabel(staged.name)}\nExtension ID ${current.id}`,
+        describeIncrease(current.manifest, staged.manifest),
+        'Update',
+      ),
     );
   }
 
@@ -204,7 +213,7 @@ export class Extensions {
   private confirm(staged: Staged, frame: WebFrameMain): Promise<boolean> {
     return approve(
       this.owner(frame),
-      `Add “${staged.name}” to keela?`,
+      `Add ${extensionLabel(staged.name)} to keela?\nExtension ID ${staged.id}`,
       installAccessDetails(staged.manifest),
       'Add Extension',
     );

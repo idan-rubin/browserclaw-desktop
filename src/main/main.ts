@@ -1,4 +1,4 @@
-import { app, Menu } from 'electron';
+import { app, dialog, Menu, shell as desktop } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { registerAgentBrowser } from './agent-browser-ipc';
@@ -67,6 +67,22 @@ if (!app.requestSingleInstanceLock()) {
       new SessionStore(join(userData, 'session.json')),
       app.isPackaged || (await localFilesAreIsolated(process.execPath).catch(() => false)),
     );
+    try {
+      await browser.start();
+    } catch (error) {
+      const { response } = await dialog.showMessageBox({
+        type: 'error',
+        message: 'keela could not load your installed extensions.',
+        detail: `Your saved tabs will reopen after your extensions load.\n\n${error instanceof Error ? error.message : String(error)}`,
+        buttons: ['Quit', 'Restart', 'Show Extensions Folder and Quit'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (response === 1) app.relaunch();
+      if (response === 2) desktop.showItemInFolder(join(userData, 'Extensions'));
+      app.quit();
+      return;
+    }
     app.on('before-quit', () => {
       browser.freeze();
     });
@@ -77,6 +93,8 @@ if (!app.requestSingleInstanceLock()) {
     const bridge = new CodexBridge(userData);
     const agent = registerAgentBrowser(bridge, browser, showMenu);
     browser.agent = agent.controls;
+    browser.permissions.onChange = showMenu;
+    browser.agentPermissions.onChange = showMenu;
     browser.library.onChange(showMenu);
     browser.extensions.onChange(showMenu);
     app.on('did-become-active', showMenu);
@@ -93,15 +111,11 @@ if (!app.requestSingleInstanceLock()) {
         app.exit(0);
       });
     });
-    let started = false;
-    void browser.extensions.start().then(() => {
-      started = true;
-      if (!browser.restore() && waiting.length === 0) browser.open();
-      for (const link of waiting.splice(0)) browser.openLink(link);
-    });
+    if (!browser.restore() && waiting.length === 0) browser.open();
+    for (const link of waiting.splice(0)) browser.openLink(link);
 
     app.on('activate', () => {
-      if (started && browser.count() === 0) browser.open();
+      if (browser.count() === 0) browser.open();
     });
   });
 }

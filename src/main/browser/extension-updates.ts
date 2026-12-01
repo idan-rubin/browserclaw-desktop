@@ -1,6 +1,7 @@
 import type { Extension, Session } from 'electron';
 import { asksForMore } from '../extension-access';
 import { isNewer, offeredVersion } from '../extension-versions';
+import { loadStoreExtension } from './extension-packages';
 import type { ExtensionPackages, Staged } from './extension-packages';
 
 const UPDATE_SERVICE = 'https://clients2.google.com/service/update2/crx';
@@ -80,19 +81,12 @@ export class ExtensionUpdates {
   private async swap(current: Extension, home: string): Promise<void> {
     this.browsing.extensions.removeExtension(current.id);
     try {
-      await this.load(home);
+      await loadStoreExtension(this.browsing, current.id, home);
     } catch (error) {
       await this.packages.discard(home);
-      await this.load(current.path);
+      await loadStoreExtension(this.browsing, current.id, current.path);
       throw error;
     }
     await this.packages.discard(current.path);
-  }
-
-  private async load(path: string): Promise<void> {
-    const extension = await this.browsing.extensions.loadExtension(path);
-    const { background } = extension.manifest as { background?: { service_worker?: unknown } };
-    if (background?.service_worker === undefined) return;
-    await this.browsing.serviceWorkers.startWorkerForScope(`chrome-extension://${extension.id}`).catch(() => undefined);
   }
 }

@@ -239,6 +239,37 @@ void test('taking control drops every session and handback grants only the newly
   client.close();
 });
 
+void test('limits pending discoveries and attachments until Chrome answers', async (t) => {
+  const { chrome, endpoint, token, authorized } = await fixture(t);
+  const wait = eventGate();
+  let activeReads = 0;
+  let activeAttaches = 0;
+  const query = chrome.transport.query.bind(chrome.transport);
+  const attach = chrome.transport.connect.bind(chrome.transport);
+  t.mock.method(chrome.transport, 'query', async (...args: Parameters<typeof query>) => {
+    activeReads++;
+    await wait.wait;
+    return query(...args);
+  });
+  t.mock.method(chrome.transport, 'connect', async (...args: Parameters<typeof attach>) => {
+    activeAttaches++;
+    await wait.wait;
+    return attach(...args);
+  });
+  const reads = Array.from({ length: 8 }, () => request(endpoint, '/json/version', authorized));
+  const sockets = Array.from({ length: 8 }, () => openSocket(endpoint, BROWSER_PATH, handshake(token)));
+  try {
+    await eventually(() => activeReads === 8 && activeAttaches === 8, 'both pools are busy');
+    assert.equal((await request(endpoint, '/json/version', authorized)).status, 429);
+    assert.match((await openSocket(endpoint, BROWSER_PATH, handshake(token))).status, /429/);
+  } finally {
+    wait.release();
+  }
+  assert.ok((await Promise.all(reads)).every((response) => response.status === 200));
+  for (const connected of await Promise.all(sockets)) connected.socket.destroy();
+  assert.equal((await request(endpoint, '/json/version', authorized)).status, 200);
+});
+
 void test('a pending discovery cannot return data across a takeover or handback', async (t) => {
   const { chrome, gateway, endpoint, token } = await fixture(t);
   let current = token;

@@ -40,6 +40,13 @@ void test('the selected personal tab receives temporary access until a cross-ori
       tabId: contents.id,
     });
   const read = () => router.onExtensionMessage(extension, id, 'tabs.get', contents.id);
+  await assert.rejects(
+    router.onExtensionMessage(extension, id, 'browserAction.setTitle', { tabId: 'selected', title: 'Reader' }),
+  );
+  assert.equal(
+    await router.onExtensionMessage(extension, id, 'browserAction.setTitle', { tabId: contents.id, title: 'Reader' }),
+    undefined,
+  );
   await assert.rejects(click());
   assert.deepEqual(await read(), { id: contents.id });
   selected = contents.id;
@@ -59,7 +66,10 @@ void test('loopback cookie mutations require access to both schemes', async () =
   const extension = { type: 'frame', senderFrame: { origin: 'chrome-extension://' + id } };
   const cookie = { name: 'consent', value: 'fixture', domain: 'localhost', secure: false };
   const router = {
-    onExtensionMessage: (_event: unknown, _id: string, _method: string, _details: unknown) => Promise.resolve(cookie),
+    onExtensionMessage: (...args: unknown[]) => {
+      assert.equal(args.length, 4);
+      return Promise.resolve(cookie);
+    },
     addListener: () => undefined,
   };
   const grants = { permissions: ['cookies'], origins: ['http://localhost/*'] };

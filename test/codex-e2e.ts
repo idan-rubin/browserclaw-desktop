@@ -44,9 +44,14 @@ function fixture() {
   let visits = 0;
   const visit = once(events, 'visit');
   const release = once(events, 'release');
+  const navigationStarted = once(events, 'navigation-started');
+  const finishNavigation = once(events, 'finish-navigation');
   const server = createServer((req, res) => {
     if (req.url === '/login') {
       res.writeHead(303, { 'set-cookie': `${cookie}; Path=/; HttpOnly; SameSite=Strict`, location: '/editor' }).end();
+    } else if (req.url === '/waiting') {
+      events.emit('navigation-started');
+      void finishNavigation.then(() => res.writeHead(204).end());
     } else if (req.url === '/editor') {
       res.writeHead(200, { 'content-type': 'text/html' }).end(editorHtml);
     } else if (req.url === '/moved-report') {
@@ -76,6 +81,10 @@ requestAnimationFrame(() => setTimeout(() => { document.querySelector('main').te
     blurredText,
     visit,
     visits: () => visits,
+    navigationStarted,
+    finishNavigation: () => {
+      events.emit('finish-navigation');
+    },
     release: () => {
       events.emit('release');
     },
@@ -135,6 +144,15 @@ async function main(): Promise<void> {
     await bar.locator('#address').press('Enter');
     const editor = await pageAt(app, '/editor');
     assert.equal(editor.url(), base + '/editor');
+    const address = bar.locator('#address');
+    await address.fill('unsubmitted address');
+    await address.blur();
+    assert.equal(await address.inputValue(), editor.url(), 'An abandoned edit must restore the committed address.');
+    await address.fill(base + '/waiting');
+    await address.press('Enter');
+    await site.navigationStarted;
+    assert.equal(await address.inputValue(), editor.url(), 'A pending destination cannot identify the old document.');
+    site.finishNavigation();
     const agents = await openAgentsPage(app);
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
     // Model an upgrade from an installation whose Electron executable is gone.
@@ -228,8 +246,19 @@ async function main(): Promise<void> {
     await agents.locator('#sharing-error').filter({ hasText: 'changed address' }).waitFor();
     assert.equal(await agents.locator('#approve-page').isVisible(), false);
     await checkExtensionPermissions(app, temp, base);
+    await bar.locator('#new-tab').click();
+    const failedAddress = base.replace('http:', 'https:') + '/requires-tls';
+    await address.fill(failedAddress);
+    await address.press('Enter');
+    await pageAt(app, '/renderer/error/index.html');
+    await bar.waitForFunction(
+      (url) => document.querySelector<HTMLInputElement>('#address')?.value === url,
+      failedAddress,
+    );
+    assert.equal(await bar.locator('body.secure').count(), 0, 'A failed HTTPS page cannot show a secure indicator.');
     console.log('PASS: Codex read the signed-in report in keela while the editor tab kept focus, text and selection.');
   } finally {
+    site.finishNavigation();
     site.release();
     await app?.close();
     await close(site.server);

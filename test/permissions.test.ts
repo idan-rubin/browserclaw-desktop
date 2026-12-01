@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -62,12 +62,18 @@ void test('ignores damaged entries in a saved file', (t) => {
   const file = join(folder(t), 'permissions.json');
   writeFileSync(
     file,
-    JSON.stringify({ 'https://a.example': { camera: 'yes', usb: true, microphone: false }, 'https://b.example': null }),
+    JSON.stringify({
+      'https://a.example': { camera: 'yes', usb: true, microphone: false },
+      'https://b.example': null,
+      'https://c.example': {},
+      'file:': { camera: true },
+    }),
   );
   const permissions = new Permissions(file);
   assert.equal(permissions.answer('https://a.example', ['camera']), undefined);
   assert.equal(permissions.answer('https://a.example', ['microphone']), false);
   assert.equal(permissions.answer('https://b.example', ['camera']), undefined);
+  assert.deepEqual(permissions.origins(), ['https://a.example']);
 
   writeFileSync(file, '[1]');
   assert.equal(new Permissions(file).answer('https://a.example', ['microphone']), undefined);
@@ -77,15 +83,116 @@ void test('ignores damaged entries in a saved file', (t) => {
   assert.equal(new Permissions(file).answer('https://a.example', ['microphone']), undefined);
 });
 
-void test('forgets the oldest sites past a thousand and survives an unwritable file', (t) => {
-  const blocker = join(folder(t), 'blocker');
-  writeFileSync(blocker, '');
-  const permissions = new Permissions(join(blocker, 'permissions.json'));
-  for (let site = 0; site < 1001; site++) {
-    permissions.remember(`https://site${String(site)}.example`, ['notifications'], true);
-  }
+void test('forgets the oldest sites past a thousand', (t) => {
+  const file = join(folder(t), 'permissions.json');
+  const saved = Array.from({ length: 1000 }, (_entry, i) => [
+    `https://site${String(i)}.example`,
+    { notifications: true },
+  ]);
+  writeFileSync(file, JSON.stringify(Object.fromEntries(saved)));
+  const permissions = new Permissions(file);
+  permissions.remember('https://site1000.example', ['notifications'], true);
   assert.equal(permissions.answer('https://site0.example', ['notifications']), undefined);
   assert.equal(permissions.answer('https://site1000.example', ['notifications']), true);
+});
+
+void test('resets saved decisions for the selected origin and profile across restarts', (t) => {
+  const dir = folder(t);
+  const file = join(dir, 'personal');
+  const personal = new Permissions(file);
+  const agent = new Permissions(join(dir, 'agent'));
+  const site = 'https://meet.example';
+  let changes = 0;
+  personal.onChange = () => {
+    changes++;
+  };
+  personal.remember(site, ['camera'], true);
+  personal.remember(site, ['notifications'], false);
+  personal.remember('https://maps.example', ['location'], true);
+  agent.remember(site, ['microphone'], true);
+  assert.deepEqual(personal.origins(), ['https://maps.example', site]);
+  personal.reset(site);
+  assert.equal(changes, 4);
+  assert.deepEqual(personal.origins(), ['https://maps.example']);
+  const restart = new Permissions(file);
+  assert.equal(restart.answer(site, ['camera']), undefined);
+  assert.equal(restart.answer(site, ['notifications']), undefined);
+  assert.equal(restart.answer('https://maps.example', ['location']), true);
+  assert.equal(agent.answer(site, ['microphone']), true);
+});
+
+void test('reports failed writes and keeps the last saved decisions', (t) => {
+  const dir = join(folder(t), 'profile');
+  const file = join(dir, 'permissions');
+  const site = 'https://meet.example';
+  const permissions = new Permissions(file);
+  permissions.remember(site, ['camera'], true);
+  renameSync(dir, dir + '-backup');
+  writeFileSync(dir, '');
+  assert.throws(() => {
+    permissions.reset(site);
+  });
+  assert.throws(() => {
+    permissions.remember(site, ['microphone'], true);
+  });
+  assert.deepEqual(permissions.origins(), [site]);
+  assert.equal(permissions.answer(site, ['camera']), true);
+  assert.equal(permissions.answer(site, ['microphone']), undefined);
+  rmSync(dir);
+  renameSync(dir + '-backup', dir);
+  permissions.reset(site);
+  assert.deepEqual(new Permissions(file).origins(), []);
+});
+
+function waiting(): { result: Promise<boolean>; reply: (answer: boolean) => void } {
+  let reply!: (answer: boolean) => void;
+  const result = new Promise<boolean>((resolve) => {
+    reply = resolve;
+  });
+  return { result, reply };
+}
+const allow = (): Promise<boolean> => Promise.resolve(true);
+const deny = (): Promise<boolean> => Promise.resolve(false);
+const unexpected = (): Promise<boolean> => assert.fail('Unexpected prompt');
+
+void test('asks once for parallel requests and respects saved denials and OS decisions', async (t) => {
+  const site = 'https://meet.example';
+  const permissions = new Permissions(join(folder(t), 'permissions'));
+  const grant = waiting();
+  const first = permissions.request(site, ['camera'], () => grant.result, allow);
+  const same = permissions.request(site, ['camera'], unexpected, unexpected);
+  const secondDevice = permissions.request(site, ['microphone'], deny, unexpected);
+  assert.equal(first, same);
+  assert.equal(await secondDevice, false);
+  grant.reply(true);
+  assert.equal(await first, true);
+  assert.equal(await permissions.request(site, ['camera'], unexpected, deny), false);
+  assert.equal(await permissions.request(site, ['microphone'], unexpected, unexpected), false);
+});
+
+void test('reset invalidates outstanding site prompts and OS checks while fresh requests can proceed', async (t) => {
+  const site = 'https://meet.example';
+  const permissions = new Permissions(join(folder(t), 'permissions'));
+  permissions.remember(site, ['camera'], true);
+  const prompt = waiting();
+  const osCheck = waiting();
+  const camera = permissions.request(site, ['camera'], unexpected, () => osCheck.result);
+  const notifications = permissions.request(site, ['notifications'], () => prompt.result, allow);
+  const otherPrompt = waiting();
+  const other = permissions.request('https://other.example', ['location'], () => otherPrompt.result, allow);
+  permissions.reset(site);
+  const fresh = waiting();
+  const microphone = permissions.request(site, ['microphone'], () => fresh.result, allow);
+  prompt.reply(true);
+  osCheck.reply(true);
+  otherPrompt.reply(true);
+  assert.equal(await camera, false);
+  assert.equal(await notifications, false);
+  assert.equal(await other, true);
+  assert.equal(permissions.answer(site, ['notifications']), undefined);
+  assert.equal(permissions.request(site, ['microphone'], unexpected, unexpected), microphone);
+  fresh.reply(true);
+  assert.equal(await microphone, true);
 });
 
 void test('ties permissions to web origins and rejects unpromptable origins', () => {

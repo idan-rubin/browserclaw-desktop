@@ -100,11 +100,12 @@ export class BrowserShell {
   private front: KeelaWindow | undefined;
   private saving: NodeJS.Timeout | undefined;
   private frozen = false;
+  private readyForWindows = false;
 
   constructor(
     readonly library: Library,
-    permissions: Permissions,
-    agentPermissions: Permissions,
+    readonly permissions: Permissions,
+    readonly agentPermissions: Permissions,
     private readonly sessions: SessionStore,
     localFilesAllowed: boolean,
   ) {
@@ -192,6 +193,21 @@ export class BrowserShell {
     });
   }
 
+  async start(): Promise<void> {
+    let timeout: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timeout = setTimeout(() => {
+        reject(new Error('An installed extension did not finish starting within one minute.'));
+      }, 60_000);
+    });
+    try {
+      await Promise.race([this.extensions.start(), deadline]);
+      this.readyForWindows = true;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   restore(): boolean {
     const saved = this.sessions.load();
     for (const window of saved) this.open({ saved: window });
@@ -206,6 +222,7 @@ export class BrowserShell {
   }
 
   open(options: { agent?: boolean; address?: string; saved?: SavedWindow } = {}): KeelaWindow {
+    if (!this.readyForWindows) throw new Error('keela is still loading your extensions.');
     const window = new KeelaWindow(
       {
         library: this.library,
@@ -302,7 +319,6 @@ export class BrowserShell {
   }
 
   private guard(browsing: Session, permissions: Permissions): void {
-    const asking = new Map<string, Promise<boolean>>();
     browsing.setPermissionRequestHandler((contents, permission, decide, details) => {
       if (!canRequestSystemAccess(contents)) {
         decide(false);
@@ -318,15 +334,31 @@ export class BrowserShell {
         decide(false);
         return;
       }
-      const key = `${origin} ${devices.join(' ')}`;
-      let pending = asking.get(key);
-      if (pending === undefined) {
-        pending = this.ask(contents, origin, devices, permissions).finally(() => asking.delete(key));
-        asking.set(key, pending);
-      }
-      void pending.then(decide, () => {
+      const owner = this.holder(contents);
+      if (owner === undefined) {
         decide(false);
-      });
+        return;
+      }
+      const ask = async (): Promise<boolean> => {
+        const { response } = await dialog.showMessageBox(owner.window, {
+          type: 'question',
+          message: question(origin, devices),
+          detail: 'keela remembers your answer. You can reset it in the Site Permissions menu.',
+          buttons: ['Allow', 'Don’t Allow'],
+          defaultId: 1,
+          cancelId: 1,
+        });
+        return response === 0;
+      };
+      void permissions
+        .request(origin, devices, ask, () => systemAllows(devices))
+        .then(decide, () => {
+          decide(false);
+          dialog.showErrorBox(
+            'Permission request failed',
+            'keela could not apply the permission decision. Access was denied.',
+          );
+        });
     });
     browsing.setPermissionCheckHandler((contents, permission, origin, details) => {
       if (!canRequestSystemAccess(contents)) return false;
@@ -337,27 +369,25 @@ export class BrowserShell {
     });
   }
 
-  private async ask(
-    contents: WebContents,
-    origin: string,
-    devices: Device[],
-    permissions: Permissions,
-  ): Promise<boolean> {
-    const known = permissions.answer(origin, devices);
-    if (known === false) return false;
-    if (known === true) return systemAllows(devices);
-    const owner = this.holder(contents);
-    if (owner === undefined) return false;
-    const { response } = await dialog.showMessageBox(owner.window, {
+  async resetSitePermissions(profile: 'Personal' | 'Agent', origin: string): Promise<void> {
+    const { response } = await dialog.showMessageBox({
       type: 'question',
-      message: question(new URL(origin).host, devices),
-      detail: 'keela remembers your answer for this site.',
-      buttons: ['Allow', 'Don’t Allow'],
-      defaultId: 1,
-      cancelId: 1,
+      message: `Reset saved permissions for ${origin}?`,
+      detail: `The ${profile.toLowerCase()} profile will ask again for camera, microphone, location and notifications. Close any tabs using this site to end access already in progress.`,
+      buttons: ['Cancel', 'Reset Permissions'],
+      defaultId: 0,
+      cancelId: 0,
     });
-    permissions.remember(origin, devices, response === 0);
-    return response === 0 && (await systemAllows(devices));
+    if (response !== 1) return;
+    const permissions = profile === 'Personal' ? this.permissions : this.agentPermissions;
+    try {
+      permissions.reset(origin);
+    } catch {
+      dialog.showErrorBox(
+        'Could not reset site permissions',
+        'The previous permissions are still saved. Check that keela can write to its app data folder, then try again.',
+      );
+    }
   }
 
   private mine(): KeelaWindow | undefined {

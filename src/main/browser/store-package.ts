@@ -118,6 +118,8 @@ export async function unpackStorePackage(bytes: Buffer, id: string, home: string
       name.split('/').some((part) => !part || part === '.' || part === '..')
     )
       return invalid();
+    if (entry.header.method === 0 && entry.header.compressedSize !== entry.header.size) return invalid();
+    if (/^_locales\/[^/]+\/messages\.json$/i.test(name) && entry.header.size > 4 * 1024 * 1024) return invalid();
     if (entry.header.size > 128 * 1024 * 1024 || (name === 'manifest.json' && entry.header.size > 2 * 1024 * 1024))
       return invalid();
     expanded += entry.header.size;

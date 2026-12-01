@@ -355,6 +355,24 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
       ],
     },
     {
+      label: 'Site Permissions',
+      submenu: (['Personal', 'Agent'] as const).map((profile) => {
+        const sites = (profile === 'Personal' ? shell.permissions : shell.agentPermissions).origins();
+        return {
+          label: `${profile} Profile`,
+          submenu:
+            sites.length === 0
+              ? [{ label: 'No Saved Permissions', enabled: false }]
+              : sites.map((origin) => ({
+                  label: origin,
+                  click: () => {
+                    void shell.resetSitePermissions(profile, origin);
+                  },
+                })),
+        };
+      }),
+    },
+    {
       label: 'Extensions',
       submenu: [
         {

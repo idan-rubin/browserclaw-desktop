@@ -151,7 +151,7 @@ function initAgentBrowser(): void {
     if (state.control === 'user') return 'You have control. Codex can reconnect after you hand the browser back.';
     return state.agentConnected
       ? 'Codex is connected and can act in this browser.'
-      : 'Open. Ask Codex to use the browser with browserclaw keela.';
+      : 'Agent access is enabled. Codex can discover open tabs and connect.';
   }
 
   function render(state: AgentBrowserState): void {

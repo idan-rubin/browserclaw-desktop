@@ -34,6 +34,7 @@ export interface AgentTabs {
 }
 
 interface Client {
+  pending: number;
   root: string;
   message(text: string): void;
   ended(): void;
@@ -224,6 +225,18 @@ function networkDetails(value: unknown): unknown {
   return result;
 }
 
+function encodeMessage(message: Message): string {
+  // Check while walking the reply to avoid constructing an arbitrarily large JSON string.
+  let remaining = MAX_CDP_MESSAGE_BYTES;
+  const json = JSON.stringify(message, (key: string, value: unknown) => {
+    remaining -= key.length + (typeof value === 'string' ? value.length : 1) + 1;
+    if (remaining < 0) throw new Error('Chrome message is too large.');
+    return value;
+  });
+  if (Buffer.byteLength(json) > MAX_CDP_MESSAGE_BYTES) throw new Error('Chrome message is too large.');
+  return json;
+}
+
 function documentAddress(input: unknown): string {
   if (typeof input !== 'string' || !isAgentAddress(input))
     throw new ProtocolError(-32602, 'The agent can open only web pages.');
@@ -309,6 +322,8 @@ export class TabTransport implements ChromeTransport {
   private readonly announced = new Map<string, Promise<void>>();
   private readonly popups = new Map<string, Popup>();
   private readonly decisions = new Map<string, Decision>();
+  private inFlight = 0;
+  private inFlightBytes = 0;
   private sequence = 0;
   private failure: Error | undefined;
 
@@ -317,7 +332,12 @@ export class TabTransport implements ChromeTransport {
     private readonly tabs: AgentTabs,
   ) {
     link.onEvent((method, params, sessionId) => {
-      this.event(method, params, sessionId);
+      try {
+        this.event(method, params, sessionId);
+      } catch {
+        const client = this.owners.get(sessionId)?.client;
+        if (client !== undefined) this.end(client);
+      }
     });
     tabs.onOpened((targetId, openedByPage) => {
       const popup = openedByPage === undefined ? undefined : this.hold(targetId, openedByPage);
@@ -356,7 +376,7 @@ export class TabTransport implements ChromeTransport {
 
   async connect(onMessage: (text: string) => void, onClose: () => void, targetId?: string): Promise<ChromeSession> {
     if (this.failure !== undefined) throw this.failure;
-    const client: Client = { root: '', message: onMessage, ended: onClose, browsers: new Map() };
+    const client: Client = { pending: 0, root: '', message: onMessage, ended: onClose, browsers: new Map() };
     if (targetId === undefined) {
       const browser = this.browserSession(client, undefined);
       client.root = browser.id;
@@ -427,12 +447,23 @@ export class TabTransport implements ChromeTransport {
     return reply.targetInfo;
   }
 
+  private end(client: Client): void {
+    this.disconnect(client);
+    client.ended();
+  }
+
+  private send(client: Client, message: Message): void {
+    if (!this.clients.has(client)) return;
+    try {
+      client.message(encodeMessage(message));
+    } catch {
+      this.end(client);
+    }
+  }
+
   private emit(browser: BrowserSession, method: string, params: Message): void {
     const { client } = browser;
-    if (!this.clients.has(client)) return;
-    client.message(
-      JSON.stringify({ method, params, ...(browser.id === client.root ? {} : { sessionId: browser.id }) }),
-    );
+    this.send(client, { method, params, ...(browser.id === client.root ? {} : { sessionId: browser.id }) });
   }
 
   private async attach(
@@ -606,7 +637,7 @@ export class TabTransport implements ChromeTransport {
     const { client } = owner;
     const details = this.eventDetails(sessionId, owner, method, params);
     if (details !== undefined)
-      client.message(JSON.stringify({ method, params: details, ...(sessionId === client.root ? {} : { sessionId }) }));
+      this.send(client, { method, params: details, ...(sessionId === client.root ? {} : { sessionId }) });
   }
 
   private eventDetails(parent: string, owner: SessionOwner, method: string, params: unknown): unknown {
@@ -631,11 +662,12 @@ export class TabTransport implements ChromeTransport {
     } else if (method === 'Target.receivedMessageFromTarget') {
       const childOwner = this.owners.get(child);
       if (childOwner?.parent !== parent || typeof params.message !== 'string') return undefined;
+      if (params.message.length > MAX_CDP_MESSAGE_BYTES) throw new Error('Chrome message is too large.');
       const inner = JSON.parse(params.message) as Message;
       if (typeof inner.method === 'string') {
         const details = this.eventDetails(child, childOwner, inner.method, inner.params);
         if (details === undefined) return undefined;
-        return { ...params, message: JSON.stringify({ ...inner, params: details }) };
+        return { ...params, message: encodeMessage({ ...inner, params: details }) };
       }
     }
     return params;
@@ -657,7 +689,11 @@ export class TabTransport implements ChromeTransport {
 
   private receive(client: Client, text: string): void {
     if (!this.clients.has(client)) throw new Error('The Chrome session is closed.');
-    if (Buffer.byteLength(text) > MAX_CDP_MESSAGE_BYTES) throw new Error('Chrome message is too large.');
+    const bytes = Buffer.byteLength(text);
+    if (bytes > MAX_CDP_MESSAGE_BYTES) throw new Error('Chrome message is too large.');
+    if (client.pending >= 64 || this.inFlight >= 128 || this.inFlightBytes + bytes > 2 * MAX_CDP_MESSAGE_BYTES) {
+      throw new Error('Too many outstanding browser commands.');
+    }
     const request: unknown = JSON.parse(text);
     const id = record(request) ? request.id : undefined;
     const method = record(request) ? request.method : undefined;
@@ -668,8 +704,14 @@ export class TabTransport implements ChromeTransport {
     const address = session === client.root ? {} : { sessionId: session };
     const params = record(request.params) ? request.params : {};
     const reply = (outcome: Message): void => {
-      if (this.clients.has(client)) client.message(JSON.stringify({ id, ...outcome, ...address }));
+      client.pending--;
+      this.inFlight--;
+      this.inFlightBytes -= bytes;
+      this.send(client, { id, ...outcome, ...address });
     };
+    client.pending++;
+    this.inFlight++;
+    this.inFlightBytes += bytes;
     this.command(client, session, method, params).then(
       (result) => {
         reply({ result: result ?? {} });

@@ -32,6 +32,8 @@ export class AgentGateway {
   private host = '';
   private authorization = Buffer.alloc(0);
   private locked = false;
+  private discoveries = 0;
+  private attaching = 0;
   private readonly sockets = new WebSocketServer({
     noServer: true,
     clientTracking: false,
@@ -152,6 +154,11 @@ export class AgentGateway {
       res.writeHead(404).end();
       return;
     }
+    if (this.discoveries >= 8) {
+      res.writeHead(429).end();
+      return;
+    }
+    this.discoveries++;
     try {
       const body = JSON.stringify(await (path === '/json/list' ? this.targets() : this.version()));
       if (Buffer.byteLength(body) > MAX_DISCOVERY_BYTES) throw new Error('Chrome sent too much.');
@@ -159,6 +166,8 @@ export class AgentGateway {
       if (permitted()) res.writeHead(200, { 'Content-Type': 'application/json' }).end(body);
     } catch {
       res.writeHead(502).end();
+    } finally {
+      this.discoveries--;
     }
   }
 
@@ -190,6 +199,8 @@ export class AgentGateway {
   }
 
   private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    // An upgraded socket belongs to us even when we reject it before ws attaches.
+    socket.on('error', () => socket.destroy());
     const refuse = (status: string): void => {
       socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n', () => socket.destroy());
     };
@@ -207,6 +218,11 @@ export class AgentGateway {
       return;
     }
 
+    if (this.attaching >= 8) {
+      refuse('429 Too Many Requests');
+      return;
+    }
+    this.attaching++;
     const peer: Peer = { socket };
     this.peers.add(peer);
     const disconnect = (): void => {
@@ -220,7 +236,7 @@ export class AgentGateway {
         (text) => {
           const ws = peer.websocket;
           if (ws?.readyState !== WebSocket.OPEN) return;
-          if (ws.bufferedAmount > MAX_CDP_MESSAGE_BYTES) disconnect();
+          if (ws.bufferedAmount + Buffer.byteLength(text) > MAX_CDP_MESSAGE_BYTES) disconnect();
           else ws.send(text);
         },
         disconnect,
@@ -248,6 +264,8 @@ export class AgentGateway {
       });
     } catch {
       if (this.peers.has(peer)) refuse('502 Bad Gateway');
+    } finally {
+      this.attaching--;
     }
   }
 }

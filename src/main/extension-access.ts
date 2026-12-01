@@ -243,6 +243,12 @@ export function describeIncrease(approved: unknown, offered: unknown): string {
 
 export const asksForMore = (approved: unknown, offered: unknown): boolean => describeIncrease(approved, offered) !== '';
 
+export function extensionLabel(name: string): string {
+  const plain = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
+  const short = /^.{0,72}/u.exec(plain)?.[0] ?? '';
+  return JSON.stringify(short + (short.length < plain.length ? '…' : ''));
+}
+
 export function messageName(text: unknown): string | undefined {
   return typeof text === 'string' ? MESSAGE_NAME.exec(text)?.[1] : undefined;
 }

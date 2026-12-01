@@ -39,6 +39,53 @@ export const PARTITION = 'persist:browser';
 export const AGENT_PARTITION = 'persist:agent-browser';
 export const SIGN_IN_PARTITION = 'agent-private-sign-in';
 
+interface SignInCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite?: 'Strict' | 'Lax' | 'None';
+  session: boolean;
+  expires: number;
+  priority: string;
+  sourceScheme: string;
+  sourcePort: number;
+  partitionKey?: unknown;
+  partitionKeyOpaque?: boolean;
+}
+
+async function readSignInCookies(contents: WebContents, address: string): Promise<Record<string, unknown>[]> {
+  const inspector = contents.debugger;
+  inspector.attach('1.3');
+  try {
+    // Electron's session.cookies.get({url}) includes all partition keys, but its Cookie object drops the key.
+    const { cookies } = (await inspector.sendCommand('Network.getCookies', { urls: [address] })) as {
+      cookies: SignInCookie[];
+    };
+    return cookies
+      .filter((cookie) => cookie.partitionKey === undefined && cookie.partitionKeyOpaque !== true)
+      .map(
+        ({ name, value, path, httpOnly, secure, sameSite, session, expires, priority, sourceScheme, sourcePort }) => ({
+          url: address,
+          name,
+          value,
+          path,
+          httpOnly,
+          secure,
+          priority,
+          sourceScheme,
+          sourcePort,
+          ...(sameSite === undefined ? {} : { sameSite }),
+          ...(session ? {} : { expires }),
+        }),
+      );
+  } finally {
+    if (inspector.isAttached()) inspector.detach();
+  }
+}
+
 interface Tab {
   id: number;
   kind: 'web' | 'agents';
@@ -188,32 +235,92 @@ export class KeelaWindow {
 
   async finishPrivateSignIn(): Promise<void> {
     if (!this.privateSignIn) return;
-    const contents = this.active?.view.webContents;
-    const address = contents?.getURL() ?? '';
-    const url = URL.parse(address);
-    const share = url !== null && isWeb(address) && !url.username && !url.password;
-    if (share) {
-      const cookies = await session.fromPartition(SIGN_IN_PARTITION).cookies.get({ url: address });
-      const destination = session.fromPartition(AGENT_PARTITION).cookies;
-      for (const cookie of cookies) {
-        // Copy only cookies applicable to the chosen URL and bind them to its exact host.
-        // The source session may contain identity provider cookies for other sites.
-        const { name, value, path, secure, httpOnly, sameSite, expirationDate } = cookie;
-        await destination.set({
-          url: address,
-          name,
-          value,
-          sameSite,
-          ...(path === undefined ? {} : { path }),
-          ...(secure === undefined ? {} : { secure }),
-          ...(httpOnly === undefined ? {} : { httpOnly }),
-          ...(expirationDate === undefined ? {} : { expirationDate }),
-        });
-      }
+    const tab = this.active;
+    const contents = tab?.view.webContents;
+    const unstable = 'Wait for the selected sign-in page to finish navigating, then hand it back again.';
+    if (
+      tab === undefined ||
+      contents === undefined ||
+      contents.isDestroyed() ||
+      contents.session !== session.fromPartition(SIGN_IN_PARTITION)
+    )
+      throw new Error(unstable);
+    const address = contents.getURL();
+    // A newly created empty page can still be committing its initial about:blank.
+    // Giving the agent its own empty tab in that case transfers no private data.
+    if (
+      (address === '' || address === 'about:blank') &&
+      (tab.pending === undefined || tab.pending === 'about:blank') &&
+      tab.failed === undefined
+    ) {
+      this.privateSignIn = false;
+      this.replaceTabs();
+      return;
     }
-    if (this.gone) throw new Error('The agent window closed.');
-    this.privateSignIn = false;
-    this.replaceTabs(share ? address : undefined);
+    const url = URL.parse(address);
+    if (url === null || !isWeb(address) || url.username !== '' || url.password !== '') {
+      throw new Error(unstable);
+    }
+    const selection = tab.shown;
+    const frame = contents.mainFrame;
+    let navigated = false;
+    const navigation = (event: { isMainFrame: boolean }): void => {
+      if (event.isMainFrame) navigated = true;
+    };
+    const verifySelection = (): void => {
+      if (
+        this.gone ||
+        navigated ||
+        this.active !== tab ||
+        tab.shown !== selection ||
+        tab.pending !== undefined ||
+        tab.failed !== undefined ||
+        contents.isDestroyed() ||
+        contents.isLoadingMainFrame() ||
+        frame.detached ||
+        contents.mainFrame !== frame ||
+        contents.getURL() !== address ||
+        frame.url !== address
+      ) {
+        throw new Error(unstable);
+      }
+    };
+    contents.on('did-start-navigation', navigation);
+    let cookies: Record<string, unknown>[];
+    try {
+      verifySelection();
+      cookies = await readSignInCookies(contents, address);
+      verifySelection();
+    } finally {
+      contents.off('did-start-navigation', navigation);
+    }
+
+    // Retire the approved document synchronously. Its scripts and other tabs can no longer change the selection
+    // while the browser installs the approved cookies. The gateway stays locked until this method completes.
+    this.window.setEnabled(false);
+    try {
+      this.replaceTabs();
+      if (cookies.length > 0) {
+        const staging = this.webView(undefined, AGENT_PARTITION).webContents;
+        try {
+          staging.debugger.attach('1.3');
+          await staging.debugger.sendCommand('Network.setCookies', { cookies });
+        } finally {
+          if (!staging.isDestroyed()) staging.close();
+        }
+      }
+      if (this.gone) throw new Error('The agent window closed.');
+      this.privateSignIn = false;
+      this.replaceTabs(address);
+    } catch (error) {
+      if (!this.gone) {
+        this.privateSignIn = true;
+        this.replaceTabs(address);
+      }
+      throw error;
+    } finally {
+      if (!this.gone) this.window.setEnabled(true);
+    }
   }
 
   private replaceTabs(address?: string): void {
@@ -546,16 +653,16 @@ export class KeelaWindow {
     return this.agent ? AGENT_PARTITION : PARTITION;
   }
 
-  private webView(options?: BrowserWindowConstructorOptions): WebContentsView {
+  private webView(options?: BrowserWindowConstructorOptions, partition = this.partition): WebContentsView {
     const adopted = (options as { webContents?: WebContents } | undefined)?.webContents;
     if (adopted !== undefined) {
-      if (adopted.session !== session.fromPartition(this.partition))
+      if (adopted.session !== session.fromPartition(partition))
         throw new Error('The popup belongs to another profile.');
       return new WebContentsView({ webContents: adopted });
     }
     return new WebContentsView({
       webPreferences: {
-        partition: this.partition,
+        partition,
         contextIsolation: true,
         sandbox: true,
         nodeIntegration: false,
@@ -807,7 +914,9 @@ export class KeelaWindow {
 
   private address(tab: Tab): string {
     if (tab.kind === 'agents') return AGENTS_ADDRESS;
-    const url = tab.pending ?? this.committed(tab);
+    const current = tab.view.webContents.getURL();
+    if (current.startsWith(ERROR_URL) && tab.failed !== undefined) return tab.failed;
+    const url = current === '' ? (tab.asleep?.url ?? '') : current;
     return url.startsWith(NEW_TAB_URL) ? '' : url;
   }
 
