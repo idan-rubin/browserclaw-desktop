@@ -278,6 +278,7 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
         },
         { type: 'separator' },
         {
+          id: 'reopen-closed-tab',
           label: 'Reopen Closed Tab',
           accelerator: 'CmdOrCtrl+Shift+T',
           click: inAnyWindow((window) => {
@@ -288,9 +289,10 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
         ...pages(shell.library.history(HISTORY_SHOWN), 'No History'),
         { type: 'separator' },
         {
+          id: 'clear-history',
           label: 'Clear History',
           click: () => {
-            shell.library.clearHistory();
+            shell.clearHistory();
           },
         },
       ],

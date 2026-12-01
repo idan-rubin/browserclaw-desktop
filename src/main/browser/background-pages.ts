@@ -11,6 +11,8 @@ const NO_DIALOGS =
   'window.alert = () => {}; window.confirm = () => false; window.prompt = () => null; window.print = () => {};';
 
 const READER_COMMANDS = new Set([
+  'Network.enable',
+  'Network.setCacheDisabled',
   'Page.enable',
   'Page.setLifecycleEventsEnabled',
   'Emulation.setFocusEmulationEnabled',
@@ -117,6 +119,7 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
     const inspector = this.page(id).debugger;
     inspector.attach('1.3');
     inspector.on('message', (_event, method: string, params: unknown) => {
+      if (!method.startsWith('Page.')) return;
       this.emit(MESSAGE, { sessionId: id, message: JSON.stringify({ method, params }) });
     });
     await inspector.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: NO_DIALOGS });

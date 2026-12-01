@@ -203,9 +203,11 @@ void test('reads the text once it has stopped changing on an idle page', async (
   const took = await pass(10_000);
   assert.ok(took >= 1_000 && took < 2_000, `An idle page settles after a second, not ${String(took)} ms.`);
   assert.deepEqual(await reading, [page, page]);
-  assert.deepEqual(commands.slice(0, 6), [
+  assert.deepEqual(commands.slice(0, 8), [
     'Target.createTarget',
     'Target.attachToTarget',
+    'Network.enable',
+    'Network.setCacheDisabled',
     'Page.enable',
     'Page.setLifecycleEventsEnabled',
     'Emulation.setFocusEmulationEnabled',
@@ -255,6 +257,7 @@ void test('explains why a page could not be read, and always closes its tab', as
     [{ looks: [], navigation: { frameId: 'frame', errorText: 'net::ERR_FAILED' } }, /keela could not open/],
     [{ looks: [], navigation: { frameId: 'frame', isDownload: true } }, /keela could not open/],
     [{ looks: [], navigation: {} }, /keela could not open/],
+    [{ looks: [], failing: 'Network.setCacheDisabled' }, /Network\.setCacheDisabled failed/],
     [{ looks: [], failing: 'Page.enable' }, /Page\.enable failed/],
   ];
   for (const [script, message] of failures) {
@@ -262,6 +265,7 @@ void test('explains why a page could not be read, and always closes its tab', as
     await pass(1_000);
     await assert.rejects(reading, message);
     assert.equal(commands.at(-1), 'Target.closeTarget');
+    if (script.failing === 'Network.setCacheDisabled') assert.ok(!commands.includes('Page.navigate'));
     t.mock.timers.reset();
   }
 });

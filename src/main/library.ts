@@ -85,15 +85,19 @@ export class Library {
     return added;
   }
 
-  clearHistory(): void {
+  clearHistory(): boolean {
     this.saved.history = [];
-    this.changed();
+    return this.changed();
   }
 
-  private changed(): void {
+  private changed(): boolean {
+    let persisted = true;
     try {
       writePrivateFile(this.file, JSON.stringify(this.saved));
-    } catch {}
+    } catch {
+      persisted = false;
+    }
     for (const listener of this.listeners) listener();
+    return persisted;
   }
 }

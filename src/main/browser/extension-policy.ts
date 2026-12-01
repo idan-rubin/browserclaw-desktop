@@ -182,7 +182,26 @@ const UI_METHODS = new Set([
 ]);
 const NAMED_APIS = ['cookies', 'webNavigation', 'notifications', 'contextMenus'];
 
+const NATIVE_METHODS = new Set(['runtime.connectNative', 'runtime.sendNativeMessage', 'runtime.disconnectNative']);
+
+function menuKey(id: string, value: unknown): string {
+  if (typeof value !== 'string' && (typeof value !== 'number' || !Number.isSafeInteger(value))) denied();
+  return id + '/' + JSON.stringify(value);
+}
+
+function menuSelection(id: string, key: unknown): string | number | undefined {
+  if (typeof key !== 'string' || !key.startsWith(id + '/')) return;
+  try {
+    const result: unknown = JSON.parse(key.slice(id.length + 1));
+    if (typeof result === 'string' || (typeof result === 'number' && Number.isSafeInteger(result))) return result;
+  } catch {
+    /* The SDK can synthesize container menu items without a public command. */
+  }
+  return undefined;
+}
+
 function authorizedAPI(grants: Grants, name: string): boolean {
+  if (NATIVE_METHODS.has(name)) return false;
   const api = name.split('.')[0] ?? '';
   return !NAMED_APIS.includes(api) || grants.permissions.includes(api);
 }
@@ -310,6 +329,16 @@ export function enforceExtensionAccess(
       (typeof details.tabId !== 'number' || !Number.isSafeInteger(details.tabId) || details.tabId <= 0)
     )
       denied();
+    // The SDK builds a single native menu from all extensions and indexes the items
+    // by ID. Keep IDs and parent references private to the extension that registered them.
+    if (method === 'contextMenus.create') {
+      args[0] = {
+        ...details,
+        id: menuKey(id, details.id),
+        ...(details.parentId === undefined ? {} : { parentId: menuKey(id, details.parentId) }),
+      };
+    }
+    if (method === 'contextMenus.remove') args[0] = menuKey(id, args[0]);
     if (method === 'tabs.create' || method === 'tabs.update' || method === 'windows.create') {
       const target = method === 'tabs.update' && typeof args[0] !== 'object' ? fields(args[1]).url : details.url;
       const addresses = Array.isArray(target) && method === 'windows.create' ? target : [target];
@@ -333,6 +362,7 @@ export function enforceExtensionAccess(
       const optionalHosts = strings(manifest.optional_host_permissions);
       const names = strings(details.permissions);
       const hosts = strings(details.origins);
+      if (method === 'permissions.request' && names.includes('nativeMessaging')) return false;
       if (method === 'permissions.remove') {
         if (names.some((p) => !optional.includes(p)) || hosts.some((p) => !optionalHosts.includes(p))) return false;
         if (names.includes('activeTab')) activeTabs.delete(grants);
@@ -430,6 +460,17 @@ export function enforceExtensionAccess(
   };
   router.sendEvent = (targetId, name, ...args: unknown[]) => {
     if (!router.listeners.has(name)) return;
+    if (name === 'contextMenus.onClicked') {
+      if (targetId === undefined) return;
+      const info = fields(args[0]);
+      const selected = menuSelection(targetId, info.menuItemId);
+      if (selected === undefined) return;
+      args[0] = {
+        ...info,
+        menuItemId: selected,
+        parentMenuItemId: menuSelection(targetId, info.parentMenuItemId) ?? -1,
+      };
+    }
     // The SDK stores a WebContents for frame listeners. It may have navigated since registration.
     router.filterListeners(validRecipient);
     for (const listener of router.listeners.get(name) ?? []) {

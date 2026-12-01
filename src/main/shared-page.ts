@@ -222,6 +222,8 @@ async function readTarget(grant: Grant): Promise<PageText> {
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: false }, { signal });
     const command = targetCommands(cdp, sessionId, signal);
     network = trackPage(cdp, sessionId, url.href);
+    await command('Network.enable', {});
+    await command('Network.setCacheDisabled', { cacheDisabled: true });
     await command('Page.enable', {});
     await command('Page.setLifecycleEventsEnabled', { enabled: true });
     await command('Emulation.setFocusEmulationEnabled', { enabled: true });

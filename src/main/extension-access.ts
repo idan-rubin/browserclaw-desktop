@@ -98,6 +98,32 @@ function listed(sites: string[]): string {
   return [...broad, ...exact].join(', ');
 }
 
+const FEATURE_DETAILS = new Map<string, string>([
+  ['tabs', 'Tab access reveals full addresses, titles, and icon URLs across all personal web tabs.'],
+  [
+    'webNavigation',
+    'Navigation access reveals page and embedded-frame addresses as you browse across all personal web tabs.',
+  ],
+  ['activeTab', 'Clicking the extension temporarily gives it access to the current site in that personal tab.'],
+  [
+    'cookies',
+    'Cookie access can read and change cookies, including sign-in cookies, on sites the extension can access.',
+  ],
+  [
+    'contextMenus',
+    'Choosing its context menu item can share the page address, selected text, and selected link on any personal web tab.',
+  ],
+  [
+    'nativeMessaging',
+    'keela disables native messaging. Features that depend on a separate desktop program may be unavailable.',
+  ],
+  ['scripting', 'Scripting can run code on sites the extension can access.'],
+]);
+
+function featureDetails(permissions: Iterable<string>): string[] {
+  return [...new Set(permissions)].flatMap((name) => FEATURE_DETAILS.get(name) ?? []);
+}
+
 export function describeAccess(manifest: unknown): string {
   const { sites, features } = access(manifest);
   const reach = sites.has(EVERY_SITE)
@@ -108,7 +134,7 @@ export function describeAccess(manifest: unknown): string {
   for (const resource of resourceGrants(fields(manifest))) features.add(resource.label);
   const lines = [...reach];
   if (features.size > 0) lines.push(`It ${reach.length > 0 ? 'also ' : ''}asks for: ${[...features].join(', ')}.`);
-  lines.push('It can open, navigate, and close personal tabs and windows.');
+  lines.push(...featureDetails(features), 'It can open, navigate, and close personal tabs and windows.');
   return lines.join('\n');
 }
 
@@ -153,6 +179,7 @@ function grants(manifest: unknown): Grant[] {
     const prefix = optional ? 'optional_' : '';
     const hosts = strings(data[prefix + 'host_permissions']);
     for (const permission of strings(data[prefix + 'permissions'])) {
+      if (permission === 'nativeMessaging') continue;
       if (permission === '<all_urls>' || SITE_PATTERN.test(permission)) hosts.push(permission);
       else
         result.push({ kind: 'feature', permission, optional, label: optional ? `optional ${permission}` : permission });
@@ -238,7 +265,9 @@ export function describeIncrease(approved: unknown, offered: unknown): string {
   const had = grants(approved);
   const added = grants(offered).filter((grant) => !had.some((prior) => covers(prior, grant)));
   const labels = [...new Set(added.map((grant) => grant.label))];
-  return labels.length > 0 ? `It would also ask for: ${labels.join(', ')}.` : '';
+  if (labels.length === 0) return '';
+  const details = featureDetails(added.filter((grant) => grant.kind === 'feature').map((grant) => grant.permission));
+  return [`It would also ask for: ${labels.join(', ')}.`, ...details].join('\n');
 }
 
 export const asksForMore = (approved: unknown, offered: unknown): boolean => describeIncrease(approved, offered) !== '';

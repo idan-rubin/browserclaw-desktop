@@ -598,6 +598,10 @@ export class KeelaWindow {
     if (url !== undefined) this.newTab(url);
   }
 
+  forgetClosedTabs(): void {
+    this.reopenable.length = 0;
+  }
+
   cycle(step: number): void {
     const index = this.active === undefined ? -1 : this.tabs.indexOf(this.active);
     const next = this.tabs[(index + step + this.tabs.length) % this.tabs.length];

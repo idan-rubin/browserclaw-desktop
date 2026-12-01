@@ -60,7 +60,7 @@ function fixture() {
       visits++;
       events.emit('visit');
       void release.then(() => {
-        res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
+        res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'private, max-age=3600' });
         res.end(`<!doctype html><title>Quarterly report</title><main>Loading…</main>
 <span style="-webkit-text-security:disc">${maskedText}</span>
 <section style="filter:blur(8px)"><span>${blurredText}</span></section><script>
@@ -235,6 +235,7 @@ async function main(): Promise<void> {
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
     assert.ok(!editor.isClosed(), 'Stopping sharing must leave the editor tab open.');
     const prior = await agents.evaluate((url) => window.browserclaw.previewCodexPage(url), base + '/report');
+    assert.equal(site.visits(), 2, 'A new preview must refresh a previously cacheable report.');
     await agents.reload();
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
     await assert.rejects(
@@ -256,6 +257,18 @@ async function main(): Promise<void> {
       failedAddress,
     );
     assert.equal(await bar.locator('body.secure').count(), 0, 'A failed HTTPS page cannot show a secure indicator.');
+    await bar.locator('.tab[aria-selected="true"] .close').click();
+    const cleared = await app.evaluate(({ Menu, webContents }) => {
+      const menu = Menu.getApplicationMenu();
+      const clear = menu?.getMenuItemById('clear-history')?.click as (() => void) | undefined;
+      const reopen = menu?.getMenuItemById('reopen-closed-tab')?.click as (() => void) | undefined;
+      if (clear === undefined || reopen === undefined) throw new Error('Missing history menu actions.');
+      clear();
+      const before = webContents.getAllWebContents().length;
+      reopen();
+      return before === webContents.getAllWebContents().length;
+    });
+    assert.ok(cleared, 'Clearing history must forget previously closed tabs.');
     console.log('PASS: Codex read the signed-in report in keela while the editor tab kept focus, text and selection.');
   } finally {
     site.finishNavigation();

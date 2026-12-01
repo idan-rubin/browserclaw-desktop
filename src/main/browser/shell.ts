@@ -303,6 +303,15 @@ export class BrowserShell {
     for (const window of this.windows) window.changed();
   }
 
+  clearHistory(): void {
+    for (const window of this.windows) window.forgetClosedTabs();
+    if (!this.library.clearHistory())
+      dialog.showErrorBox(
+        'Could not clear saved history',
+        'History was cleared in this session. The saved history file could not be updated.',
+      );
+  }
+
   openPersonalTab(url: string): void {
     const window = this.mine();
     if (window === undefined) this.open({ address: url }).focus();

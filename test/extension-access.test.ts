@@ -72,11 +72,13 @@ void test('names the sites an extension is limited to', () => {
 void test('lists the browser features an extension asks for, now or later', () => {
   assert.equal(
     describeAdditional({ permissions: ['storage', 'tabs', 'storage'], optional_permissions: ['cookies', 7] }),
-    'It asks for: storage, tabs, cookies.',
+    'It asks for: storage, tabs, cookies.\n' +
+      'Tab access reveals full addresses, titles, and icon URLs across all personal web tabs.\n' +
+      'Cookie access can read and change cookies, including sign-in cookies, on sites the extension can access.',
   );
   assert.equal(
     describeAdditional({ permissions: ['scripting', 'file:///*'], host_permissions: ['<all_urls>'] }),
-    `${EVERYWHERE}\nIt also asks for: scripting, file:///*.`,
+    `${EVERYWHERE}\nIt also asks for: scripting, file:///*.\nScripting can run code on sites the extension can access.`,
   );
 });
 
@@ -171,7 +173,8 @@ void test('says what a new version adds', () => {
   assert.equal(describeIncrease(inUse, inUse), '');
   assert.equal(
     describeIncrease(inUse, { permissions: ['storage', 'cookies', 'history'], host_permissions: [] }),
-    'It would also ask for: cookies, history.',
+    'It would also ask for: cookies, history.\n' +
+      'Cookie access can read and change cookies, including sign-in cookies, on sites the extension can access.',
   );
   assert.equal(
     describeIncrease(inUse, {
@@ -183,7 +186,8 @@ void test('says what a new version adds', () => {
   );
   assert.equal(
     describeIncrease(inUse, { permissions: ['storage', 'tabs'], host_permissions: ['https://*:443/*'] }),
-    'It would also ask for: tabs, required site access to https://*:443/*.',
+    'It would also ask for: tabs, required site access to https://*:443/*.\n' +
+      'Tab access reveals full addresses, titles, and icon URLs across all personal web tabs.',
   );
 });
 
@@ -271,4 +275,18 @@ void test('keeps extension names on their own line in the native confirmation', 
   assert.equal(extensionLabel('Old\u202ename\nnew'), '"Old name new"');
   assert.equal(extensionLabel('a'.repeat(80)), '"' + 'a'.repeat(72) + '…"');
   assert.equal(extensionLabel(''), '""');
+});
+
+void test('explains permissions with reach beyond the requested host at install and update', () => {
+  const original = { host_permissions: ['https://one.example/*'] };
+  const next = { ...original, permissions: ['tabs'], optional_permissions: ['webNavigation', 'contextMenus'] };
+  for (const text of [installAccessDetails(next), describeIncrease(original, next)]) {
+    assert.match(text, /full addresses, titles, and icon URLs across all personal web tabs/);
+    assert.match(text, /embedded-frame addresses as you browse across all personal web tabs/);
+    assert.match(text, /selected text, and selected link on any personal web tab/);
+  }
+  const scoped = installAccessDetails({ ...original, permissions: ['activeTab', 'nativeMessaging'] });
+  assert.match(scoped, /temporarily gives it access to the current site/);
+  assert.match(scoped, /disables native messaging/);
+  assert.doesNotMatch(scoped, /across all personal web tabs/);
 });

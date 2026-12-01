@@ -158,7 +158,16 @@ export class Extensions {
   }
 
   menuItems(contents: WebContents, params: ContextMenuParams): Electron.MenuItem[] {
-    return this.api.getContextMenuItems(contents, params);
+    const items = this.api.getContextMenuItems(contents, params);
+    return items.filter((item) => {
+      const grouped = item.id.startsWith('group');
+      const owner = grouped ? item.id.slice('group'.length) : item.id.split('/')[0];
+      const extension = this.loaded.get(owner ?? '');
+      if (extension === undefined) return false;
+      const identity = `${extensionLabel(extension.name)} (${extension.id})`;
+      item.label = grouped ? identity : `${identity} — ${extensionLabel(item.label)}`;
+      return true;
+    });
   }
 
   installed(): Installed[] {
@@ -187,8 +196,18 @@ export class Extensions {
     if (response !== 0) return false;
     return this.packages.exclusively(extension.id, async () => {
       if (this.browsing.extensions.getExtension(extension.id) === null) return false;
-      this.browsing.extensions.removeExtension(extension.id);
-      await this.packages.remove(extension.id);
+      try {
+        await this.packages.remove(extension.id, () => {
+          this.browsing.extensions.removeExtension(extension.id);
+        });
+      } catch {
+        await ask(owner?.isDestroyed() ? undefined : owner, {
+          type: 'error',
+          message: 'keela could not finish removing this extension.',
+          detail: 'Check that the app can write to your browser profile, then try Remove again.',
+        });
+        return false;
+      }
       this.updates.forget(extension.id);
       return true;
     });

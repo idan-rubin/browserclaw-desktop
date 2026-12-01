@@ -1,10 +1,11 @@
 import { utilityProcess } from 'electron';
 import type { Extension, Session } from 'electron';
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, rmdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isNewer } from '../extension-versions';
+import { writePrivateFile } from '../private-file';
 import { message, messageName } from '../extension-access';
 
 export const EXTENSION_ID = /^[a-p]{32}$/;
@@ -63,6 +64,22 @@ function downloadStorePackage(id: string, home: string): Promise<string> {
   });
 }
 
+// Keep Chromium's own permission set in sync with the runtime IPC policy on
+// fresh installs, restored installs, updates and rollback loads.
+async function restrictManifest(path: string): Promise<void> {
+  const file = join(path, 'manifest.json');
+  const manifest = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
+  let changed = false;
+  for (const field of ['permissions', 'optional_permissions']) {
+    const values = manifest[field];
+    if (Array.isArray(values) && values.includes('nativeMessaging')) {
+      manifest[field] = values.filter((permission: unknown) => permission !== 'nativeMessaging');
+      changed = true;
+    }
+  }
+  if (changed) writePrivateFile(file, JSON.stringify(manifest));
+}
+
 export async function loadStoreExtension(browsing: Session, id: string, path: string): Promise<Extension> {
   let notify: (() => void) | undefined;
   const ready = new Promise<void>((resolve) => {
@@ -75,6 +92,7 @@ export async function loadStoreExtension(browsing: Session, id: string, path: st
   extensions.on('extension-ready', onReady);
   let deadline: NodeJS.Timeout | undefined;
   try {
+    await restrictManifest(path);
     const loaded = await extensions.loadExtension(path);
     if (loaded.id !== id) {
       extensions.removeExtension(loaded.id);
@@ -115,6 +133,7 @@ export class ExtensionPackages {
   readonly installed: string;
   private readonly staging: string;
   private readonly queue = new Map<string, Promise<void>>();
+  private readonly legacyPaths = new Map<string, Set<string>>();
 
   constructor(userData: string) {
     this.installed = join(userData, 'Extensions');
@@ -158,6 +177,11 @@ export class ExtensionPackages {
           .replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
         if (expected !== undefined && expected !== id)
           throw new Error(`The saved manifest for ${expected} belongs to a different extension.`);
+        if (expected === undefined) {
+          const paths = this.legacyPaths.get(id) ?? new Set<string>();
+          paths.add(path);
+          this.legacyPaths.set(id, paths);
+        }
         const prior = latest.get(id);
         if (prior === undefined || isNewer(manifest.version, prior.version))
           latest.set(id, { path, version: manifest.version });
@@ -226,9 +250,24 @@ export class ExtensionPackages {
     return home;
   }
 
-  remove(id: string): Promise<void> {
+  async remove(id: string, unload: () => void): Promise<void> {
     if (!EXTENSION_ID.test(id)) throw new Error('That is not an extension.');
-    return rm(join(this.installed, id), REMOVAL);
+    await mkdir(this.staging, { recursive: true, mode: 0o700 });
+    const retired = await mkdtemp(join(this.staging, 'removed-'));
+    const paths = [join(this.installed, id), ...(this.legacyPaths.get(id) ?? [])];
+    // Each rename removes a package from startup discovery in one filesystem operation.
+    // Keep the extension visible until every installed copy is out of that directory.
+    for (const [index, path] of paths.entries()) {
+      try {
+        await rename(path, join(retired, String(index)));
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      }
+    }
+    this.legacyPaths.delete(id);
+    unload();
+    // Startup clears staging if the OS still has a retired file open.
+    await rm(retired, REMOVAL).catch(() => undefined);
   }
 
   async discard(home: string): Promise<void> {

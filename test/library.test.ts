@@ -28,7 +28,7 @@ void test('starts empty and remembers visits, most recent first', (t) => {
   ]);
   assert.deepEqual(library.history(1), [{ url: 'https://a.example/', title: 'A again' }]);
 
-  library.clearHistory();
+  assert.equal(library.clearHistory(), true);
   assert.deepEqual(library.history(), []);
 });
 
@@ -106,4 +106,6 @@ void test('keeps working when the file cannot be written', (t) => {
   library.visited({ url: 'https://a.example/', title: 'A' });
   assert.deepEqual(library.history(), [{ url: 'https://a.example/', title: 'A' }]);
   assert.equal(readFileSync(blocker, 'utf8'), '');
+  assert.equal(library.clearHistory(), false);
+  assert.deepEqual(library.history(), []);
 });
