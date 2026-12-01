@@ -14,6 +14,22 @@ function parsed(candidate: string): string | undefined {
   }
 }
 
+// Titles and error details can contain a complete URL in otherwise ordinary text.
+export function redactUrlText(text: string): string {
+  return text.replace(/(:[/\\]{2})[^/\\?#\s]*@/g, '$1');
+}
+
+export function displayAddress(address: string): string {
+  if (!address.includes('@')) return address;
+  const parsed = URL.parse(address);
+  if (parsed !== null && (parsed.username !== '' || parsed.password !== '')) {
+    parsed.username = '';
+    parsed.password = '';
+    return redactUrlText(parsed.href);
+  }
+  return redactUrlText(address);
+}
+
 // Agent targets are inspectable. Only ordinary web documents and an empty tab belong there.
 export function isAgentAddress(input: string): boolean {
   const url = URL.parse(input);

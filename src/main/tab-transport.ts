@@ -5,6 +5,7 @@ import type { ChromeSession, ChromeTransport } from './chrome-transport';
 type Message = Record<string, unknown>;
 
 export interface DebuggerLink {
+  close(): void;
   send(method: string, params?: Message, sessionId?: string): Promise<unknown>;
   onEvent(listener: (method: string, params: unknown, sessionId: string) => void): void;
   onClose(listener: () => void): void;
@@ -421,15 +422,23 @@ export class TabTransport implements ChromeTransport {
     this.detachNative(sessionId);
   }
 
-  private detachNative(sessionId: string, parent?: string): void {
+  private detachNative(sessionId: string, parent?: string, retry = true): void {
+    const tracked = this.native.has(sessionId);
     void this.link.send('Target.detachFromTarget', { sessionId }, parent).then(
       () => {
         this.releaseNative(sessionId);
       },
       (error: unknown) => {
-        // A spontaneous detach may beat our command. Otherwise retain the slot until Chrome confirms removal.
+        // Chrome may have already removed a tab or its parent before receiving our detach.
         if (error instanceof Error && /session.*not found|no session|target closed/i.test(error.message)) {
           this.releaseNative(sessionId);
+        } else if (this.failure === undefined && (!tracked || this.native.has(sessionId))) {
+          if (retry) this.detachNative(sessionId, parent, false);
+          else {
+            // The session could still exist in Chromium. Close the debugger to release every native handle.
+            this.close(new Error('The agent debugger could not release a session. Reopen the agent window.'));
+            this.link.close();
+          }
         }
       },
     );

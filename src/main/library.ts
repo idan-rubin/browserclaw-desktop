@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { writePrivateFile } from './private-file';
+import { displayAddress, redactUrlText } from '../shared/address';
 import { isStoredIcon } from '../shared/favicon';
 
 export interface Visit {
@@ -17,8 +18,51 @@ const MAX_HISTORY = 500;
 const MAX_BOOKMARKS = 500;
 const MAX_TEXT = 2048;
 
-function visit(value: unknown): Visit | undefined {
-  if (typeof value !== 'object' || value === null) return undefined;
+function hasCredentials(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const { url, title, favicon } = value as Record<string, unknown>;
+  return (
+    (typeof url === 'string' && displayAddress(url) !== url) ||
+    (typeof title === 'string' && redactUrlText(title) !== title) ||
+    (typeof favicon === 'string' && displayAddress(favicon) !== favicon)
+  );
+}
+
+export function readVisitFile(file: string, kind: 'library' | 'session'): unknown {
+  const saved: unknown = JSON.parse(readFileSync(file, 'utf8'));
+  function scrub(container: unknown, key: 'history' | 'bookmarks' | 'tabs'): boolean {
+    if (typeof container !== 'object' || container === null) return false;
+    const record = container as Record<string, unknown>;
+    const entries = record[key];
+    if (!Array.isArray(entries)) return false;
+    const kept = (entries as unknown[]).filter((entry) => !hasCredentials(entry));
+    if (kept.length === entries.length) return false;
+    if (key === 'tabs' && typeof record.active === 'number' && record.active > 0) {
+      record.active = (entries as unknown[]).slice(0, record.active).filter((entry) => !hasCredentials(entry)).length;
+    }
+    record[key] = kept;
+    return true;
+  }
+  let changed = false;
+  if (kind === 'library') {
+    const history = scrub(saved, 'history');
+    const bookmarks = scrub(saved, 'bookmarks');
+    changed = history || bookmarks;
+  } else if (Array.isArray(saved)) {
+    for (const window of saved as unknown[]) if (scrub(window, 'tabs')) changed = true;
+  }
+  if (changed) {
+    try {
+      writePrivateFile(file, JSON.stringify(saved));
+    } catch {
+      console.warn('Could not remove legacy URL credentials from the saved browsing data on disk.');
+    }
+  }
+  return saved;
+}
+
+export function visit(value: unknown): Visit | undefined {
+  if (typeof value !== 'object' || value === null || hasCredentials(value)) return undefined;
   const { url, title, favicon } = value as Record<string, unknown>;
   if (typeof url !== 'string' || url === '' || url.length > MAX_TEXT) return undefined;
   return {
@@ -28,7 +72,7 @@ function visit(value: unknown): Visit | undefined {
   };
 }
 
-export function visits(value: unknown, limit: number): Visit[] {
+function visits(value: unknown, limit: number): Visit[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry) => visit(entry) ?? []).slice(0, limit);
 }
@@ -43,7 +87,7 @@ export class Library {
 
   private static read(file: string): Saved {
     try {
-      const stored = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+      const stored = readVisitFile(file, 'library') as Record<string, unknown>;
       return { bookmarks: visits(stored.bookmarks, MAX_BOOKMARKS), history: visits(stored.history, MAX_HISTORY) };
     } catch {
       return { bookmarks: [], history: [] };

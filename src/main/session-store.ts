@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { visits } from './library';
+import { readVisitFile, visit } from './library';
 import type { Visit } from './library';
+import { displayAddress } from '../shared/address';
 import { writePrivateFile } from './private-file';
 
 export interface Frame {
@@ -21,7 +21,8 @@ const MAX_TABS = 200;
 
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
-export const restorable = (url: string): boolean => /^(https?|file):\/\//i.test(url);
+export const restorable = (url: string): boolean =>
+  /^(https?|file):\/\//i.test(url) && URL.canParse(url) && displayAddress(url) === url;
 
 function frame(value: unknown): Frame | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
@@ -33,12 +34,22 @@ function frame(value: unknown): Frame | undefined {
 function savedWindow(value: unknown): SavedWindow | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const { tabs, active, bounds } = value as Record<string, unknown>;
-  const pages = visits(tabs, MAX_TABS).filter((page) => restorable(page.url));
+  if (!Array.isArray(tabs)) return undefined;
+  const selected = finite(active) ? Math.trunc(active) : 0;
+  const pages: Visit[] = [];
+  let restoredIndex = 0;
+  for (const [index, item] of (tabs as unknown[]).entries()) {
+    const page = visit(item);
+    if (page === undefined || !restorable(page.url)) continue;
+    if (index < selected) restoredIndex++;
+    pages.push(page);
+    if (pages.length === MAX_TABS) break;
+  }
   if (pages.length === 0) return undefined;
   const placed = frame(bounds);
   return {
     tabs: pages,
-    active: finite(active) ? Math.max(0, Math.min(pages.length - 1, Math.trunc(active))) : 0,
+    active: Math.min(pages.length - 1, restoredIndex),
     ...(placed !== undefined ? { bounds: placed } : {}),
   };
 }
@@ -53,7 +64,7 @@ export class SessionStore {
 
   load(): SavedWindow[] {
     try {
-      return savedWindows(JSON.parse(readFileSync(this.file, 'utf8')));
+      return savedWindows(readVisitFile(this.file, 'session'));
     } catch {
       return [];
     }

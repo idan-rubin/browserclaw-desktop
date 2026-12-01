@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { pageIcon } from '../src/main/browser/favicon';
+import { Library } from '../src/main/library';
+import { SessionStore } from '../src/main/session-store';
 import { MAX_ICON_BYTES, isStoredIcon } from '../src/shared/favicon';
 
 void test('loads a page icon in the source partition and keeps the image for offline display', async () => {
@@ -42,4 +47,20 @@ void test('leaves external, oversized and unsupported icons out of browser UI', 
     assert.equal(await pageIcon(browsing, page, [page + 'icon'], signal), undefined);
   }
   assert.equal(isStoredIcon('https://site.example/legacy-icon'), false);
+});
+
+void test('legacy bookmarks and inactive restored tabs keep their titles and discard remote icons', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'keela-legacy-icon-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const active = { url: 'https://first.example/', title: 'First' };
+  const inactive = { url: 'https://second.example/', title: 'Second' };
+  const legacy = { ...inactive, favicon: 'https://icons.example/second.png' };
+  const library = join(dir, 'library.json');
+  const session = join(dir, 'session.json');
+  writeFileSync(library, JSON.stringify({ bookmarks: [legacy], history: [] }));
+  writeFileSync(session, JSON.stringify([{ tabs: [active, legacy], active: 0 }]));
+  assert.deepEqual(new Library(library).bookmarks(), [inactive]);
+  assert.deepEqual(new SessionStore(session).load(), [{ tabs: [active, inactive], active: 0 }]);
 });

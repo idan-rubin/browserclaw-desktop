@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isAgentAddress, resolveAddress, searchAddress } from '../src/shared/address';
+import { displayAddress, isAgentAddress, redactUrlText, resolveAddress, searchAddress } from '../src/shared/address';
 
 const search = (text: string): string => 'https://www.google.com/search?q=' + encodeURIComponent(text);
 
@@ -57,4 +57,12 @@ void test('limits inspectable agent documents to web pages and the empty page', 
   ]) {
     assert.equal(isAgentAddress(address), false, address);
   }
+});
+
+void test('browser labels redact parsed userinfo and URL-shaped text while preserving ordinary addresses', () => {
+  assert.equal(displayAddress('https://sample:p%40ss@example.test/a?q=1#b'), 'https://example.test/a?q=1#b');
+  assert.equal(displayAddress('https://sample@example.test/'), 'https://example.test/');
+  assert.equal(displayAddress('https://example.test/u@site?q=x@y'), 'https://example.test/u@site?q=x@y');
+  assert.equal(displayAddress('https://user:fixture@'), 'https://');
+  assert.equal(redactUrlText('Report (https://sample:fixture@example.test/a)'), 'Report (https://example.test/a)');
 });

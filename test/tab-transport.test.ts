@@ -38,6 +38,9 @@ function chrome() {
   };
   const transport = new TabTransport(
     {
+      close() {
+        detachDebugger();
+      },
       send(method, params, sessionId) {
         sent.push({ method, params, sessionId });
         const scripted = replies.get(method);
@@ -885,6 +888,34 @@ void test('holds shared debugger capacity until disconnected sessions finish det
   assert.equal(second.ended(), true);
   assert.equal(waiting.ended(), false);
   finish();
+});
+
+void test('retries a failed cleanup and allows a normal reconnect after Chromium releases the session', async () => {
+  const { transport, replies } = chrome();
+  const agent = await client(transport, 'TAB1');
+  let attempts = 0;
+  replies.set('Target.detachFromTarget', () => {
+    if (++attempts === 1) throw new Error('Debugger temporarily busy');
+    return {};
+  });
+  agent.session.close();
+  await eventually(() => attempts === 2, 'Chromium receives the retry');
+  const again = await client(transport, 'TAB2');
+  assert.deepEqual((await again.call('Runtime.enable')).result, { ran: 'Runtime.enable' });
+});
+
+void test('retires an unrecoverable debugger so reopening can start with a fresh budget', async () => {
+  const { transport, replies } = chrome();
+  const closing = await client(transport, 'TAB1');
+  const watcher = await client(transport);
+  replies.set('Target.detachFromTarget', () => {
+    throw new Error('Debugger unavailable');
+  });
+  closing.session.close();
+  await eventually(watcher.ended, 'existing connections are closed');
+  await assert.rejects(client(transport), /Reopen the agent window/);
+  const reopened = await client(chrome().transport, 'TAB1');
+  assert.deepEqual((await reopened.call('Runtime.enable')).result, { ran: 'Runtime.enable' });
 });
 
 void test('cleans up a child when its parent detaches while Chromium is attaching', async () => {

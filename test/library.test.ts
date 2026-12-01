@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -109,3 +109,52 @@ void test('keeps working when the file cannot be written', (t) => {
   assert.equal(library.clearHistory(), false);
   assert.deepEqual(library.history(), []);
 });
+
+void test('URL credentials, including legacy titles and icon metadata, stay out of browsing records', (t) => {
+  const file = join(folder(t), 'library.json');
+  const safe = { url: 'https://example.test/public', title: 'Public' };
+  const privateVisit = { url: 'https://fixture-user:fixture-secret@example.test/private', title: 'fixture-secret' };
+  const titleOnly = { url: safe.url, title: 'Opened https://fixture-user:fixture-secret@example.test/private' };
+  const iconOnly = { ...safe, favicon: 'https://fixture-user:fixture-secret@example.test/icon.png' };
+  writeFileSync(
+    file,
+    JSON.stringify({ bookmarks: [privateVisit, safe], history: [safe, titleOnly, iconOnly], schema: 1 }),
+  );
+  const library = new Library(file);
+  assert.deepEqual(library.bookmarks(), [safe]);
+  assert.deepEqual(library.history(), [safe]);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { bookmarks: [safe], history: [safe], schema: 1 });
+  for (const item of [
+    privateVisit,
+    titleOnly,
+    iconOnly,
+    { url: 'https://fixture-user@example.test/', title: 'Account' },
+  ]) {
+    library.visited(item);
+    assert.equal(library.toggleBookmark(item), false);
+  }
+  assert.deepEqual(library.history(), [safe]);
+  assert.deepEqual(library.bookmarks(), [safe]);
+  assert.equal(library.isBookmarked(privateVisit.url), false);
+});
+
+void test(
+  'an unwritable legacy file still excludes credential-bearing entries in memory',
+  { skip: process.platform === 'win32' || process.getuid?.() === 0 },
+  (t) => {
+    const dir = folder(t);
+    const file = join(dir, 'library.json');
+    writeFileSync(
+      file,
+      JSON.stringify({ bookmarks: [{ url: 'https://fixture-user@example.test/', title: 'Account' }] }),
+    );
+    const warn = t.mock.method(console, 'warn', () => undefined);
+    chmodSync(dir, 0o500);
+    try {
+      assert.deepEqual(new Library(file).bookmarks(), []);
+      assert.equal(warn.mock.callCount(), 1);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  },
+);

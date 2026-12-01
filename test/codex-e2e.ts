@@ -269,6 +269,28 @@ async function main(): Promise<void> {
       return before === webContents.getAllWebContents().length;
     });
     assert.ok(cleared, 'Clearing history must forget previously closed tabs.');
+    const privateAddress = new URL(failedAddress);
+    privateAddress.username = 'fixture-user';
+    privateAddress.password = 'fixture-password';
+    await bar.locator('#new-tab').click();
+    await address.fill(privateAddress.href);
+    await address.press('Enter');
+    const errorPage = await pageAt(app, '/renderer/error/index.html');
+    await bar.waitForFunction(
+      (url) => document.querySelector<HTMLInputElement>('#address')?.value === url,
+      failedAddress,
+    );
+    assert.ok(!errorPage.url().includes('fixture-password'));
+    assert.equal(await bar.locator('#bookmark').isVisible(), false);
+    await bar.locator('.tab[aria-selected="true"] .close').click();
+    const reopenedPrivate = await app.evaluate(({ Menu, webContents }) => {
+      const reopen = Menu.getApplicationMenu()?.getMenuItemById('reopen-closed-tab')?.click as (() => void) | undefined;
+      if (reopen === undefined) throw new Error('Missing reopen action.');
+      const before = webContents.getAllWebContents().length;
+      reopen();
+      return before !== webContents.getAllWebContents().length;
+    });
+    assert.equal(reopenedPrivate, false, 'A recently closed URL with embedded credentials must stay forgotten.');
     console.log('PASS: Codex read the signed-in report in keela while the editor tab kept focus, text and selection.');
   } finally {
     site.finishNavigation();

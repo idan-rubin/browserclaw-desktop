@@ -15,6 +15,9 @@ function openAgentWindow(shell: BrowserShell): AgentChrome {
   inspector.attach('1.3');
   const transport = new TabTransport(
     {
+      close: () => {
+        void window.close();
+      },
       send: (method, params, sessionId) => inspector.sendCommand(method, params, sessionId) as Promise<unknown>,
       onEvent: (listener) => {
         inspector.on('message', (_event, method, params: unknown, sessionId) => {
@@ -22,7 +25,10 @@ function openAgentWindow(shell: BrowserShell): AgentChrome {
         });
       },
       onClose: (listener) => {
-        inspector.once('detach', listener);
+        inspector.once('detach', () => {
+          listener();
+          void window.close();
+        });
       },
     },
     {

@@ -100,3 +100,33 @@ void test('keeps at most twenty windows and survives an unwritable file', (t) =>
   blocked.save(many);
   assert.deepEqual(blocked.load(), []);
 });
+
+void test('session writes and legacy restores exclude credential-bearing tabs and keep the active safe tab', (t) => {
+  const file = join(folder(t), 'session.json');
+  const first = { url: 'https://example.test/public', title: 'Public' };
+  const active = { url: 'https://example.test/work', title: 'Work' };
+  const credentialed = { url: 'https://:fixture-secret@example.test/account', title: 'fixture-secret' };
+  const credentialTitle = {
+    url: 'https://example.test/admin',
+    title: 'Account https://user:fixture-secret@example.test/',
+  };
+  assert.equal(restorable(credentialed.url), false);
+  assert.equal(restorable('https://user@example.test/'), false);
+  const store = new SessionStore(file);
+  writeFileSync(file, JSON.stringify([{ tabs: [first, credentialed, active, credentialTitle], active: 2 }]));
+  const cleaned = [{ tabs: [first, active], active: 1 }];
+  assert.deepEqual(store.load(), cleaned);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), cleaned);
+  store.save([{ tabs: [credentialed, first, active, credentialTitle], active: 2 }]);
+  assert.deepEqual(store.load(), cleaned);
+  assert.ok(!readFileSync(file, 'utf8').includes('fixture-secret'));
+  writeFileSync(
+    file,
+    JSON.stringify([
+      { tabs: [credentialed], active: 0 },
+      { tabs: [credentialTitle], active: 'invalid' },
+    ]),
+  );
+  assert.deepEqual(store.load(), []);
+  assert.ok(!readFileSync(file, 'utf8').includes('fixture-secret'));
+});

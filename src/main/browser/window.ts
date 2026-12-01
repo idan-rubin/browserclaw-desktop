@@ -8,7 +8,7 @@ import type {
   WindowOpenHandlerResponse,
 } from 'electron';
 import { join } from 'node:path';
-import { isAgentAddress, resolveAddress, searchAddress } from '../../shared/address';
+import { displayAddress, isAgentAddress, redactUrlText, resolveAddress, searchAddress } from '../../shared/address';
 import type { AgentBrowserState, FindState, TabState, WindowCommand, WindowFrame, WindowState } from '../../shared/api';
 import type { Library, Visit } from '../library';
 import { restorable } from '../session-store';
@@ -95,6 +95,7 @@ interface Tab {
   faviconSite: string;
   shown: number;
   pending: string | undefined;
+  omitFromRecords: boolean;
   failed: string | undefined;
   asleep: Visit | undefined;
 }
@@ -373,7 +374,7 @@ export class KeelaWindow {
       tabs: this.tabs.map((tab) => this.describe(tab)),
       activeId: active?.id ?? 0,
       activeContentsId: !this.agent && active?.kind === 'web' && contents !== undefined ? contents.id : -1,
-      address: active === undefined ? '' : this.address(active),
+      address: active === undefined ? '' : displayAddress(this.address(active)),
       secure:
         active?.kind === 'web' &&
         active.pending === undefined &&
@@ -383,7 +384,7 @@ export class KeelaWindow {
       canGoBack: contents?.navigationHistory.canGoBack() ?? false,
       canGoForward: contents?.navigationHistory.canGoForward() ?? false,
       loading: contents?.isLoading() ?? false,
-      bookmarkable: !this.agent && isWeb(url),
+      bookmarkable: !this.agent && active?.omitFromRecords === false && isWeb(url) && displayAddress(url) === url,
       bookmarked: !this.agent && this.host.library.isBookmarked(url),
       agentBrowser: this.host.agentBrowser(),
     };
@@ -487,7 +488,7 @@ export class KeelaWindow {
     if (this.gone || this.agent) return undefined;
     const pages = this.tabs.filter((tab) => {
       const url = this.address(tab);
-      return tab.kind === 'web' && restorable(url);
+      return tab.kind === 'web' && !tab.omitFromRecords && restorable(url);
     });
     if (pages.length === 0) return undefined;
     const active = this.active === undefined ? -1 : pages.indexOf(this.active);
@@ -583,7 +584,7 @@ export class KeelaWindow {
 
   toggleBookmark(): void {
     const tab = this.active;
-    if (this.agent || tab === undefined) return;
+    if (this.agent || tab === undefined || tab.omitFromRecords) return;
     const url = this.committed(tab);
     if (!isWeb(url)) return;
     this.host.library.toggleBookmark({ url, title: this.title(tab), ...this.icon(tab) });
@@ -690,6 +691,7 @@ export class KeelaWindow {
       faviconSite: '',
       shown: 0,
       pending: undefined,
+      omitFromRecords: false,
       failed: undefined,
       asleep: undefined,
     };
@@ -712,6 +714,11 @@ export class KeelaWindow {
     const update = (): void => {
       this.changed();
     };
+    contents.on('did-start-navigation', (event) => {
+      if (!event.isMainFrame || event.isSameDocument || event.url.startsWith(ERROR_URL)) return;
+      const requested = tab.pending ?? event.url;
+      tab.omitFromRecords = displayAddress(requested) !== requested || displayAddress(event.url) !== event.url;
+    });
     contents.on('page-title-updated', update);
     contents.on('did-start-loading', update);
     contents.on('did-navigate-in-page', update);
@@ -757,7 +764,10 @@ export class KeelaWindow {
     contents.on('did-fail-load', (_event, code, reason, url, mainFrame) => {
       if (!mainFrame || code === ERR_ABORTED || url.startsWith(ERROR_URL)) return;
       tab.failed = url;
-      if (!this.agent) void contents.loadURL(ownPage(ERROR_PAGE, { url, reason })).catch(() => undefined);
+      if (!this.agent)
+        void contents
+          .loadURL(ownPage(ERROR_PAGE, { url: displayAddress(url), reason: redactUrlText(reason) }))
+          .catch(() => undefined);
     });
     const keepOut = (event: { url: string; preventDefault(): void }): void => {
       if (isOwnPage(event.url) || (this.agent && event.url !== 'about:srcdoc' && !isAgentAddress(event.url)))
@@ -810,6 +820,7 @@ export class KeelaWindow {
     if (this.agent && !isAgentAddress(url)) return;
     tab.failed = undefined;
     tab.pending = url;
+    tab.omitFromRecords = displayAddress(url) !== url;
     void tab.view.webContents.loadURL(url).catch(() => undefined);
     this.changed();
   }
@@ -868,7 +879,7 @@ export class KeelaWindow {
     if (index < 0) return;
     this.tabs.splice(index, 1);
     const url = tab.view.webContents.isDestroyed() ? '' : this.committed(tab);
-    if (isWeb(url)) {
+    if (!tab.omitFromRecords && isWeb(url) && displayAddress(url) === url) {
       this.reopenable.push(url);
       if (this.reopenable.length > MAX_REOPENABLE) this.reopenable.shift();
     }
@@ -925,9 +936,12 @@ export class KeelaWindow {
   }
 
   private title(tab: Tab): string {
-    if (tab.failed !== undefined) return tab.failed;
-    if (tab.asleep !== undefined) return tab.asleep.title;
-    return tab.view.webContents.getTitle() || this.address(tab) || 'New Tab';
+    if (tab.failed !== undefined) return displayAddress(tab.failed);
+    const address = this.address(tab);
+    const safeAddress = displayAddress(address);
+    if (tab.omitFromRecords || address !== safeAddress) return safeAddress;
+    if (tab.asleep !== undefined) return redactUrlText(tab.asleep.title);
+    return redactUrlText(tab.view.webContents.getTitle() || address || 'New Tab');
   }
 
   private icon(tab: Tab): { favicon?: string } {
@@ -942,7 +956,7 @@ export class KeelaWindow {
   }
 
   private remember(tab: Tab): void {
-    if (this.agent || tab.kind !== 'web' || tab.failed !== undefined) return;
+    if (this.agent || tab.kind !== 'web' || tab.failed !== undefined || tab.omitFromRecords) return;
     const contents = tab.view.webContents;
     const url = contents.getURL();
     if (!isWeb(url) || contents.isLoading()) return;
