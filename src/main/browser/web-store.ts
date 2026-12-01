@@ -1,6 +1,6 @@
 import { app, ipcMain } from 'electron';
 import type { Extension, IpcMainInvokeEvent, Session, WebFrameMain } from 'electron';
-import { EXTENSION_ID, loadStoreExtension } from './extension-packages';
+import { EXTENSION_ID } from './extension-packages';
 import type { ExtensionPackages, Staged } from './extension-packages';
 
 export const WEB_STORE = 'https://chromewebstore.google.com/';
@@ -97,7 +97,7 @@ export async function serveWebStore(browsing: Session, packages: ExtensionPackag
       )
         return 'user_cancelled';
       const home = await packages.adopt(id, staged);
-      const extension = await loadStoreExtension(browsing, id, home).catch(async (error: unknown) => {
+      const extension = await packages.activate(browsing, id, home).catch(async (error: unknown) => {
         await packages.discard(home);
         throw error;
       });

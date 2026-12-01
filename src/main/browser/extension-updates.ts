@@ -35,6 +35,8 @@ export class ExtensionUpdates {
     const current = this.browsing.extensions.getExtension(id);
     if (current === null || !this.packages.isStoreInstall(current)) return;
     const offered = await this.offered(current);
+    // A removal or replacement can finish while the store is replying.
+    if (!this.stillInstalled(current)) return;
     if (offered === undefined || !isNewer(offered, current.version)) {
       this.forget(id);
       return;
@@ -47,11 +49,15 @@ export class ExtensionUpdates {
         this.wait(id, version);
         return;
       }
-      const still = this.browsing.extensions.getExtension(id);
-      if (still?.path !== current.path || still.version !== current.version) return;
+      if (!this.stillInstalled(current)) return;
       await this.swap(current, await this.packages.adopt(id, staged));
       this.forget(id);
     });
+  }
+
+  private stillInstalled(current: Extension): boolean {
+    const loaded = this.browsing.extensions.getExtension(current.id);
+    return loaded?.path === current.path && loaded.version === current.version;
   }
 
   private async checkAll(): Promise<void> {
@@ -68,8 +74,9 @@ export class ExtensionUpdates {
     url.searchParams.set('acceptformat', 'crx3');
     url.searchParams.set('prodversion', process.versions.chrome);
     url.searchParams.set('x', new URLSearchParams({ id: extension.id, v: extension.version, uc: '' }).toString());
-    const reply = await fetch(url);
-    return reply.ok ? offeredVersion(await reply.text(), extension.id) : undefined;
+    const reply = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    if (!reply.ok) throw new Error(`The extension update check returned HTTP ${String(reply.status)}.`);
+    return offeredVersion(await reply.text(), extension.id);
   }
 
   private wait(id: string, version: string): void {
@@ -81,12 +88,17 @@ export class ExtensionUpdates {
   private async swap(current: Extension, home: string): Promise<void> {
     this.browsing.extensions.removeExtension(current.id);
     try {
-      await loadStoreExtension(this.browsing, current.id, home);
+      await this.packages.activate(this.browsing, current.id, home);
     } catch (error) {
-      await this.packages.discard(home);
-      await loadStoreExtension(this.browsing, current.id, current.path);
+      try {
+        await this.packages.discard(home);
+      } finally {
+        await loadStoreExtension(this.browsing, current.id, current.path);
+      }
       throw error;
     }
-    await this.packages.discard(current.path);
+    await this.packages.discard(current.path).catch((error: unknown) => {
+      console.warn('keela could not finish clearing an older extension version.', error);
+    });
   }
 }

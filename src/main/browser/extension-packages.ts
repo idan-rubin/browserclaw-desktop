@@ -1,7 +1,7 @@
 import { utilityProcess } from 'electron';
 import type { Extension, Session } from 'electron';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isNewer } from '../extension-versions';
@@ -12,6 +12,7 @@ export const EXTENSION_ID = /^[a-p]{32}$/;
 const LOCALE = /^[A-Za-z_]+$/;
 const OLDEST_MANIFEST = 3;
 const REMOVAL = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
+const pendingName = (home: string): string => '.pending-' + basename(home);
 
 export interface Manifest {
   name?: unknown;
@@ -60,6 +61,9 @@ function downloadStorePackage(id: string, home: string): Promise<string> {
     });
     worker.once('exit', () => {
       reject(new Error('The extension download stopped.'));
+    });
+    worker.once('error', () => {
+      reject(new Error('The extension download process failed.'));
     });
   });
 }
@@ -151,6 +155,7 @@ export class ExtensionPackages {
       }
       const root = join(this.installed, entry.name);
       const children = await readdir(root, { withFileTypes: true });
+      const files = new Set(children.filter((child) => child.isFile()).map((child) => child.name));
       // Older installations can place a keyed manifest directly in the folder, or one level below.
       const candidates = children.some((child) => child.name === 'manifest.json')
         ? [root]
@@ -158,6 +163,12 @@ export class ExtensionPackages {
       if (expected !== undefined && candidates.length === 0 && children.some((child) => !child.name.startsWith('.')))
         throw new Error(`The installed folder for extension ${expected} has no manifest.`);
       for (const path of candidates) {
+        if (expected !== undefined && path !== root && files.has(pendingName(path))) {
+          await this.discard(path).catch((error: unknown) => {
+            console.warn('keela could not finish clearing an incomplete extension installation.', error);
+          });
+          continue;
+        }
         const source = await readFile(join(path, 'manifest.json'), 'utf8').catch((error: unknown) => {
           if (error instanceof Error && 'code' in error && error.code === 'ENOENT' && expected === undefined)
             return undefined;
@@ -197,7 +208,11 @@ export class ExtensionPackages {
   }
 
   clearStaging(): Promise<void> {
-    return rm(this.staging, REMOVAL);
+    // Only Extensions participates in startup discovery. Locked retired files can
+    // be retried next time without delaying installed extensions or restored tabs.
+    return rm(this.staging, REMOVAL).catch((error: unknown) => {
+      console.warn('keela could not finish clearing extension staging.', error);
+    });
   }
 
   isBusy(id: string): boolean {
@@ -245,34 +260,64 @@ export class ExtensionPackages {
   async adopt(id: string, staged: Staged): Promise<string> {
     const home = join(this.installed, id, basename(staged.path));
     await mkdir(dirname(home), { recursive: true });
+    // Keep the previous version eligible for startup if the process stops before
+    // Chromium accepts the new version and starts its background worker.
+    writePrivateFile(join(dirname(home), pendingName(home)), '');
     await rm(home, REMOVAL);
     await rename(staged.path, home);
     return home;
   }
 
+  async activate(browsing: Session, id: string, home: string): Promise<Extension> {
+    const loaded = await loadStoreExtension(browsing, id, home);
+    try {
+      await unlink(join(dirname(home), pendingName(home)));
+    } catch (error) {
+      browsing.extensions.removeExtension(id);
+      throw error;
+    }
+    return loaded;
+  }
+
   async remove(id: string, unload: () => void): Promise<void> {
     if (!EXTENSION_ID.test(id)) throw new Error('That is not an extension.');
-    await mkdir(this.staging, { recursive: true, mode: 0o700 });
-    const retired = await mkdtemp(join(this.staging, 'removed-'));
+    const retired = await this.retirementFolder();
     const paths = [join(this.installed, id), ...(this.legacyPaths.get(id) ?? [])];
+    const moved = new Map<string, string>();
     // Each rename removes a package from startup discovery in one filesystem operation.
     // Keep the extension visible until every installed copy is out of that directory.
-    for (const [index, path] of paths.entries()) {
-      try {
-        await rename(path, join(retired, String(index)));
-      } catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+    try {
+      for (const [index, path] of paths.entries()) {
+        const target = join(retired, String(index));
+        try {
+          await rename(path, target);
+          moved.set(path, target);
+        } catch (error) {
+          if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+        }
       }
+      unload();
+    } catch (error) {
+      for (const [path, target] of moved) await rename(target, path);
+      throw error;
     }
     this.legacyPaths.delete(id);
-    unload();
     // Startup clears staging if the OS still has a retired file open.
     await rm(retired, REMOVAL).catch(() => undefined);
   }
 
   async discard(home: string): Promise<void> {
     if (dirname(dirname(home)) !== this.installed) throw new Error('That folder does not hold an extension.');
-    await rm(home, REMOVAL);
+    // A locked file must not leave a partially deleted version in startup discovery.
+    const retired = await this.retirementFolder();
+    await rename(home, join(retired, 'version'));
+    await rm(join(dirname(home), pendingName(home)), { force: true });
+    await rm(retired, REMOVAL).catch(() => undefined);
     await rmdir(dirname(home)).catch(() => undefined);
+  }
+
+  private async retirementFolder(): Promise<string> {
+    await mkdir(this.staging, { recursive: true, mode: 0o700 });
+    return mkdtemp(join(this.staging, 'removed-'));
   }
 }

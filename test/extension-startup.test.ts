@@ -64,9 +64,23 @@ void test('startup awaits the latest installed extension and its worker, and sur
     };
     assert.deepEqual(effective.permissions, ['storage']);
     assert.deepEqual(effective.optional_permissions, ['tabs']);
+    const staged = { id, name: 'Reader', path: join(root, 'download', '2_0'), manifest: { ...manifest, version: '2' } };
+    const stageUpdate = async (): Promise<string> => {
+      await mkdir(staged.path, { recursive: true });
+      await writeFile(join(staged.path, 'manifest.json'), JSON.stringify(staged.manifest));
+      return packages.adopt(id, staged);
+    };
+    const updated = await stageUpdate();
+    // An interrupted adoption leaves the last activated version selected at restart.
+    await new ExtensionPackages(root).loadInstalled(session);
+    assert.deepEqual(sources, [join(location, '1.10_0'), join(location, '1.10_0')]);
+    assert.deepEqual((await readdir(location)).sort(), ['1.10_0', '1.2_0']);
     await writeFile(join(location, '1.10_0', 'manifest.json'), '{}');
     await assert.rejects(packages.loadInstalled(session), /could not be read/);
-    assert.equal(sources.length, 1);
+    await writeFile(join(location, '1.10_0', 'manifest.json'), JSON.stringify({ ...manifest, version: '1.10' }));
+    await packages.activate(session, id, await stageUpdate());
+    await new ExtensionPackages(root).loadInstalled(session);
+    assert.deepEqual(sources.slice(2), [updated, updated]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -109,6 +123,40 @@ void test('an update that fails to load restores the previously installed versio
     await assert.rejects(updates.update(id), /Fixture load error/);
     assert.equal(loaded, current);
     assert.deepEqual(await readdir(join(packages.installed, id)), ['1_0']);
+    await mkdir(staged.path, { recursive: true });
+    await writeFile(join(staged.path, 'manifest.json'), JSON.stringify(staged.manifest));
+    t.mock.method(packages, 'discard', () => Promise.reject(new Error('Fixture filesystem error.')));
+    await assert.rejects(updates.update(id), /Fixture filesystem error/);
+    assert.equal(loaded, current);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+void test('a store reply arriving after removal cannot stage an update or request approval', async (t) => {
+  const id = 'a'.repeat(32);
+  const root = await mkdtemp(join(tmpdir(), 'keela-extension-overlap-'));
+  const packages = new ExtensionPackages(root);
+  const current = { id, version: '1', path: join(packages.installed, id, '1_0'), manifest: {} };
+  let loaded: typeof current | null = current;
+  const session = { extensions: { getExtension: () => loaded } } as unknown as Session;
+  const updates = new ExtensionUpdates(session, packages, () => undefined);
+  let reply: (value: Response) => void = () => assert.fail('The store update was never requested.');
+  t.mock.method(globalThis, 'fetch', () => new Promise<Response>((resolve) => (reply = resolve)));
+  const stage = t.mock.method(packages, 'staged', () => assert.fail('Unexpected download after removal.'));
+  try {
+    await mkdir(current.path, { recursive: true });
+    const checking = updates.update(id);
+    await packages.exclusively(id, () =>
+      packages.remove(id, () => {
+        loaded = null;
+      }),
+    );
+    reply(new Response(`<app appid="${id}"><updatecheck status="ok" version="2"/></app>`));
+    await checking;
+    assert.equal(stage.mock.callCount(), 0);
+    assert.equal(updates.needsApproval(id), false);
+    assert.deepEqual(await readdir(packages.installed), []);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -155,6 +203,14 @@ void test('removal retires every recognized copy before unloading and preserves 
     assert.equal(unloaded, false);
     assert.deepEqual(await readdir(canonical), ['2']);
     await rm(staging);
+    await assert.rejects(
+      packages.remove(id, () => {
+        throw new Error('Fixture unload failed.');
+      }),
+      /Fixture unload failed/,
+    );
+    assert.deepEqual(await readdir(canonical), ['2']);
+    assert.deepEqual((await readdir(legacy)).sort(), ['1', 'unrelated']);
     await packages.remove(id, () => {
       unloaded = true;
     });
