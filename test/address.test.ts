@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isAgentAddress, resolveAddress } from '../src/shared/address';
+import { isAgentAddress, resolveAddress, searchAddress } from '../src/shared/address';
 
 const search = (text: string): string => 'https://www.google.com/search?q=' + encodeURIComponent(text);
 
@@ -21,11 +21,13 @@ void test('opens what looks like an address', () => {
   assert.equal(resolveAddress('https://bad host/private'), undefined);
 });
 
-void test('uses plain http for this computer and for numbered hosts', () => {
+void test('uses plain http for loopback and https for other numbered hosts', () => {
   assert.equal(resolveAddress('localhost'), 'http://localhost/');
   assert.equal(resolveAddress('localhost:5173/app'), 'http://localhost:5173/app');
   assert.equal(resolveAddress('127.0.0.1:8080'), 'http://127.0.0.1:8080/');
   assert.equal(resolveAddress('[::1]:9000/x'), 'http://[::1]:9000/x');
+  assert.equal(resolveAddress('192.0.2.1/status'), 'https://192.0.2.1/status');
+  assert.equal(resolveAddress('[2001:db8::1]/status'), 'https://[2001:db8::1]/status');
 });
 
 void test('searches for everything else', () => {
@@ -34,11 +36,12 @@ void test('searches for everything else', () => {
   assert.equal(resolveAddress('how tall is k2'), search('how tall is k2'));
   assert.equal(resolveAddress('keela'), search('keela'));
   assert.equal(resolveAddress('example.com is down'), search('example.com is down'));
-  assert.equal(resolveAddress('javascript:alert(1)'), search('javascript:alert(1)'));
-  assert.equal(resolveAddress('data:text/html,<p>'), search('data:text/html,<p>'));
-  assert.equal(resolveAddress('999.999.999.999:99999'), search('999.999.999.999:99999'));
+  assert.equal(resolveAddress('mailto:me@example.org'), undefined);
+  assert.equal(resolveAddress('data:text/plain,a sample note'), undefined);
+  assert.equal(resolveAddress('999.999.999.999:99999'), undefined);
   assert.equal(resolveAddress('http://'), undefined);
-  assert.equal(resolveAddress('devbox:99999'), search('devbox:99999'));
+  assert.equal(resolveAddress('devbox:99999'), undefined);
+  assert.equal(searchAddress('example.org'), search('example.org'));
 });
 
 void test('limits inspectable agent documents to web pages and the empty page', () => {

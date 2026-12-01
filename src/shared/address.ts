@@ -1,7 +1,8 @@
 const SEARCH = 'https://www.google.com/search?q=';
 const SCHEME = /^([a-z][a-z0-9+.-]*):/i;
 const HOST_WITH_PORT = /^[^\s/:]+:\d{1,5}(?:[/?#]|$)/;
-const LOCAL_HOST = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])(?::\d{1,5})?(?:[/?#]|$)/i;
+const NUMERIC_HOST = /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])(?::\d{1,5})?(?:[/?#]|$)/i;
+const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d{1,5})?(?:[/?#]|$)/i;
 const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?(?:[/?#]|$)/i;
 const TYPED_SCHEMES = new Set(['http', 'https', 'file', 'about']);
 
@@ -19,14 +20,18 @@ export function isAgentAddress(input: string): boolean {
   return url !== null && (url.protocol === 'https:' || url.protocol === 'http:' || url.href === 'about:blank');
 }
 
+export const searchAddress = (text: string): string => SEARCH + encodeURIComponent(text);
+
 export function resolveAddress(input: string): string | undefined {
   const text = input.trim();
   if (text === '') return undefined;
   const scheme = SCHEME.exec(text)?.[1]?.toLowerCase();
   if (scheme !== undefined && TYPED_SCHEMES.has(scheme)) return parsed(text);
-  const search = SEARCH + encodeURIComponent(text);
-  if (/\s/.test(text)) return search;
-  if (LOCAL_HOST.test(text)) return parsed('http://' + text) ?? search;
-  if (HOST_WITH_PORT.test(text) || DOMAIN.test(text)) return parsed('https://' + text) ?? search;
-  return search;
+  if (!/\s/.test(text)) {
+    if (LOOPBACK.test(text)) return parsed('http://' + text);
+    if (HOST_WITH_PORT.test(text) || DOMAIN.test(text) || NUMERIC_HOST.test(text)) return parsed('https://' + text);
+  }
+  // Unsupported URIs and their embedded data must stay local.
+  if (scheme !== undefined) return undefined;
+  return searchAddress(text);
 }
