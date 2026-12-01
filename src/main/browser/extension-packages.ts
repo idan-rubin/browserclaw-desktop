@@ -54,15 +54,20 @@ function downloadStorePackage(id: string, home: string): Promise<string> {
     const worker = utilityProcess.fork(require.resolve('./store-package'), [id, home, process.versions.chrome], {
       serviceName: 'Extension download',
     });
+    const deadline = setTimeout(() => {
+      worker.kill();
+    }, 150_000).unref();
     worker.once('message', (reply: { path?: string; error?: string }) => {
       if (reply.path === undefined) reject(new Error(reply.error ?? 'Could not verify the extension.'));
       else resolve(reply.path);
       worker.kill();
     });
     worker.once('exit', () => {
+      clearTimeout(deadline);
       reject(new Error('The extension download stopped.'));
     });
     worker.once('error', () => {
+      clearTimeout(deadline);
       reject(new Error('The extension download process failed.'));
     });
   });

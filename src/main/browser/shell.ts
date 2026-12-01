@@ -247,7 +247,7 @@ export class BrowserShell {
         pageMenu: (contents, params) => this.extensions.menuItems(contents, params),
         opensInBackground: process.env.BROWSERCLAW_KEELA_TEST === '1',
         openAgents: () => {
-          this.openAgents();
+          this.openAgents(window);
         },
         takeControl: () => {
           this.agent?.takeControl();
@@ -321,9 +321,9 @@ export class BrowserShell {
     }
   }
 
-  openAgents(): void {
-    const window = this.mine() ?? this.open();
-    window.openAgents();
+  openAgents(source = this.current()): void {
+    const window = source !== undefined && !source.agent ? source : (this.mine() ?? this.open());
+    window.openAgents(window === source);
     window.focus();
   }
 

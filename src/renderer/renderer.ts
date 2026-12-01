@@ -50,10 +50,12 @@ function initCodexSharing(): void {
   const status = element('sharing-status', HTMLParagraphElement);
   const error = element('sharing-error', HTMLParagraphElement);
   let sharing = false;
+  const suggested = new URLSearchParams(location.search).get('page') ?? '';
   let pending = false;
   let revision = 0;
 
   function render(state: CodexSharingState): void {
+    if (sharing && !state.sharing) url.value = suggested;
     sharing = state.sharing;
     url.readOnly = sharing;
     if (sharing && state.url !== undefined) url.value = state.url;
@@ -128,7 +130,7 @@ function initCodexSharing(): void {
     event.preventDefault();
     if (!sharing && previewId === undefined) void changeSharing('preview');
   });
-  url.value = new URLSearchParams(location.search).get('page') ?? '';
+  url.value = suggested;
   url.addEventListener('input', discardPreview);
   discard.addEventListener('click', discardPreview);
   approve.addEventListener('click', () => void changeSharing('approve'));

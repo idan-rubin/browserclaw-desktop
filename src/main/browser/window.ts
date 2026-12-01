@@ -128,6 +128,7 @@ export class KeelaWindow {
   private readonly opened = new Set<(targetId: string, openedByPage: WebContents | undefined) => void>();
   private readonly retired = new Set<(targetId: string) => void>();
   private active: Tab | undefined;
+  private agentsSourceTab: number | undefined;
   private privateSignIn = false;
   private sequence = 0;
   private shows = 0;
@@ -509,9 +510,23 @@ export class KeelaWindow {
     if (active !== undefined) this.select(active, false);
   }
 
-  openAgents(): void {
+  openAgents(fromThisWindow: boolean): void {
     const existing = this.tabs.find((tab) => tab.kind === 'agents');
+    const fresh = fromThisWindow ? this.active : undefined;
+    if (existing !== undefined && fresh === existing) {
+      this.select(existing);
+      return;
+    }
+    const page =
+      fresh?.kind === 'web' && !fresh.omitFromRecords && fresh.failed === undefined ? this.committed(fresh) : '';
+    const settings = ownPage(AGENTS_PAGE, shareable(page) ? { page } : {});
+    const sameSource = this.agentsSourceTab === fresh?.id;
+    this.agentsSourceTab = fresh?.id;
     if (existing !== undefined) {
+      const contents = existing.view.webContents;
+      if (!sameSource || contents.getURL() !== settings) {
+        void contents.loadURL(settings).catch(() => undefined);
+      }
       this.select(existing);
       return;
     }
@@ -529,11 +544,9 @@ export class KeelaWindow {
     contents.on('will-navigate', (event) => {
       event.preventDefault();
     });
-    const fresh = this.active;
-    const page = fresh?.kind === 'web' ? this.committed(fresh) : '';
     this.adopt(view, 'agents', {});
     if (fresh?.kind === 'web' && page.startsWith(NEW_TAB_URL)) this.closeTab(fresh, false);
-    void contents.loadURL(ownPage(AGENTS_PAGE, shareable(page) ? { page } : {}));
+    void contents.loadURL(settings).catch(() => undefined);
   }
 
   focusAddress(): void {

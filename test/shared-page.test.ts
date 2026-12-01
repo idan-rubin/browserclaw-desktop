@@ -33,8 +33,11 @@ void test('revoking during background tab creation closes only the new tab and s
       return Promise.resolve();
     },
   }) as unknown as PageHost;
-  const reader = new SharedPageReader(() => Promise.resolve(browser));
-  await reader.enable('https://example.com/inbox');
+  const reader = new SharedPageReader((address) => {
+    assert.equal(address, 'https://example.com/inbox#today');
+    return Promise.resolve(browser);
+  });
+  await reader.enable('https://EXAMPLE.com:443/inbox#today');
   const read = reader.read();
   const stopped = reader.disable();
   assert.equal(reader.enabled, false);

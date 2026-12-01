@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { BaseWindow, WebContentsView } from 'electron';
 import type { WebContents } from 'electron';
+import { CHANGED_PAGE } from '../shared-page';
 import type { PageHost, PageLink } from '../shared-page';
 import { PARTITION } from './window';
 
@@ -45,6 +46,11 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
   private readonly views = new Map<string, WebContentsView>();
   private host: BaseWindow | undefined;
   private open = true;
+  private blocked = false;
+
+  constructor(private readonly address: string) {
+    super();
+  }
 
   isConnected(): boolean {
     return this.open;
@@ -107,6 +113,14 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
     view.setBounds(VIEWPORT);
     const contents = view.webContents;
     background.add(contents);
+    const guard = (event: { isMainFrame: boolean; url: string; preventDefault(): void }): void => {
+      if (event.isMainFrame && event.url !== this.address) {
+        this.blocked = true;
+        event.preventDefault();
+      }
+    };
+    contents.on('will-navigate', guard);
+    contents.on('will-redirect', guard);
     contents.setAudioMuted(true);
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     const id = randomUUID();
@@ -116,12 +130,37 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
   }
 
   private async attach(id: string | undefined): Promise<string> {
-    const inspector = this.page(id).debugger;
+    const contents = this.page(id);
+    const inspector = contents.debugger;
     inspector.attach('1.3');
+    const { frameTree } = (await inspector.sendCommand('Page.getFrameTree')) as {
+      frameTree: { frame: { id: string } };
+    };
+    const topFrame = frameTree.frame.id;
+    if (!topFrame) throw new Error('keela could not identify the preview frame.');
+    // HTTP never sends a fragment. The navigation and extraction checks still compare the entire document address.
+    const requestAddress = this.address.split('#', 1)[0];
     inspector.on('message', (_event, method: string, params: unknown) => {
+      if (method === 'Fetch.requestPaused') {
+        const { requestId, frameId, request } = params as {
+          requestId: string;
+          frameId: string;
+          request: { url: string };
+        };
+        const allow = !!frameId && (frameId !== topFrame || request.url.split('#', 1)[0] === requestAddress);
+        if (!allow) this.blocked = true;
+        const decision = allow
+          ? inspector.sendCommand('Fetch.continueRequest', { requestId })
+          : inspector.sendCommand('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+        void decision.catch(() => {
+          if (!contents.isDestroyed()) contents.close();
+        });
+        return;
+      }
       if (!method.startsWith('Page.')) return;
       this.emit(MESSAGE, { sessionId: id, message: JSON.stringify({ method, params }) });
     });
+    await inspector.sendCommand('Fetch.enable', { patterns: [{ resourceType: 'Document', requestStage: 'Request' }] });
     await inspector.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: NO_DIALOGS });
     return id ?? '';
   }
@@ -129,9 +168,10 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
   private forward(id: string | undefined, message = ''): void {
     const { id: sequence, method, params } = JSON.parse(message) as Command;
     const reply = (outcome: object): void => {
-      this.emit(MESSAGE, { sessionId: id, message: JSON.stringify({ id: sequence, ...outcome }) });
+      const result = this.blocked ? { error: { message: CHANGED_PAGE } } : outcome;
+      this.emit(MESSAGE, { sessionId: id, message: JSON.stringify({ id: sequence, ...result }) });
     };
-    if (!READER_COMMANDS.has(method)) {
+    if (this.blocked || !READER_COMMANDS.has(method)) {
       reply({ error: { message: `keela's page reader does not send ${method}.` } });
       return;
     }

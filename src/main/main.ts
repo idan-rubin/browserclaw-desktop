@@ -101,7 +101,10 @@ if (!app.requestSingleInstanceLock()) {
     showMenu();
 
     const pageBridge = new CodexBridge(userData, 'page');
-    const cleanups = [registerCodexSharing(pageBridge, () => Promise.resolve(new BackgroundPages())), agent.finish];
+    const cleanups = [
+      registerCodexSharing(pageBridge, (address) => Promise.resolve(new BackgroundPages(address))),
+      agent.finish,
+    ];
     app.once('will-quit', (event) => {
       const pending = cleanups.map((cleanup) => cleanup()).filter((work) => work !== undefined);
       if (pending.length === 0) return;

@@ -21,7 +21,7 @@ function setupCommand(userData: string): string {
 // Returns the work to finish before quitting, if there is any.
 export function registerCodexSharing(
   bridge: CodexBridge,
-  pages: () => Promise<PageHost>,
+  pages: (address: string) => Promise<PageHost>,
 ): () => Promise<void> | undefined {
   const userData = app.getPath('userData');
   const reader = new SharedPageReader(pages);
