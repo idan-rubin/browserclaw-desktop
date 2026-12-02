@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -6,7 +7,7 @@ import { WebSocket } from 'ws';
 import { AgentGateway, USER_HAS_CONTROL } from '../src/main/agent-gateway';
 import type { AgentEndpoint } from '../src/main/agent-gateway';
 import { eventually } from './eventually';
-import { fakeChrome, handshake, openSocket, request } from './fake-chrome';
+import { fakeChrome, gatewayCertificates, handshake, openSocket, request } from './fake-chrome';
 import type { FakeChrome } from './fake-chrome';
 
 const BROWSER_PATH = '/devtools/browser/browserclaw';
@@ -22,11 +23,13 @@ async function fixture(t: TestContext): Promise<Fixture> {
   const chrome = await fakeChrome();
   const changes: boolean[] = [];
   const gateway = new AgentGateway(chrome.transport, () => changes.push(gateway.connected));
+  const { endpoint, token, certificate } = await gateway.start();
+  gatewayCertificates.set(endpoint, certificate);
   t.after(async () => {
+    gatewayCertificates.delete(endpoint);
     await gateway.stop();
     await chrome.close();
   });
-  const { endpoint, token } = await gateway.start();
   return { chrome, gateway, endpoint, token, authorized: { authorization: 'Bearer ' + token }, changes };
 }
 
@@ -45,8 +48,9 @@ function eventGate(): { wait: Promise<void>; release(): void } {
 }
 
 async function connect(endpoint: string, path: string, token: string): Promise<WebSocket> {
-  const socket = new WebSocket(endpoint.replace('http:', 'ws:') + path, {
+  const socket = new WebSocket(endpoint.replace('https:', 'wss:') + path, {
     headers: { Authorization: 'Bearer ' + token },
+    ca: gatewayCertificates.get(endpoint),
   });
   await once(socket, 'open', { signal: AbortSignal.timeout(5000) });
   return socket;
@@ -61,12 +65,12 @@ async function sendCommand(socket: WebSocket, id: number, method: string): Promi
 
 void test('discovery answers only the token holder on the local address', async (t) => {
   const { endpoint, token, authorized } = await fixture(t);
-  assert.match(endpoint, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.match(endpoint, /^https:\/\/127\.0\.0\.1:\d+$/);
   assert.match(token, /^[a-f0-9]{64}$/);
   assert.equal((await request(endpoint, '/json/version', {})).status, 403);
   assert.equal((await request(endpoint, '/json/version', { authorization: 'Bearer ' + '0'.repeat(64) })).status, 403);
   assert.equal((await request(endpoint, '/json/version', { authorization: token })).status, 403);
-  assert.equal((await request(endpoint, '/json/version', { ...authorized, host: 'localhost' })).status, 403);
+  assert.equal((await request(endpoint, '/json/version', { ...authorized, host: '127.0.0.1:1' })).status, 403);
   assert.equal(
     (await request(endpoint, '/json/version', { ...authorized, origin: 'https://example.org' })).status,
     403,
@@ -81,9 +85,25 @@ void test('discovery answers only the token holder on the local address', async 
   assert.equal((await request(endpoint, '/json/version', authorized)).status, 200);
 });
 
+void test('a fresh gateway requires its own TLS certificate for discovery and WebSocket connections', async (t) => {
+  const first = await fixture(t);
+  const second = await fixture(t);
+  const certificate = gatewayCertificates.get(first.endpoint);
+  assert.ok(certificate !== undefined);
+  const leaf = new X509Certificate(certificate);
+  assert.equal(leaf.ca, false);
+  assert.equal(leaf.checkIP('127.0.0.1'), '127.0.0.1');
+  await assert.rejects(request(second.endpoint, '/json/version', second.authorized, 'GET', certificate), {
+    code: 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  });
+  const socket = new WebSocket(second.endpoint.replace('https:', 'wss:') + BROWSER_PATH, { ca: certificate });
+  await assert.rejects(once(socket, 'open'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' });
+  assert.equal(second.chrome.active.size, 0);
+});
+
 void test('discovery advertises the private Chrome through the gateway', async (t) => {
   const { endpoint, authorized } = await fixture(t);
-  const socketBase = endpoint.replace('http:', 'ws:');
+  const socketBase = endpoint.replace('https:', 'wss:');
   for (const path of ['/json/version', '/json/version/']) {
     const version = await request(endpoint, path, authorized);
     assert.equal(version.status, 200);
@@ -195,7 +215,7 @@ void test('a socket requires the token, a supported path and a valid handshake',
     assert.ok(refused.status.startsWith('HTTP/1.1 ' + String(code)), refused.status);
     await refused.closed;
   }
-  assert.equal(chrome.active.size, 0);
+  await eventually(() => chrome.active.size === 0, 'rejected handshakes release all sessions');
 });
 
 void test('taking control drops every session and handback grants only the newly published token', async (t) => {

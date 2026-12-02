@@ -128,10 +128,11 @@ async function browserControl(dir: string, path: string, timeoutMs: number): Pro
 }
 
 function connectInstructions(dir: string, introduction: string): string {
+  const certificate = join(dir, 'agent-browser.pem').replaceAll("'", "'\\''");
   return [
     introduction,
     '',
-    'Use Node.js 22 or later with npm. Run npm install browserclaw in the script’s project, then use this in an .mjs file.',
+    'Use Node.js 22 or later with npm. Run npm install browserclaw in the script’s project and save this as agent.mjs.',
     '',
     "import { readFileSync } from 'node:fs';",
     "import { BrowserClaw } from 'browserclaw';",
@@ -142,6 +143,7 @@ function connectInstructions(dir: string, introduction: string): string {
     'const { snapshot } = await page.snapshot(); // then page.click(ref), page.type(ref, text), page.goto(url)',
     'await browser.stop(); // disconnects; the window stays open',
     '',
+    `For each new agent window, start a fresh Node process with NODE_EXTRA_CA_CERTS='${certificate}' node agent.mjs.`,
     'Read the token inside the script and keep it out of your messages. The endpoint is on 127.0.0.1, so the script needs local network access.',
     'If a call fails because the connection closed, call browser_status again. The person may have taken control.',
   ].join('\n');

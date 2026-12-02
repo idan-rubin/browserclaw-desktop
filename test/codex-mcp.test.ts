@@ -213,6 +213,7 @@ void test('browser_status tells Codex how to connect, or who has control', async
   assert.equal(open.isError, false);
   assert.match(instructions, /^The agent browser is open and yours to use\./);
   assert.ok(instructions.includes(`readFileSync(${JSON.stringify(join(dir, 'agent-browser.json'))}, 'utf8')`));
+  assert.ok(instructions.includes(`NODE_EXTRA_CA_CERTS='${join(dir, 'agent-browser.pem')}' node agent.mjs`));
   assert.ok(instructions.includes('await BrowserClaw.connect(endpoint, { authToken: token })'));
   assert.ok(instructions.includes('keep it out of your messages'));
   assert.ok(instructions.includes('Node.js 22 or later with npm'));

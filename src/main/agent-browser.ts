@@ -26,6 +26,7 @@ interface Running {
 
 export class AgentBrowser {
   private readonly connectionFile: string;
+  private readonly certificateFile: string;
   private readonly waiting = new Set<() => void>();
   private running: Running | undefined;
   private handback: Promise<void> | undefined;
@@ -39,6 +40,7 @@ export class AgentBrowser {
     private readonly onChange: (state: AgentBrowserState) => void,
   ) {
     this.connectionFile = join(userData, 'agent-browser.json');
+    this.certificateFile = join(userData, 'agent-browser.pem');
   }
 
   get busy(): boolean {
@@ -146,9 +148,10 @@ export class AgentBrowser {
     });
     try {
       chrome.beginPrivateSignIn();
-      await gateway.start();
+      const { certificate } = await gateway.start();
       gateway.lock();
       rmSync(this.connectionFile, { force: true });
+      writePrivateFile(this.certificateFile, certificate);
     } catch (error) {
       await this.stopServices(gateway, chrome);
       throw error;
@@ -167,6 +170,7 @@ export class AgentBrowser {
     this.running = undefined;
     try {
       rmSync(this.connectionFile, { force: true });
+      rmSync(this.certificateFile, { force: true });
     } finally {
       try {
         await this.stopServices(running.gateway, running.chrome);

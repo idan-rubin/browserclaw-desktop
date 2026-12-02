@@ -1,7 +1,9 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { createServer } from 'node:http';
-import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createServer } from 'node:https';
+import type { Server } from 'node:https';
 import type { Duplex } from 'node:stream';
+import { generate } from 'selfsigned';
 import { WebSocket, WebSocketServer } from 'ws';
 import { MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
 import type { ChromeSession, ChromeTransport } from './chrome-transport';
@@ -52,11 +54,24 @@ export class AgentGateway {
     return false;
   }
 
-  async start(): Promise<AgentEndpoint> {
+  async start(): Promise<AgentEndpoint & { certificate: string }> {
     if (this.server !== undefined) throw new Error('The agent connection is already open.');
-    const server = createServer({ maxHeaderSize: 4096, headersTimeout: 5000, requestTimeout: 5000 }, (req, res) => {
-      void this.serve(req, res);
+    const { cert, private: key } = await generate([{ name: 'commonName', value: '127.0.0.1' }], {
+      keyType: 'ec',
+      algorithm: 'sha256',
+      extensions: [
+        { name: 'basicConstraints', cA: false, critical: true },
+        { name: 'keyUsage', digitalSignature: true, critical: true },
+        { name: 'extKeyUsage', serverAuth: true },
+        { name: 'subjectAltName', altNames: [{ type: 7, ip: '127.0.0.1' }] },
+      ],
     });
+    const server = createServer(
+      { cert, key, handshakeTimeout: 5000, maxHeaderSize: 4096, headersTimeout: 5000, requestTimeout: 5000 },
+      (req, res) => {
+        void this.serve(req, res);
+      },
+    );
     server.maxConnections = 32;
     server.on('upgrade', (req, socket, head) => {
       void this.upgrade(req, socket, head);
@@ -78,11 +93,11 @@ export class AgentGateway {
     this.locked = false;
     const endpoint = this.nextEndpoint();
     this.authorization = Buffer.from('Bearer ' + endpoint.token);
-    return endpoint;
+    return { ...endpoint, certificate: cert };
   }
 
   nextEndpoint(): AgentEndpoint {
-    return { endpoint: 'http://' + this.host, token: randomBytes(32).toString('hex') };
+    return { endpoint: 'https://' + this.host, token: randomBytes(32).toString('hex') };
   }
 
   async stop(): Promise<void> {
@@ -177,7 +192,7 @@ export class AgentGateway {
       'Protocol-Version': info.protocolVersion,
       'User-Agent': info.userAgent,
       'V8-Version': info.jsVersion,
-      webSocketDebuggerUrl: 'ws://' + this.host + BROWSER_PATH,
+      webSocketDebuggerUrl: 'wss://' + this.host + BROWSER_PATH,
     };
   }
 
@@ -192,7 +207,7 @@ export class AgentGateway {
         type: target.type,
         title: target.title,
         url: target.url,
-        webSocketDebuggerUrl: 'ws://' + this.host + '/devtools/page/' + target.targetId,
+        webSocketDebuggerUrl: 'wss://' + this.host + '/devtools/page/' + target.targetId,
       };
     });
   }

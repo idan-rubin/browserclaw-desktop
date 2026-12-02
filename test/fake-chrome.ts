@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
-import { connect } from 'node:net';
+import { request as httpsRequest } from 'node:https';
+import { connect } from 'node:tls';
 import type { Socket } from 'node:net';
 import type { ChromeSession, ChromeTransport } from '../src/main/chrome-transport';
+
+export const gatewayCertificates = new Map<string, string>();
 
 export interface FakeChrome {
   transport: ChromeTransport;
@@ -74,10 +77,12 @@ export function request(
   path: string,
   headers: Record<string, string>,
   method = 'GET',
+  ca = gatewayCertificates.get(endpoint),
 ): Promise<{ status: number | undefined; body: string }> {
-  const { hostname, port } = new URL(endpoint);
+  const { hostname, port, protocol } = new URL(endpoint);
+  const send = protocol === 'https:' ? httpsRequest : httpRequest;
   return new Promise((resolve, reject) => {
-    httpRequest({ hostname, port, path, headers, method, agent: false }, (response) => {
+    send({ hostname, port, path, headers, method, agent: false, ca }, (response) => {
       const parts: Buffer[] = [];
       response.on('data', (chunk: Buffer) => parts.push(chunk));
       response.once('error', reject);
@@ -99,7 +104,7 @@ export interface RawSocket {
 // Use an HTTP upgrade directly for assertions about the status code and rejected handshakes.
 export function openSocket(endpoint: string, path: string, headers: Record<string, string>): Promise<RawSocket> {
   const { hostname, port, host } = new URL(endpoint);
-  const socket = connect({ host: hostname, port: Number(port) });
+  const socket = connect({ host: hostname, port: Number(port), ca: gatewayCertificates.get(endpoint) });
   const fields = { Host: host, Upgrade: 'websocket', Connection: 'Upgrade', ...headers };
   const lines = Object.entries(fields).map(([name, value]) => name + ': ' + value);
   socket.write(['GET ' + path + ' HTTP/1.1', ...lines, '', ''].join('\r\n'));
