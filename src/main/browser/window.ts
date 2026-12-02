@@ -8,7 +8,7 @@ import type {
   WindowOpenHandlerResponse,
 } from 'electron';
 import { join } from 'node:path';
-import { displayAddress, isAgentAddress, redactUrlText, resolveAddress, searchAddress } from '../../shared/address';
+import { displayAddress, isAgentAddress, redactUrlText, resolveAddress } from '../../shared/address';
 import type { AgentBrowserState, FindState, TabState, WindowCommand, WindowFrame, WindowState } from '../../shared/api';
 import type { Library, Visit } from '../library';
 import { restorable } from '../session-store';
@@ -999,13 +999,10 @@ export class BrowserclawWindow {
       items.push(openInTab('Open Image in New Tab', params.srcURL), copy('Copy Image Address', params.srcURL));
     }
     if (items.length > 0) items.push({ type: 'separator' });
-    const selection = params.selectionText.trim();
     if (params.isEditable) {
       items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' });
-    } else if (selection !== '') {
+    } else if (params.selectionText.trim() !== '') {
       items.push({ role: 'copy' });
-      const shown = selection.length > 30 ? selection.slice(0, 30) + '…' : selection;
-      items.push(openInTab(`Search Google for “${shown}”`, searchAddress(selection)));
     } else {
       items.push(
         {

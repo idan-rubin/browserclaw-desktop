@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { displayAddress, isAgentAddress, redactUrlText, resolveAddress } from '../src/shared/address';
 
-const search = (text: string): string => 'https://www.google.com/search?q=' + encodeURIComponent(text);
-
 void test('opens what looks like an address', () => {
   assert.equal(resolveAddress('example.com'), 'https://example.com/');
   assert.equal(resolveAddress('  example.com/a?b=c#d  '), 'https://example.com/a?b=c#d');
@@ -18,6 +16,8 @@ void test('opens what looks like an address', () => {
     'https://example.com/team%20report?key=private#section',
   );
   assert.equal(resolveAddress('file:///tmp/team report.html'), 'file:///tmp/team%20report.html');
+  assert.equal(resolveAddress('/tmp/100% ready #1?.html'), 'file:///tmp/100%25%20ready%20%231%3F.html');
+  assert.equal(resolveAddress('/tmp/a\\b\tc'), 'file:///tmp/a%5Cb%09c');
   assert.equal(resolveAddress('https://bad host/private'), undefined);
 });
 
@@ -44,23 +44,24 @@ void test('uses plain http for this computer and the local network, and https fo
   assert.equal(resolveAddress('[2001:db8::1]/status'), 'https://[2001:db8::1]/status');
 });
 
-void test('searches for everything else', () => {
-  assert.equal(resolveAddress(''), undefined);
-  assert.equal(resolveAddress('   '), undefined);
-  assert.equal(resolveAddress('how tall is k2'), search('how tall is k2'));
-  assert.equal(resolveAddress('browserclaw'), search('browserclaw'));
-  assert.equal(resolveAddress('example.com is down'), search('example.com is down'));
-  for (const question of ['site:example.org', 'javascript: how to sort an array', 'todo: // tidy up']) {
-    assert.equal(resolveAddress(question), search(question), question);
-  }
-  for (const uri of [
+void test('keeps unrecognized input local', () => {
+  for (const input of [
+    '',
+    '   ',
+    'how tall is k2',
+    'browserclaw',
+    'example.com is down',
+    'site:example.org',
+    'javascript: how to sort an array',
+    'todo: // tidy up',
+    '//example.com/private',
     'mailto:me@example.org',
     'data:text/plain,a sample note',
     'javascript:alert(1)',
     'sample://db.example/team report',
     'fixture-user:fixture-secret@db.example',
   ]) {
-    assert.equal(resolveAddress(uri), undefined, uri);
+    assert.equal(resolveAddress(input), undefined, input);
   }
   assert.equal(resolveAddress('999.999.999.999:99999'), undefined);
   assert.equal(resolveAddress('http://'), undefined);

@@ -46,9 +46,17 @@ function draw(tile: Tile): HTMLAnchorElement {
 void bookmarkTiles().then((tiles) => {
   document.getElementById('tiles')?.append(...tiles.map(draw));
 });
-document.getElementById('search')?.addEventListener('submit', (event) => {
+const address = document.getElementById('address') as HTMLInputElement;
+address.addEventListener('input', () => {
+  address.setCustomValidity('');
+});
+address.form?.addEventListener('submit', (event) => {
   event.preventDefault();
-  const query = document.getElementById('query');
-  const url = query instanceof HTMLInputElement ? resolveAddress(query.value) : undefined;
-  if (url !== undefined) location.assign(url);
+  const url = resolveAddress(address.value);
+  if (url === undefined || url.startsWith('file:')) {
+    address.setCustomValidity(url === undefined ? 'Enter a website address.' : 'Open local files in the address bar.');
+    address.reportValidity();
+    return;
+  }
+  location.assign(url);
 });
