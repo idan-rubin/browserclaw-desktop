@@ -99,6 +99,25 @@ void test('personal context menu items match the requested site and target and k
     documentUrlPatterns: ['https://example.test/*'],
   });
   assert.deepEqual(store.buildMenuItems('second', 'action'), [{ label: 'Extension command — Read page' }]);
+  const ownMenu = (owner: string, origin = `chrome-extension://${owner}`, subframe = false) => {
+    const url = `chrome-extension://${owner}/options.html`;
+    const frame = { url, origin, isDestroyed: () => false };
+    return contextMenus.buildMenuItemsForParams(
+      { mainFrame: subframe ? { ...frame } : frame, getURL: () => url } as unknown as WebContents,
+      { pageURL: url, frameURL: url, frame, selectionText } as unknown as ContextMenuParams,
+    );
+  };
+  register(contextMenus, 'second', { id: 'manage', title: 'Manage' });
+  assert.deepEqual(
+    ownMenu('first').map((item) => item.label),
+    ['Always'],
+  );
+  assert.deepEqual(
+    ownMenu('second').map((item) => item.label),
+    ['Manage'],
+  );
+  assert.deepEqual(ownMenu('first', 'chrome-extension://second'), []);
+  assert.deepEqual(ownMenu('first', 'chrome-extension://first', true), []);
 });
 
 void test('menu admission bounds each owner, allows normal nested commands and frees capacity on removal', () => {

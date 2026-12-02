@@ -202,9 +202,23 @@ export function protectMenuRendering(instance: unknown): void {
   };
   const build = sdk.buildMenuItemsForParams;
   sdk.buildMenuItemsForParams = (contents, params) => {
-    if (!isWeb(params.pageURL)) return [];
     let document = menuAddress(params.frameURL || params.pageURL);
-    if (!isWeb(document?.href)) {
+    let owners: Iterable<string> = sdk.menus.keys();
+    if (!isWeb(params.pageURL)) {
+      const frame = params.frame;
+      if (
+        document?.protocol !== 'chrome-extension:' ||
+        !frame ||
+        frame.isDestroyed() ||
+        frame !== contents.mainFrame ||
+        frame.origin !== `chrome-extension://${document.hostname}` ||
+        frame.url !== params.pageURL ||
+        contents.getURL() !== params.pageURL ||
+        document.href !== params.pageURL
+      )
+        return [];
+      owners = [document.hostname];
+    } else if (!isWeb(document?.href)) {
       const frame = params.frame;
       if (
         document?.protocol !== 'about:' ||
@@ -225,7 +239,7 @@ export function protectMenuRendering(instance: unknown): void {
     const targetUrl = params.srcURL || params.linkURL;
     const target = targetUrl ? menuAddress(targetUrl) : undefined;
     const result: MenuItem[] = [];
-    for (const id of sdk.menus.keys()) {
+    for (const id of owners) {
       try {
         result.push(...build.call(scoped(id, document, target), contents, params));
       } catch (error) {
