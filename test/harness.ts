@@ -30,20 +30,18 @@ export function close(server: Server): Promise<void> {
   );
 }
 
-// Launches keela from source, or the packaged app named by BROWSERCLAW_KEELA_EXECUTABLE.
-// A preload script runs in the main process before keela starts.
-export function launchKeela(
-  userData: string,
-  env: Record<string, string> = {},
-  preload?: string,
-): Promise<ElectronApplication> {
+// The source launch accepts -r. The macOS E2E package starts its compiled fixture from its test-only entry point.
+export function launchOptions(userData: string, env: Record<string, string> = {}) {
   const packaged = process.env.BROWSERCLAW_KEELA_EXECUTABLE ?? '';
-  return electron.launch({
+  const source =
+    env.KEELA_TEST_PROMPT_ANSWER === undefined
+      ? [root]
+      : ['-r', join(root, 'dist', 'tools', 'test', 'startup-fixture.cjs'), root];
+  return {
     ...(packaged !== '' ? { executablePath: packaged } : {}),
     cwd: root,
     args: [
-      ...(preload === undefined ? [] : ['-r', preload]),
-      ...(packaged !== '' ? [] : [root]),
+      ...(packaged !== '' ? [] : source),
       ...(process.platform === 'linux' ? ['--no-sandbox', '--password-store=basic'] : []),
     ],
     env: {
@@ -54,7 +52,11 @@ export function launchKeela(
       BROWSERCLAW_KEELA_USER_DATA: userData,
       ...env,
     },
-  });
+  };
+}
+
+export function launchKeela(userData: string, env: Record<string, string> = {}): Promise<ElectronApplication> {
+  return electron.launch(launchOptions(userData, env));
 }
 
 export async function pageAt(app: ElectronApplication, path: string): Promise<Page> {

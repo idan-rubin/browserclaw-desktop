@@ -205,6 +205,7 @@ async function verifyClosedReport(app: ElectronApplication, report: number, orig
 }
 
 async function main(): Promise<void> {
+  await checkDamagedExtensionStartup();
   const temp = mkdtempSync(join(tmpdir(), 'browserclaw-codex-'));
   const keelaData = join(temp, 'keela data');
   const codexHome = join(temp, 'codex');
@@ -218,7 +219,6 @@ async function main(): Promise<void> {
   const site = fixture((await listen(destination)) + '/final-report');
   const base = await listen(site.server);
   assert.equal((await fetch(base + '/report', { redirect: 'manual' })).status, 303);
-  await checkDamagedExtensionStartup();
   // The person allowed this site to notify them in an earlier session.
   writeFileSync(join(keelaData, 'permissions.json'), JSON.stringify({ [base]: { notifications: true } }));
   let app: ElectronApplication | undefined;
