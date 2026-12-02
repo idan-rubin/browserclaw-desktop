@@ -34,12 +34,16 @@ function options(overrides: Partial<UpdateOptions> = {}) {
     },
     asked: 0,
     frozen: 0,
+    failureQuits: 0,
     restart: () => {
       state.asked++;
       return Promise.resolve(true);
     },
     beforeRestart: () => {
       state.frozen++;
+    },
+    quitAfterInstallFailure: () => {
+      state.failureQuits++;
     },
     ...overrides,
   };
@@ -84,9 +88,37 @@ void test('saves the session and installs when the person restarts', async () =>
   updater.emit('update-downloaded');
   await Promise.resolve();
   settings.quit();
+  updater.emit('error', new Error('late relaunch error'));
   assert.equal(settings.asked, 1);
   assert.equal(settings.frozen, 1);
   assert.equal(updater.installs, 1);
+  assert.equal(settings.failureQuits, 0);
+});
+
+void test('quits once after a failed install with the session saved', async (t) => {
+  const logged = t.mock.method(console, 'error', () => undefined);
+  const failure = new Error('could not prepare the relaunch');
+  for (const mode of ['event', 'throw']) {
+    const updater = new FakeUpdater();
+    const settings = options();
+    const install = t.mock.method(updater, 'quitAndInstall', () => {
+      assert.equal(settings.frozen, 1);
+      if (mode === 'throw') throw failure;
+    });
+    startUpdates(updater, settings);
+    updater.emit('update-downloaded');
+    await Promise.resolve();
+    if (mode === 'event') {
+      assert.equal(settings.failureQuits, 0);
+      updater.emit('error', failure);
+    }
+    updater.emit('error', failure);
+    updater.emit('update-downloaded');
+    assert.equal(settings.failureQuits, 1);
+    assert.equal(settings.asked, 1);
+    assert.equal(install.mock.callCount(), 1);
+  }
+  assert.equal(logged.mock.callCount(), 2);
 });
 
 void test('stops polling while the prompt is open and after the person picks Later', async (t) => {
@@ -165,8 +197,24 @@ void test('keeps a downloaded update staged if the restart prompt fails', async 
   assert.equal(updater.checks, 1);
   assert.equal(settings.frozen, 0);
   assert.equal(updater.installs, 0);
+  assert.equal(settings.failureQuits, 0);
   assert.deepEqual(logged.mock.calls[0]?.arguments, ['browserclaw could not restart to install the update.', failure]);
   settings.quit();
+});
+
+void test('keeps the app open if saving the session fails before install', async (t) => {
+  t.mock.method(console, 'error', () => undefined);
+  const updater = new FakeUpdater();
+  const settings = options({
+    beforeRestart: () => {
+      throw new Error('could not save the session');
+    },
+  });
+  startUpdates(updater, settings);
+  updater.emit('update-downloaded');
+  await Promise.resolve();
+  assert.equal(updater.installs, 0);
+  assert.equal(settings.failureQuits, 0);
 });
 
 void test('skips update setup when the app quit during startup', () => {

@@ -16,6 +16,7 @@ export interface UpdateOptions {
   shutdown: AbortSignal;
   restart: () => Promise<boolean>;
   beforeRestart: () => void;
+  quitAfterInstallFailure: () => void;
   interval?: number;
 }
 
@@ -24,7 +25,7 @@ export const feedUrl = (platform: string, arch: string, version: string): string
 
 export function startUpdates(updater: Updater, options: UpdateOptions): void {
   if (options.shutdown.aborted) return;
-  let state: 'configuring' | 'active' | 'staged' | 'stopped' = 'configuring';
+  let state: 'configuring' | 'active' | 'staged' | 'installing' | 'stopped' = 'configuring';
   let timer: NodeJS.Timeout | undefined;
 
   function stop(): void {
@@ -39,7 +40,7 @@ export function startUpdates(updater: Updater, options: UpdateOptions): void {
   }
 
   function check(): void {
-    if (state === 'staged' || state === 'stopped') return;
+    if (state !== 'configuring' && state !== 'active') return;
     state = 'active';
     try {
       updater.checkForUpdates();
@@ -49,6 +50,13 @@ export function startUpdates(updater: Updater, options: UpdateOptions): void {
   }
 
   function failed(error: unknown): void {
+    if (state === 'stopped') return;
+    if (state === 'installing') {
+      stop();
+      console.error('browserclaw could not restart to install the update.', error);
+      options.quitAfterInstallFailure();
+      return;
+    }
     console.error('browserclaw could not check for updates.', error);
     if (state === 'configuring') stop();
     else schedule();
@@ -58,9 +66,15 @@ export function startUpdates(updater: Updater, options: UpdateOptions): void {
     try {
       if (!(await options.restart()) || state !== 'staged') return;
       options.beforeRestart();
-      updater.quitAndInstall();
     } catch (error) {
       console.error('browserclaw could not restart to install the update.', error);
+      return;
+    }
+    state = 'installing';
+    try {
+      updater.quitAndInstall();
+    } catch (error) {
+      failed(error);
     }
   }
 
@@ -68,7 +82,7 @@ export function startUpdates(updater: Updater, options: UpdateOptions): void {
   updater.on('error', failed);
   updater.on('update-not-available', schedule);
   updater.on('update-downloaded', () => {
-    if (state === 'staged' || state === 'stopped') return;
+    if (state !== 'active') return;
     state = 'staged';
     clearTimeout(timer);
     void restart();

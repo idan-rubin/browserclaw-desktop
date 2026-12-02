@@ -148,6 +148,16 @@ if (!app.requestSingleInstanceLock()) {
       beforeRestart: () => {
         browser.freeze();
       },
+      quitAfterInstallFailure: () => {
+        try {
+          dialog.showErrorBox(
+            'Could not restart to install the update',
+            'browserclaw will quit. Open it again to restore your saved tabs.',
+          );
+        } finally {
+          app.quit();
+        }
+      },
     });
   });
 }

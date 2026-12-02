@@ -142,7 +142,7 @@ APPLE_API_KEY_ID=XXXXXXXXXX
 APPLE_API_ISSUER=00000000-0000-0000-0000-000000000000
 ```
 
-To release a version, set `version` in `package.json` and run `npm run dist:mac:release`. The command builds the app before packaging it. Publish a GitHub release tagged `v<version>` with both the DMG and the ZIP attached. Official releases download the ZIP through [update.electronjs.org](https://github.com/electron/update.electronjs.org).
+To release a version, run `npm --no-git-tag-version version <version>` to update `package.json` and `package-lock.json` without creating a tag. Set `serverInfo.version` in `scripts/codex-mcp.cts` and its expected value in `test/codex-mcp.test.ts` to the same version. Run `npm run dist:mac:release` to build and package the app, then publish a GitHub release tagged `v<version>` with both the DMG and the ZIP attached. Official releases download the ZIP through [update.electronjs.org](https://github.com/electron/update.electronjs.org).
 
 All packaged builds disable Electron’s Node.js mode and ignore `NODE_OPTIONS`. The Node inspector is disabled in `dist:mac`, `dist:dir` and `dist:mac:release`. Only `dist:test` enables it. CI keeps its `release/e2e/mac-arm64/browserclaw.app` out of user downloads.
 
