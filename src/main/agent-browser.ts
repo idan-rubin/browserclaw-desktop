@@ -153,10 +153,10 @@ export class AgentBrowser {
     if (running === undefined) return;
     this.running = undefined;
     try {
-      await this.stopServices(running.gateway, running.chrome);
+      rmSync(this.connectionFile, { force: true });
     } finally {
       try {
-        rmSync(this.connectionFile, { force: true });
+        await this.stopServices(running.gateway, running.chrome);
       } finally {
         this.announce();
       }

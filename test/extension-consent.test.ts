@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import type { Session, WebContents } from 'electron';
 import { enforceExtensionAccess } from '../src/main/browser/extension-policy';
+import { prepareMenuItem, type MenuRegistry } from '../src/main/browser/extension-menus';
 
 void test('the selected personal tab receives temporary access until a cross-origin navigation', async () => {
   const id = 'a'.repeat(32);
@@ -61,6 +62,68 @@ void test('the selected personal tab receives temporary access until a cross-ori
   assert.deepEqual(await read(), { id: contents.id });
 });
 
+void test('toolbar state belongs to a live personal tab and notification headings identify their installed sender', async () => {
+  const id = 'c'.repeat(32);
+  const router = {
+    onExtensionMessage: (_event: unknown, _id: string, _method: string, ...args: unknown[]) => Promise.resolve(args),
+    addListener: () => undefined,
+  };
+  const grants = { permissions: ['notifications'], origins: [] };
+  const registered = new Set([19]);
+  enforceExtensionAccess(
+    {
+      ctx: {
+        router,
+        store: { getTabById: (tab: number) => (registered.has(tab) ? { id: tab } : undefined) },
+        session: {
+          serviceWorkers: new EventEmitter(),
+          extensions: { getExtension: () => ({ name: 'Journal', manifest: {} }) },
+        },
+      },
+      api: { permissions: { permissionMap: new Map([[id, grants]]) }, browserAction: { getPopupUrl: () => undefined } },
+    },
+    {} as unknown as Session,
+    () => undefined,
+  );
+  const options = { type: 'basic', title: 'Reminder', message: 'Read the draft', iconUrl: 'icon.png' };
+  for (const sender of [
+    { type: 'frame', senderFrame: { origin: 'chrome-extension://' + id } },
+    { type: 'service-worker', serviceWorker: { scope: 'chrome-extension://' + id + '/' } },
+  ]) {
+    const call = (method: string, ...args: unknown[]) => router.onExtensionMessage(sender, id, method, ...args);
+    registered.add(19);
+    const detail = { tabId: 19, text: 'new' };
+    assert.deepEqual(await call('browserAction.setBadgeText', detail), [detail]);
+    assert.deepEqual(await call('browserAction.setBadgeText', { text: 'default' }), [{ text: 'default' }]);
+    registered.delete(19);
+    await assert.rejects(call('browserAction.setBadgeText', detail));
+    await assert.rejects(call('browserAction.getBadgeText', { tabId: 18 }));
+    const source = { ...options, title: 'Extension ' + id, message: '"Journal" — Reminder\nRead the draft' };
+    assert.deepEqual(await call('notifications.create', options), [source]);
+    assert.deepEqual(await call('notifications.create', 'note', options), ['note', source]);
+    const items = [{ title: 'Draft 1', message: 'Ready' }];
+    assert.deepEqual(await call('notifications.create', { ...options, type: 'list', items }), [
+      { ...source, type: 'list', items: [{ title: '"Journal"', message: 'Reminder' }, ...items] },
+    ]);
+    assert.deepEqual(await call('notifications.update', 'note', { title: 'Updated', silent: true, priority: 1 }), [
+      'note',
+      { silent: true, priority: 1 },
+    ]);
+    await assert.rejects(call('notifications.create', { title: 'Incomplete' }));
+    await assert.rejects(call('notifications.create', { ...options, title: '' }));
+    await assert.rejects(call('notifications.create', { ...options, message: '' }));
+  }
+  grants.permissions = [];
+  await assert.rejects(
+    router.onExtensionMessage(
+      { type: 'service-worker', serviceWorker: { scope: 'chrome-extension://' + id + '/' } },
+      id,
+      'notifications.create',
+      options,
+    ),
+  );
+});
+
 void test('loopback cookie mutations require access to both schemes', async () => {
   const id = 'b'.repeat(32);
   const extension = { type: 'frame', senderFrame: { origin: 'chrome-extension://' + id } };
@@ -102,6 +165,11 @@ void test('menu actions retain their owner, original ID and selection when two e
   const one = 'a'.repeat(32);
   const two = 'b'.repeat(32);
   const name = 'contextMenus.onClicked';
+  const contextMenus: MenuRegistry = { menus: new Map() };
+  for (const owner of [one, two]) {
+    const parent = prepareMenuItem(contextMenus, owner, { id: 1, title: 'Tools' });
+    contextMenus.menus.set(owner, new Map([[parent.id, parent]]));
+  }
   const delivered: unknown[][] = [];
   const recipients = [one, two].map((id) => ({
     type: 'frame',
@@ -134,6 +202,7 @@ void test('menu actions retain their owner, original ID and selection when two e
     {
       ctx: { router, store: {}, session },
       api: {
+        contextMenus,
         permissions: {
           permissionMap: new Map([
             [one, grants],
@@ -153,11 +222,11 @@ void test('menu actions retain their owner, original ID and selection when two e
       method,
       value,
     );
-  const first = (await call(one, 'contextMenus.create', { id: 'read', parentId: 1 })) as {
+  const first = (await call(one, 'contextMenus.create', { id: 'read', title: 'Read', parentId: 1 })) as {
     id: string;
     parentId: string;
   };
-  const second = (await call(two, 'contextMenus.create', { id: 'read', parentId: 1 })) as {
+  const second = (await call(two, 'contextMenus.create', { id: 'read', title: 'Read', parentId: 1 })) as {
     id: string;
     parentId: string;
   };

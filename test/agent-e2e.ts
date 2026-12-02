@@ -309,7 +309,11 @@ async function main(): Promise<void> {
 
     await window.locator('#open-agent-browser').click();
     await status(window, 'You have control.');
-    assert.equal(existsSync(connectionFile), false);
+    assert.equal(
+      existsSync(connectionFile),
+      false,
+      'Opening under human control must start without a connection file.',
+    );
     await window.locator('#hand-back').click();
     await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
     if (process.platform !== 'win32') assert.equal(statSync(connectionFile).mode & 0o777, 0o600);
@@ -434,19 +438,23 @@ async function main(): Promise<void> {
 
     await window.locator('#close-agent-browser').click();
     await status(window, 'The agent browser is closed.');
-    assert.equal(existsSync(connectionFile), false);
+    assert.equal(existsSync(connectionFile), false, 'Closing the agent browser must revoke its connection file.');
     await eventually(async () => !(await agentWindowIsOpen(keela)), 'the agent window has closed', 15_000);
 
     await window.locator('#open-agent-browser').click();
     await status(window, 'You have control.');
-    assert.equal(existsSync(connectionFile), false);
+    assert.equal(existsSync(connectionFile), false, 'Reopening under human control must keep discovery disabled.');
     await window.locator('#hand-back').click();
     await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
     assert.equal(await agentWindowIsOpen(app), true);
     await app.close();
     app = undefined;
-    assert.equal(existsSync(connectionFile), false);
-    assert.equal(existsSync(join(keelaData, 'codex-bridge.json')), false);
+    assert.equal(existsSync(connectionFile), false, 'Quitting must remove the agent connection file.');
+    assert.equal(
+      existsSync(join(keelaData, 'codex-bridge.json')),
+      false,
+      'Quitting must remove the agent bridge file.',
+    );
     console.log('PASS: an agent acted in the agent browser, stopped while the person signed in, and resumed.');
   } finally {
     if (working?.process.stdin.writable === true) working.process.stdin.end('finished');

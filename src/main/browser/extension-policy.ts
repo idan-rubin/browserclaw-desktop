@@ -1,3 +1,6 @@
+import { menuKey, prepareMenuItem, removeMenuChildren, type MenuRegistry } from './extension-menus';
+import { wildcard } from './extension-pattern';
+import { extensionLabel } from '../extension-access';
 import type {
   Session,
   IpcMainInvokeEvent,
@@ -104,21 +107,6 @@ function tabFields(grants: Grants, tab: Fields, values: Fields = tab): Fields {
 
 // Match tab-query wildcards without passing private title/URL selectors into the SDK,
 // which otherwise rewrites cached tab indexes based on its unredacted matches.
-function wildcard(pattern: string, value: string): boolean {
-  const parts = pattern.split('*');
-  if (parts.length === 1) return pattern === value;
-  const start = parts.shift() ?? '';
-  const end = parts.pop() ?? '';
-  if (!value.startsWith(start) || !value.endsWith(end)) return false;
-  let offset = start.length;
-  for (const part of parts) {
-    offset = value.indexOf(part, offset);
-    if (offset < 0) return false;
-    offset += part.length;
-  }
-  return offset <= value.length - end.length;
-}
-
 function matchesQuery(details: Fields, tab: Fields): boolean {
   if (typeof details.title === 'string' && (typeof tab.title !== 'string' || !wildcard(details.title, tab.title)))
     return false;
@@ -183,11 +171,6 @@ const UI_METHODS = new Set([
 const NAMED_APIS = ['cookies', 'webNavigation', 'notifications', 'contextMenus'];
 
 const NATIVE_METHODS = new Set(['runtime.connectNative', 'runtime.sendNativeMessage', 'runtime.disconnectNative']);
-
-function menuKey(id: string, value: unknown): string {
-  if (typeof value !== 'string' && (typeof value !== 'number' || !Number.isSafeInteger(value))) denied();
-  return id + '/' + JSON.stringify(value);
-}
 
 function menuSelection(id: string, key: unknown): string | number | undefined {
   if (typeof key !== 'string' || !key.startsWith(id + '/')) return;
@@ -254,6 +237,7 @@ interface ExtensionSDK {
     store: { getTabById(id: number): WebContents | undefined };
   };
   api: {
+    contextMenus: MenuRegistry;
     permissions: { permissionMap: Map<string, Grants> };
     browserAction: { getPopupUrl(id: string, tabId: number): string | undefined };
   };
@@ -323,22 +307,48 @@ export function enforceExtensionAccess(
     if (grants === undefined) denied();
     if (!authorizedAPI(grants, method)) denied();
     const details = fields(args[0]);
-    if (
-      method.startsWith('browserAction.') &&
-      details.tabId !== undefined &&
-      (typeof details.tabId !== 'number' || !Number.isSafeInteger(details.tabId) || details.tabId <= 0)
-    )
-      denied();
-    // The SDK builds a single native menu from all extensions and indexes the items
-    // by ID. Keep IDs and parent references private to the extension that registered them.
-    if (method === 'contextMenus.create') {
-      args[0] = {
-        ...details,
-        id: menuKey(id, details.id),
-        ...(details.parentId === undefined ? {} : { parentId: menuKey(id, details.parentId) }),
+    if (method.startsWith('browserAction.') && details.tabId !== undefined) {
+      const tab = details.tabId;
+      // The SDK removes state when a registered personal tab closes. It also accepts
+      // arbitrary keys, which would never receive that removal event.
+      if (typeof tab !== 'number' || !Number.isSafeInteger(tab) || tab <= 0 || store.getTabById(tab) === undefined)
+        denied();
+    }
+    if (method === 'notifications.create') {
+      // The OS attributes every notification to keela. Reserve the native title for its
+      // authenticated extension ID and keep the extension's own heading in the body.
+      const index = typeof args[0] === 'string' ? 1 : 0;
+      const options = fields(args[index]);
+      if (
+        typeof options.title !== 'string' ||
+        options.title === '' ||
+        typeof options.message !== 'string' ||
+        options.message === ''
+      )
+        denied();
+      const name = extensionLabel(extension.name);
+      args[index] = {
+        ...options,
+        title: `Extension ${id}`,
+        message: `${name} — ${options.title}\n${options.message}`,
+        ...(options.type === 'list' && Array.isArray(options.items)
+          ? { items: [{ title: name, message: options.title }, ...(options.items as unknown[])] }
+          : {}),
       };
     }
-    if (method === 'contextMenus.remove') args[0] = menuKey(id, args[0]);
+    if (method === 'notifications.update') {
+      // These are the only update fields implemented by the pinned SDK.
+      const { priority, silent } = fields(args[1]);
+      args[1] = { priority, silent };
+    }
+    // The SDK builds a single native menu from all extensions and indexes the items
+    // by ID. Keep IDs and parent references private to the extension that registered them.
+    if (method === 'contextMenus.create') args[0] = prepareMenuItem(sdk.api.contextMenus, id, details);
+    if (method === 'contextMenus.remove') {
+      const key = menuKey(id, args[0]);
+      removeMenuChildren(sdk.api.contextMenus, id, key);
+      args[0] = key;
+    }
     if (method === 'tabs.create' || method === 'tabs.update' || method === 'windows.create') {
       const target = method === 'tabs.update' && typeof args[0] !== 'object' ? fields(args[1]).url : details.url;
       const addresses = Array.isArray(target) && method === 'windows.create' ? target : [target];

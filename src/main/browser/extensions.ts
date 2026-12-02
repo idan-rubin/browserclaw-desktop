@@ -11,6 +11,7 @@ import type {
 import { ElectronChromeExtensions } from 'electron-chrome-extensions';
 import { describeIncrease, extensionLabel, installAccessDetails } from '../extension-access';
 import { EXTENSION_ID, ExtensionPackages } from './extension-packages';
+import { protectMenuRendering } from './extension-menus';
 import type { Staged } from './extension-packages';
 import { enforceExtensionAccess, extensionPage } from './extension-policy';
 import { ExtensionUpdates } from './extension-updates';
@@ -107,6 +108,7 @@ export class Extensions {
       },
     });
     enforceExtensionAccess(this.api, session.defaultSession, (toolbar) => host.selectedTab(toolbar));
+    protectMenuRendering(this.api);
     ElectronChromeExtensions.handleCRXProtocol(session.defaultSession);
     const changed = (): void => {
       for (const listener of this.listeners) listener();

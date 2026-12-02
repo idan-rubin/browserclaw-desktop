@@ -11,6 +11,8 @@ interface Observation {
   navigations: boolean;
   created: boolean;
   removed: boolean;
+  badge: string;
+  notice?: string;
 }
 
 const watchCookies = `
@@ -24,6 +26,11 @@ const sample = `async () => {
   const records = await chrome.cookies.getAll({ name: 'keela_extension_fixture' });
   const tabs = await chrome.tabs.query({});
   const windows = await chrome.windows.getAll({ populate: true });
+  const context = typeof document === 'undefined' ? 'worker' : 'frame';
+  await chrome.action.setBadgeText({tabId: tabs[0].id, text: context});
+  const badge = await chrome.action.getBadgeText({tabId: tabs[0].id});
+  const notice = await chrome.notifications.create(context, {type: 'basic', title: 'Reminder', message: 'Read the draft', iconUrl: 'icon.png'});
+
   const frames = await chrome.webNavigation.getAllFrames({tabId: tabs[0].id});
   const url = 'https://child.example.test/';
   await chrome.cookies.remove({url, name: 'parent_scope'});
@@ -35,6 +42,7 @@ const sample = `async () => {
     navigations: Array.isArray(frames) && frames.length > 0,
     created: created?.value === 'temporary',
     removed: removed?.name === 'host_scope',
+    badge, notice,
     cookies: (records || []).map(cookie => cookie.value).sort(),
     tabs: tabs.map(tab => tab.url || null),
     windows: windows.flatMap(win => win.tabs || []).map(tab => tab.url || null),
@@ -71,7 +79,8 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
         manifest_version: 3,
         version: '1.0',
         name: 'Keela permission fixture',
-        permissions: permitted ? ['cookies', 'webNavigation'] : [],
+        permissions: permitted ? ['cookies', 'webNavigation', 'notifications'] : [],
+        action: { default_title: 'Permission fixture' },
         host_permissions: permitted ? ['http://127.0.0.1/*', 'https://child.example.test/*'] : [],
         background: { service_worker: 'worker.js' },
         content_scripts: permitted
@@ -80,6 +89,13 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
       }),
     );
     writeFileSync(join(folder, 'content.js'), "document.documentElement.dataset.keelaPermissions = 'ran';");
+    writeFileSync(
+      join(folder, 'icon.png'),
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jcpkAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    );
     writeFileSync(join(folder, 'page.html'), '<!doctype html><title>Permission fixture</title>');
     writeFileSync(
       join(folder, 'worker.js'),
@@ -95,19 +111,34 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
       });`,
     );
     const results = await app.evaluate(
-      async ({ BrowserWindow, session, webContents }, fixture) => {
+      async ({ BrowserWindow, Notification, session, webContents }, fixture) => {
         const browser = session.fromPartition('persist:browser');
         const extension = await browser.extensions.loadExtension(fixture.folder);
         const window = new BrowserWindow({
           show: false,
           webPreferences: { session: browser, contextIsolation: true, sandbox: true, nodeIntegration: false },
         });
+        // Capture the actual native fields without presenting OS notifications during the test.
+        const originalShow = Object.getOwnPropertyDescriptor(Notification.prototype, 'show');
+        const notices: { title: string; body: string }[] = [];
+        Notification.prototype.show = function () {
+          notices.push({ title: this.title, body: this.body });
+        };
         try {
           await window.loadURL(extension.url + 'page.html');
           const frame = (await window.webContents.executeJavaScript('(' + fixture.sample + ')()')) as Observation;
           const worker = (await window.webContents.executeJavaScript(
             "chrome.runtime.sendMessage('observe')",
           )) as Observation;
+          if (
+            notices.length !== (fixture.permitted ? 2 : 0) ||
+            notices.some(
+              (notice) =>
+                notice.title !== 'Extension ' + extension.id ||
+                notice.body !== '"Keela permission fixture" — Reminder\nRead the draft',
+            )
+          )
+            throw new Error('An extension notification was missing its authenticated sender or original contents.');
           if (fixture.permitted) {
             const tab = (await window.webContents.executeJavaScript(
               "chrome.tabs.create({url:'page.html',active:false})",
@@ -115,6 +146,9 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
             const target = webContents.fromId(tab.id);
             if (target === undefined) throw new Error('Could not find the extension test tab.');
             try {
+              await window.webContents.executeJavaScript(
+                `chrome.action.setTitle({tabId:${String(tab.id)},title:'Temporary tab'})`,
+              );
               // tabs.create returns the tab before its first document finishes loading.
               const initial = extension.url + 'page.html';
               const deadline = Date.now() + 5_000;
@@ -147,6 +181,19 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
             } finally {
               await window.webContents.executeJavaScript('chrome.tabs.remove(' + String(tab.id) + ')');
             }
+            await window.webContents.executeJavaScript(
+              `chrome.action.setTitle({tabId:${String(tab.id)},title:'Closed tab'})`,
+            );
+            const toolbar = webContents
+              .getAllWebContents()
+              .find((contents) => contents.getURL() === 'keela://app/renderer/browser/index.html');
+            if (toolbar === undefined) throw new Error('The personal toolbar is missing.');
+            const state = (await toolbar.executeJavaScript("browserAction.getState('persist:browser')")) as {
+              actions: { id: string; tabs: Record<string, unknown> }[];
+            };
+            const action = state.actions.find((entry) => entry.id === extension.id);
+            if (action === undefined || Object.hasOwn(action.tabs, String(tab.id)))
+              throw new Error('The toolbar retained extension state for a closed tab.');
             await window.webContents.executeJavaScript(fixture.watchCookies + 'chrome.permissions.getAll()');
             await browser.cookies.set({ url: 'https://outside.invalid/', name: 'permission_event', value: 'outside' });
             await browser.cookies.set({ url: fixture.base, name: 'permission_event', value: 'permitted' });
@@ -165,13 +212,18 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
           }
           return [frame, worker];
         } finally {
+          if (originalShow === undefined) Reflect.deleteProperty(Notification.prototype, 'show');
+          else Object.defineProperty(Notification.prototype, 'show', originalShow);
           window.destroy();
           browser.extensions.removeExtension(extension.id);
         }
       },
       { folder, sample, permitted, watchCookies, base },
     );
-    for (const observation of results) {
+    for (const [index, observation] of results.entries()) {
+      const context = index === 0 ? 'frame' : 'worker';
+      assert.equal(observation.badge, context);
+      assert.equal(observation.notice, permitted ? context : undefined);
       assert.deepEqual(observation.cookies, permitted ? ['permitted'] : []);
       assert.equal(observation.undeclared, false);
       assert.equal(observation.navigations, permitted);

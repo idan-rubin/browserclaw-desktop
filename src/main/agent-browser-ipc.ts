@@ -138,6 +138,12 @@ export function registerAgentBrowser(
         });
       },
     },
-    finish: () => (browser.busy ? browser.stop() : undefined),
+    finish: async () => {
+      try {
+        if (browser.busy) await browser.stop();
+      } finally {
+        await bridge.release(HOLDER);
+      }
+    },
   };
 }
