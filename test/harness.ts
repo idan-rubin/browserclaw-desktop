@@ -70,7 +70,7 @@ export async function openAgentsPage(app: ElectronApplication): Promise<Page> {
   return pageAt(app, '/renderer/index.html');
 }
 
-// Copies the setup command from keela and runs it, the way a person would in Terminal.
+// Copies the setup command from the app and runs it, the way a person would in Terminal.
 export async function registerWithCodex(
   app: ElectronApplication,
   page: Page,
@@ -89,10 +89,10 @@ export async function registerWithCodex(
     packaged: app.isPackaged,
   }));
   const helper = packaged ? join(resources, 'codex-mcp.cjs') : join(root, 'dist', 'tools', 'scripts', 'codex-mcp.cjs');
-  const args = ['mcp', 'add', 'browserclaw_keela', '--', 'node', helper, '--user-data', userData];
+  const args = ['mcp', 'add', 'browserclaw', '--', 'node', helper, '--user-data', userData];
   const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
   assert.ok(
-    command === `codex mcp add browserclaw_keela -- node ${quote(helper)} --user-data ${quote(userData)}`,
+    command === `codex mcp add browserclaw -- node ${quote(helper)} --user-data ${quote(userData)}`,
     'The copied command must start keela’s bundled helper with Node.js.',
   );
   await exec(codexCli, args, {

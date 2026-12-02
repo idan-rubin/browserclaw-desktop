@@ -9,9 +9,9 @@ import type { TestContext } from 'node:test';
 import { CodexBridge } from '../src/main/codex-bridge';
 
 const HELPER = resolve('dist/tools/scripts/codex-mcp.cjs');
-const NOT_SHARED = 'Open browserclaw keela and share the page with Codex, then try again.';
+const NOT_SHARED = 'Open browserclaw and share the page with Codex, then try again.';
 const BROWSER_CLOSED =
-  'The agent browser is closed. Ask the person to open browserclaw keela and choose Open agent browser, then check again.';
+  'The agent browser is closed. Ask the person to open browserclaw and choose Open agent browser, then check again.';
 const INITIALIZE = {
   id: 0,
   method: 'initialize',
@@ -98,7 +98,7 @@ void test('stdio speaks the protocol and lists three read-only tools without arg
     result: {
       protocolVersion: '2025-11-25',
       capabilities: { tools: {} },
-      serverInfo: { name: 'browserclaw-keela', version: '0.1.0' },
+      serverInfo: { name: 'browserclaw', version: '0.1.0' },
     },
   });
   assert.deepEqual(replies[4], error(5, -32600, 'Already initialized'));
@@ -176,7 +176,7 @@ void test('read_shared_page returns the shared page and explains each failure', 
     ['huge', NOT_SHARED],
     [
       'failure',
-      'keela could not read the shared page. Open it in keela, sign in if it asks, and share its final address.',
+      'browserclaw could not read the shared page. Open it in browserclaw, sign in if it asks, and share its final address.',
     ],
     ['slow', 'The shared page took too long to load. Try again.'],
   ] as const) {

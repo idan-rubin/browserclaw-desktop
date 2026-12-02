@@ -12,7 +12,7 @@ export function trust(contents: WebContents): void {
 
 export function handle(channel: string, handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown): void {
   ipcMain.handle(channel, (event, ...args: unknown[]) => {
-    if (!trusted.has(event.sender)) throw new Error('This page cannot use keela.');
+    if (!trusted.has(event.sender)) throw new Error('This page cannot use browserclaw.');
     return handler(event, ...args);
   });
 }

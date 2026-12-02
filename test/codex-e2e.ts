@@ -129,7 +129,7 @@ async function main(): Promise<void> {
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
     // Model an upgrade from an installation whose Electron executable is gone.
     const legacy = [join(temp, 'old-keela'), 'codex-mcp.cjs', '--user-data', keelaData];
-    await exec(codexCli, ['mcp', 'add', 'browserclaw_keela', '--env', 'ELECTRON_RUN_AS_NODE=1', '--', ...legacy], {
+    await exec(codexCli, ['mcp', 'add', 'browserclaw', '--env', 'ELECTRON_RUN_AS_NODE=1', '--', ...legacy], {
       cwd,
       env: { PATH: process.env.PATH, CODEX_HOME: codexHome },
       timeout: 30_000,
@@ -155,7 +155,7 @@ async function main(): Promise<void> {
       codexHome,
       cwd,
       tool: 'read_shared_page',
-      prompt: 'Read the shared report with browserclaw keela and return its verification marker.',
+      prompt: 'Read the shared report with browserclaw and return its verification marker.',
     }).then(({ output, modelInput }) => {
       assert.ok(modelInput[0]?.includes(site.reportText) !== true, 'The prompt already contained the marker.');
       assert.ok(
@@ -213,7 +213,9 @@ async function main(): Promise<void> {
     assert.match(moved.output, /could not read the shared page/);
     await agents.locator('#stop-sharing').click();
     await checkExtensionPermissions(app, temp, base);
-    console.log('PASS: Codex read the signed-in report in keela while the editor tab kept focus, text and selection.');
+    console.log(
+      'PASS: Codex read the signed-in report in browserclaw while the editor tab kept focus, text and selection.',
+    );
   } finally {
     site.release();
     await app?.close();

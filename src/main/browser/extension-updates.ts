@@ -56,7 +56,7 @@ export class ExtensionUpdates {
   private async checkAll(): Promise<void> {
     for (const extension of this.browsing.extensions.getAllExtensions()) {
       await this.update(extension.id).catch((error: unknown) => {
-        console.error(`keela could not update ${extension.name}.`, error);
+        console.error(`browserclaw could not update ${extension.name}.`, error);
       });
     }
   }

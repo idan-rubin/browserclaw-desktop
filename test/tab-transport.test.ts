@@ -450,7 +450,7 @@ void test('permits web navigation and document decisions without accepting nativ
   for (const url of [
     'file:///local.txt',
     'chrome-extension://test/options.html',
-    'keela://app/index.html',
+    'browserclaw://app/index.html',
     'devtools://tools',
   ]) {
     assert.notEqual((await agent.call('Target.createTarget', { url })).error, undefined);
@@ -1042,7 +1042,7 @@ void test('pauses only document requests, before they are sent', async () => {
   for (const params of refused) {
     assert.deepEqual((await agent.call('Fetch.enable', params)).error, {
       code: -32602,
-      message: 'keela pauses only document requests, before they are sent.',
+      message: 'browserclaw pauses only document requests, before they are sent.',
     });
   }
   assert.deepEqual((await agent.call('Fetch.enable', { patterns: [{ resourceType: 'Document' }] })).result, {});

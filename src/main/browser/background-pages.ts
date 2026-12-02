@@ -69,7 +69,7 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
         this.shut(params.targetId);
         return undefined;
       default:
-        throw new Error(`keela's page reader does not answer ${method}.`);
+        throw new Error(`browserclaw's page reader does not answer ${method}.`);
     }
   }
 
@@ -128,7 +128,7 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
       this.emit(MESSAGE, { sessionId: id, message: JSON.stringify({ id: sequence, ...outcome }) });
     };
     if (!READER_COMMANDS.has(method)) {
-      reply({ error: { message: `keela's page reader does not send ${method}.` } });
+      reply({ error: { message: `browserclaw's page reader does not send ${method}.` } });
       return;
     }
     this.page(id)

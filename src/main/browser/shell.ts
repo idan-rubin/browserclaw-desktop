@@ -340,7 +340,7 @@ export class BrowserShell {
     const { response } = await dialog.showMessageBox(owner.window, {
       type: 'question',
       message: question(new URL(origin).host, devices),
-      detail: 'keela remembers your answer for this site.',
+      detail: 'browserclaw remembers your answer for this site.',
       buttons: ['Allow', 'Don’t Allow'],
       defaultId: 1,
       cancelId: 1,

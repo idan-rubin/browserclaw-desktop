@@ -6,7 +6,7 @@ import type { Installed } from './extensions';
 import type { BrowserShell } from './shell';
 import type { KeelaWindow } from './window';
 
-export const APP_NAME = 'keela';
+export const APP_NAME = 'browserclaw';
 const HISTORY_SHOWN = 15;
 const BOOKMARKS_SHOWN = 40;
 const LABEL_CHARS = 60;
@@ -372,7 +372,7 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
       role: 'help',
       submenu: [
         {
-          label: 'keela on GitHub',
+          label: `${APP_NAME} on GitHub`,
           click: () => {
             void desktop.openExternal('https://github.com/idan-rubin/browserclaw-desktop');
           },

@@ -138,7 +138,7 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
               );
               if (marker !== 'ran') throw new Error('The allowed content script did not run.');
               const denied: unknown = await window.webContents.executeJavaScript(
-                update + "'keela://app/renderer/index.html'})",
+                update + "'browserclaw://app/renderer/index.html'})",
               );
               if (denied !== undefined || target.getURL() !== editor)
                 throw new Error(

@@ -229,7 +229,7 @@ async function readTarget(grant: Grant): Promise<PageText> {
     const nav = await command('Page.navigate', { url: url.href });
     const frameId = nav.frameId;
     if (typeof nav.errorText === 'string' || nav.isDownload === true || typeof frameId !== 'string') {
-      throw new Error('keela could not open the shared page.');
+      throw new Error('browserclaw could not open the shared page.');
     }
 
     const expression = `(${extractText.toString()})(${JSON.stringify(url.href)})`;
@@ -250,7 +250,7 @@ async function readTarget(grant: Grant): Promise<PageText> {
           returnByValue: true,
           timeout: 2_000,
         });
-        if (evaluated.exceptionDetails !== undefined) throw new Error('keela could not read the shared page.');
+        if (evaluated.exceptionDetails !== undefined) throw new Error('browserclaw could not read the shared page.');
         value = (evaluated.result as { value?: unknown }).value;
       } catch (error) {
         if (
@@ -260,7 +260,7 @@ async function readTarget(grant: Grant): Promise<PageText> {
           throw error;
       }
       if (value === 'redirected' || network.redirectedFrames.has(frameId))
-        throw new Error('The shared page changed address. Open the final page in keela and share its address.');
+        throw new Error('The shared page changed address. Open the final page in browserclaw and share its address.');
       if (
         typeof value === 'object' &&
         value !== null &&
@@ -322,7 +322,7 @@ export class SharedPageReader {
 
   async read(): Promise<PageText> {
     const grant = this.grant;
-    if (!grant) throw new Error('Share a page in browserclaw keela first.');
+    if (!grant) throw new Error('Share a page in browserclaw first.');
     grant.pending ??= readTarget(grant).finally(() => {
       delete grant.pending;
     });

@@ -49,7 +49,7 @@ void test('limits inspectable agent documents to web pages and the empty page', 
     'not an address',
     'about:settings',
     'file:///tmp/report.html',
-    'keela://app/',
+    'browserclaw://app/',
     'chrome-extension://id/page.html',
   ]) {
     assert.equal(isAgentAddress(address), false, address);

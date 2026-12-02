@@ -12,7 +12,7 @@ const FIXED_ANSWERS: Record<string, unknown> = {
   'chromeWebstore.completeInstall': 'success',
   'chromeWebstore.enableAppLauncher': true,
   'chromeWebstore.getBrowserLogin': '',
-  'chromeWebstore.getFullChromeVersion': { version_number: process.versions.chrome, app_name: 'keela' },
+  'chromeWebstore.getFullChromeVersion': { version_number: process.versions.chrome, app_name: 'browserclaw' },
   'chromeWebstore.getIsLauncherEnabled': true,
   'chromeWebstore.getMV2DeprecationStatus': 'soft_disable',
   'chromeWebstore.getReferrerChain': 'EgIIAA==',
@@ -127,7 +127,7 @@ export async function serveWebStore(browsing: Session, packages: ExtensionPackag
     try {
       return { result: await install(id, frame) };
     } catch (error) {
-      console.error('keela could not add an extension.', error);
+      console.error('browserclaw could not add an extension.', error);
       return { result: 'install_error', message: error instanceof Error ? error.message : String(error) };
     }
   });

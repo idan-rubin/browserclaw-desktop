@@ -120,7 +120,7 @@ interface Agent {
 }
 
 // Starts the stand-in for the script Codex writes. On macOS it runs inside Codex's own sandbox, with the
-// network access that keela's setup notes ask for, to prove that those notes are enough.
+// network access that the app's setup notes ask for, to prove that those notes are enough.
 function runAgent(connectionFile: string, cwd: string, codexHome: string, ...step: string[]): Agent {
   const script = [process.execPath, agentScript, connectionFile, ...step];
   const [command, ...args] =
@@ -300,12 +300,12 @@ async function main(): Promise<void> {
     await status(window, 'The agent browser is closed.');
     await registerWithCodex(app, window, codexHome, cwd, keelaData);
 
-    const closed = await codex('browser_status', 'Check the agent browser with browserclaw keela.');
-    assert.match(closed.output, /The agent browser is closed\. Ask the person to open browserclaw keela/);
+    const closed = await codex('browser_status', 'Check the agent browser with browserclaw.');
+    assert.match(closed.output, /The agent browser is closed\. Ask the person to open browserclaw/);
     told.push(...closed.modelInput);
 
     await window.locator('#open-agent-browser').click();
-    await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+    await status(window, 'Open. Ask Codex to use the browser with browserclaw.');
     if (process.platform !== 'win32') assert.equal(statSync(connectionFile).mode & 0o777, 0o600);
     const { token } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
     assert.equal(await agentWindowIsOpen(app), true);
@@ -325,7 +325,7 @@ async function main(): Promise<void> {
     }, base);
     assert.deepEqual(agentProfile, { pages: ['about:blank'], cookies: [], extensions: [] });
 
-    const open = await codex('browser_status', 'Check the agent browser with browserclaw keela.');
+    const open = await codex('browser_status', 'Check the agent browser with browserclaw.');
     assert.match(open.output, /The agent browser is open and yours to use\./);
     assert.ok(open.output.includes(connectionFile), 'Codex must be told where the connection file is.');
     told.push(...open.modelInput);
@@ -351,7 +351,7 @@ async function main(): Promise<void> {
       assert.notEqual(outcome, 'succeeded', 'Taking control must stop the agent and keep it out.');
     }
 
-    const taken = await codex('browser_status', 'Check the agent browser with browserclaw keela.');
+    const taken = await codex('browser_status', 'Check the agent browser with browserclaw.');
     assert.match(taken.output, /The person has taken control of the agent browser\. Do not act in it\./);
     told.push(...taken.modelInput);
 
@@ -365,7 +365,7 @@ async function main(): Promise<void> {
     await handedBack;
     assert.match(waited.output, /The browser is yours again\./);
     told.push(...waited.modelInput);
-    await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+    await status(window, 'Open. Ask Codex to use the browser with browserclaw.');
 
     const { token: renewed } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
     assert.ok(renewed !== token, 'Handback must issue a fresh credential.');
@@ -408,7 +408,7 @@ async function main(): Promise<void> {
     await eventually(async () => !(await agentWindowIsOpen(keela)), 'the agent window has closed', 15_000);
 
     await window.locator('#open-agent-browser').click();
-    await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+    await status(window, 'Open. Ask Codex to use the browser with browserclaw.');
     assert.equal(await agentWindowIsOpen(app), true);
     await app.close();
     app = undefined;

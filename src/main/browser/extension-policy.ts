@@ -251,7 +251,7 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
         event.type !== 'frame' ||
         event.sender.session !== toolbarSession ||
         event.senderFrame !== event.sender.mainFrame ||
-        event.senderFrame.url !== 'keela://app/renderer/browser/index.html'
+        event.senderFrame.url !== 'browserclaw://app/renderer/browser/index.html'
       )
         denied();
       const click = fields(args[0]);
@@ -302,7 +302,7 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
         grants.origins = grants.origins.filter((p) => !hosts.includes(p));
         return true;
       }
-      // Optional permissions were included in keela's installation approval.
+      // Optional permissions were included in browserclaw's installation approval.
       if (
         names.some((p) => !optional.includes(p) && !grants.permissions.includes(p)) ||
         hosts.some((p) => !optionalHosts.includes(p) && !grants.origins.includes(p))

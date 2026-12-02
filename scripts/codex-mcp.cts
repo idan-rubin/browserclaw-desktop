@@ -8,9 +8,9 @@ const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05
 const MAX_FRAME_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
-const NOT_SHARED = 'Open browserclaw keela and share the page with Codex, then try again.';
+const NOT_SHARED = 'Open browserclaw and share the page with Codex, then try again.';
 const BROWSER_CLOSED =
-  'The agent browser is closed. Ask the person to open browserclaw keela and choose Open agent browser, then check again.';
+  'The agent browser is closed. Ask the person to open browserclaw and choose Open agent browser, then check again.';
 const USER_HAS_CONTROL =
   'The person has taken control of the agent browser. Do not act in it. Call wait_for_control, and continue once it reports that the browser is yours again.';
 const CONTROL_RETURNED =
@@ -99,7 +99,7 @@ async function readSharedPage(dir: string): Promise<ToolResult> {
   const { status, reply } = answer;
   if (status === 409)
     return failed(
-      'keela could not read the shared page. Open it in keela, sign in if it asks, and share its final address.',
+      'browserclaw could not read the shared page. Open it in browserclaw, sign in if it asks, and share its final address.',
     );
   if (status === 504) return failed('The shared page took too long to load. Try again.');
   if (!isRecord(reply) || typeof reply.title !== 'string' || typeof reply.text !== 'string') return failed(NOT_SHARED);
@@ -154,19 +154,19 @@ const NO_ARGUMENTS = { type: 'object', properties: {}, additionalProperties: fal
 const TOOLS = [
   {
     name: 'read_shared_page',
-    description: 'Read the title and visible text of the page explicitly shared in browserclaw keela.',
+    description: 'Read the title and visible text of the page explicitly shared in browserclaw.',
     run: readSharedPage,
   },
   {
     name: 'browser_status',
     description:
-      'Check whether the browserclaw keela agent browser is open and who has control of it, and learn how to connect to it. Call it before acting in the browser.',
+      'Check whether the browserclaw agent browser is open and who has control of it, and learn how to connect to it. Call it before acting in the browser.',
     run: browserStatus,
   },
   {
     name: 'wait_for_control',
     description:
-      'Wait for the person to hand the browserclaw keela agent browser back. Call it when browser_status reports that the person has taken control.',
+      'Wait for the person to hand the browserclaw agent browser back. Call it when browser_status reports that the person has taken control.',
     run: waitForControl,
   },
 ];
@@ -204,7 +204,7 @@ async function main(dir: string): Promise<void> {
       return result(id, {
         protocolVersion,
         capabilities: { tools: {} },
-        serverInfo: { name: 'browserclaw-keela', version: '0.1.0' },
+        serverInfo: { name: 'browserclaw', version: '0.1.0' },
       });
     }
     if (request.method !== 'tools/list' && request.method !== 'tools/call')

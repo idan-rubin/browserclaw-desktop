@@ -32,7 +32,7 @@ const NO_FRAME: WindowFrame = { width: 0, radius: 0 };
 const TRAFFIC_LIGHTS = { x: 14, y: 12 };
 const MAX_REOPENABLE = 25;
 const ERR_ABORTED = -3;
-export const AGENTS_ADDRESS = 'keela://agents';
+export const AGENTS_ADDRESS = 'browserclaw://agents';
 export const PARTITION = 'persist:browser';
 export const AGENT_PARTITION = 'persist:agent-browser';
 
@@ -98,7 +98,7 @@ export class KeelaWindow {
       minWidth: 480,
       minHeight: 320,
       show: false,
-      title: agent ? 'keela agent window' : 'browserclaw keela',
+      title: agent ? 'browserclaw agent window' : 'browserclaw',
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1f22' : '#ffffff',
       ...(mac
         ? {

@@ -46,9 +46,7 @@ function initCodexSharing(): void {
     if (sharing && state.url !== undefined) url.value = state.url;
     share.hidden = sharing;
     stop.hidden = !sharing;
-    status.textContent = sharing
-      ? 'Sharing this page. Ask Codex to read it with browserclaw keela.'
-      : 'Page sharing is off.';
+    status.textContent = sharing ? 'Sharing this page. Ask Codex to read it with browserclaw.' : 'Page sharing is off.';
   }
 
   async function refresh(): Promise<void> {
@@ -112,7 +110,7 @@ function initAgentBrowser(): void {
     if (state.control === 'user') return 'You have control. Codex can reconnect after you hand the browser back.';
     return state.agentConnected
       ? 'Codex is connected and can act in this browser.'
-      : 'Open. Ask Codex to use the browser with browserclaw keela.';
+      : 'Open. Ask Codex to use the browser with browserclaw.';
   }
 
   function render(state: AgentBrowserState): void {
@@ -158,7 +156,7 @@ function initCodexSetup(): void {
     api
       .copyCodexCommand()
       .then(() => {
-        copyStatus.textContent = 'Copied. Paste into Terminal to register browserclaw keela with Codex.';
+        copyStatus.textContent = 'Copied. Paste into Terminal to register browserclaw with Codex.';
       })
       .catch((err: unknown) => {
         copyStatus.textContent = messageOf(err);

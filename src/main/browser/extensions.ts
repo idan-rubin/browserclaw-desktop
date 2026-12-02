@@ -101,7 +101,7 @@ export class Extensions {
         this.updates.start();
       },
       (error: unknown) => {
-        console.error('keela could not load its extensions.', error);
+        console.error('browserclaw could not load its extensions.', error);
       },
     );
     return Promise.race([loading, delay(START_PATIENCE_MS)]);
@@ -141,7 +141,7 @@ export class Extensions {
     if (extension === null || !EXTENSION_ID.test(extension.id)) return false;
     const { response } = await ask(owner, {
       type: 'question',
-      message: `Remove “${extension.name}” from keela?`,
+      message: `Remove “${extension.name}” from browserclaw?`,
       buttons: ['Remove', 'Cancel'],
       defaultId: 1,
       cancelId: 1,
@@ -178,7 +178,7 @@ export class Extensions {
   private async confirm(staged: Staged, frame: WebFrameMain): Promise<boolean> {
     const { response } = await ask(this.owner(frame), {
       type: 'question',
-      message: `Add “${staged.name}” to keela?`,
+      message: `Add “${staged.name}” to browserclaw?`,
       detail: `${describeAccess(staged.manifest)}\n\nExtensions run in your personal browsing windows.`,
       buttons: ['Add Extension', 'Cancel'],
       defaultId: 1,

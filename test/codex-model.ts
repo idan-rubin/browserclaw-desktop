@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { codexCli, exec } from './harness';
 
-const namespace = 'mcp__browserclaw_keela';
+const namespace = 'mcp__browserclaw';
 const callId = 'keela-fixture-call';
 const finalMessage = 'Done.';
 
@@ -125,7 +125,7 @@ export async function callKeelaTool({ cwd, codexHome, tool, prompt, onToolCall }
       '-c',
       `model_providers.fixture.base_url="http://127.0.0.1:${String(address.port)}/v1"`,
       '-c',
-      `mcp_servers.browserclaw_keela.tools.${tool}.approval_mode="approve"`,
+      `mcp_servers.browserclaw.tools.${tool}.approval_mode="approve"`,
       '--model',
       'gpt-5.4',
       prompt,

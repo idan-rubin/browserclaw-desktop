@@ -3,7 +3,7 @@
   "productName": "browserclaw",
   "version": "0.1.0",
   "private": true,
-  "description": "browserclaw keela app: let your coding agent read and act on pages in Chrome",
+  "description": "browserclaw desktop: a web browser with a window for your coding agent",
   "author": "Idan Rubin",
   "license": "MIT",
   "homepage": "https://github.com/idan-rubin/browserclaw-desktop#readme",

@@ -5,7 +5,7 @@ import { localFilesAreIsolated } from '../src/main/browser/local-files';
 import { utimesSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-const NAME = 'keela';
+const NAME = 'browserclaw';
 const KEYS = ['CFBundleName', 'CFBundleDisplayName'];
 async function prepare(): Promise<void> {
   const executable = createRequire(__filename)('electron') as string;

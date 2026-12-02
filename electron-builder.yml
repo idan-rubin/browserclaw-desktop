@@ -1,5 +1,5 @@
 appId: org.browserclaw.keela
-productName: keela
+productName: browserclaw
 copyright: Copyright © 2026 Idan Rubin
 directories:
   output: release
@@ -41,10 +41,10 @@ mac:
       role: Viewer
       rank: Alternate
   extendInfo:
-    NSCameraUsageDescription: A website you opened in keela wants to use the camera.
-    NSMicrophoneUsageDescription: A website you opened in keela wants to use the microphone.
-    NSLocationUsageDescription: A website you opened in keela wants to know your location.
-    NSLocationWhenInUseUsageDescription: A website you opened in keela wants to know your location.
+    NSCameraUsageDescription: A website you opened in browserclaw wants to use the camera.
+    NSMicrophoneUsageDescription: A website you opened in browserclaw wants to use the microphone.
+    NSLocationUsageDescription: A website you opened in browserclaw wants to know your location.
+    NSLocationWhenInUseUsageDescription: A website you opened in browserclaw wants to know your location.
 linux:
   target:
     - target: dir
