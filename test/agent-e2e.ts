@@ -441,6 +441,29 @@ async function main(): Promise<void> {
         site.finishNavigation();
         await navigating;
       }
+      await keela.evaluate(async ({ session, WebContentsView }, url) => {
+        const profile = session.fromPartition('persist:agent-browser');
+        await profile.cookies.set({ url, name: 'previous_account', value: 'first-account', httpOnly: true });
+        await profile.cookies.set({ url, name: 'shop_session', value: 'first-session', httpOnly: true });
+        const view = new WebContentsView({ webPreferences: { session: profile } });
+        try {
+          view.webContents.debugger.attach('1.3');
+          const cookies = ['http://127.0.0.1', 'https://other.example'].map((topLevelSite) => ({
+            url,
+            name: 'old_partition',
+            value: topLevelSite,
+            path: '/',
+            secure: true,
+            sameSite: 'None',
+            partitionKey: { topLevelSite, hasCrossSiteAncestor: false },
+          }));
+          await view.webContents.debugger.sendCommand('Network.setCookies', { cookies });
+        } finally {
+          view.webContents.close();
+        }
+        if ((await profile.cookies.get({ name: 'old_partition' })).length !== 2)
+          throw new Error('Expected both fixture partitions.');
+      }, base);
       // Late enough that Codex is normally already waiting; either order must end the wait.
       handedBack = delay(1_500).then(() => window.locator('#hand-back').click());
     });
@@ -456,6 +479,24 @@ async function main(): Promise<void> {
       ),
       0,
       'A partitioned sign-in cookie must stay private.',
+    );
+    assert.equal(
+      await keela.evaluate(
+        async ({ session }, url) =>
+          (await session.fromPartition('persist:agent-browser').cookies.get({ url, name: 'previous_account' })).length,
+        base,
+      ),
+      0,
+      'Switching accounts must remove credentials that use a different cookie name.',
+    );
+    assert.deepEqual(
+      await keela.evaluate(async ({ session }) =>
+        (await session.fromPartition('persist:agent-browser').cookies.get({ name: 'old_partition' })).map(
+          ({ value }) => value,
+        ),
+      ),
+      ['https://other.example'],
+      'Only the selected top-level site should lose its previous partitioned credential.',
     );
     const { token: renewed } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
     assert.ok(renewed !== token, 'Handback must issue a fresh credential.');
@@ -491,6 +532,27 @@ async function main(): Promise<void> {
     assert.equal(tabs.receipt, 'succeeded', 'A page may open a tab at an address the agent may visit.');
     await eventually(() => site.seen.includes('200 /receipt'), 'the receipt tab loads');
     assert.deepEqual(site.seen.slice(2), ['200 /receipt'], 'The refused address must never be requested.');
+
+    // A subsequent handback from the signed-out page removes the previous session even with no source cookies.
+    await window.locator('#take-control').click();
+    await status(window, 'You have control. Codex can reconnect after you hand the browser back.');
+    await keela.evaluate(async ({ session, webContents }, url) => {
+      const profile = session.fromPartition('agent-private-sign-in');
+      await profile.cookies.remove(url, 'shop_session');
+      const tab = webContents.getAllWebContents().find((page) => page.session === profile);
+      if (tab === undefined) throw new Error('Expected the private sign-in tab.');
+      await tab.loadURL(url);
+    }, base + '/sign-in');
+    await window.locator('#hand-back').click();
+    await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
+    assert.equal(
+      await keela.evaluate(
+        async ({ session }, url) =>
+          (await session.fromPartition('persist:agent-browser').cookies.get({ url, name: 'shop_session' })).length,
+        base,
+      ),
+      0,
+    );
 
     await window.locator('#close-agent-browser').click();
     await status(window, 'The agent browser is closed.');

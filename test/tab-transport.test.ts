@@ -490,6 +490,32 @@ void test('shares the running limit between clients and frees what a disconnecte
   assert.equal(third.ended(), false);
 });
 
+void test('closing a queued-only page client releases its byte budget for the other clients', async () => {
+  const { transport, emit, replies, ran } = chrome();
+  const first = await client(transport, 'TAB1');
+  const second = await client(transport, 'TAB2');
+  const page = await client(transport, 'TAB1');
+  let finish!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  replies.set('Page.enable', () => waiting);
+  for (let id = 0; id < 64; id++) {
+    first.session.send(command(id, 'Page.enable'));
+    second.session.send(command(id, 'Page.enable'));
+  }
+  const params = { padding: 'a'.repeat(MAX_CDP_MESSAGE_BYTES - 65536) };
+  page.session.send(command(1000, 'Page.enable', { params }));
+  page.session.send(command(1001, 'Page.enable', { params }));
+  assert.equal(ran('Page.enable').length, 128);
+  emit('Target.detachedFromTarget', { sessionId: 'S3' });
+  assert.equal(page.ended(), true);
+  second.session.send(command(2000, 'Page.enable', { params }));
+  finish();
+  await eventually(() => ids(second).includes(2000), 'remaining client uses the released budget');
+  assert.equal(ran('Page.enable').length, 129);
+});
+
 void test('fails only the command whose result is too large to send', async () => {
   const { transport, replies } = chrome();
   const agent = await client(transport, 'TAB1');
@@ -1010,6 +1036,59 @@ void test('reserves native capacity before concurrent tab attaches and frees all
   replies.delete('Target.attachToTarget');
   assert.notEqual((await agent.call('Target.attachToTarget', tabAttach)).result, undefined);
   assert.notEqual((await agent.call('Runtime.enable', {}, 'requested')).result, undefined);
+});
+
+void test('recovers native attach reservations when a parent detaches without a Chromium reply', async () => {
+  const { transport, emit, replies } = chrome();
+  const first = await client(transport, 'TAB1');
+  await client(transport, 'TAB2');
+  for (let i = 0; i < 126; i++) emit('Target.attachedToTarget', frameSession('a' + String(i)), 'S1');
+  for (let i = 0; i < 127; i++) emit('Target.attachedToTarget', frameSession('b' + String(i)), 'S2');
+  replies.set('Target.attachToTarget', () => new Promise(() => undefined));
+  const pending = first.call('Target.attachToTarget', tabAttach, 'a0');
+  assert.deepEqual((await first.call('Target.attachToTarget', tabAttach)).error, {
+    code: -32000,
+    message: 'Too many debugger sessions.',
+  });
+  emit('Target.detachedFromTarget', { sessionId: 'a0' }, 'S1');
+  assert.notEqual((await pending).error, undefined);
+  replies.delete('Target.attachToTarget');
+  assert.notEqual((await first.call('Target.attachToTarget', tabAttach)).result, undefined);
+  assert.notEqual((await first.call('Target.attachToTarget', tabAttach)).result, undefined);
+});
+
+void test('retries automatic attachment after capacity returns and retains successful associations', async () => {
+  const { transport, emit, ran } = chrome();
+  const agent = await client(transport);
+  await agent.call('Target.attachToTarget', { targetId: 'TAB1', flatten: true });
+  for (let i = 0; i < 127; i++) emit('Target.attachedToTarget', frameSession('f' + String(i)), 'S1');
+  const enabled = { autoAttach: true, flatten: true };
+  await agent.call('Target.setAutoAttach', enabled);
+  assert.equal(ran('Target.attachToTarget').length, 1);
+  for (let i = 0; i < 2; i++) emit('Target.detachedFromTarget', { sessionId: 'f' + String(i) }, 'S1');
+  await agent.call('Target.setAutoAttach', enabled);
+  assert.equal(ran('Target.attachToTarget').length, 3);
+  await agent.call('Target.setAutoAttach', enabled);
+  assert.equal(ran('Target.attachToTarget').length, 3);
+});
+
+void test('a retired automatic attach cannot erase the replacement for the same tab', async () => {
+  const { transport, replies, ran } = chrome();
+  const agent = await client(transport);
+  const enabled = { autoAttach: true, flatten: true };
+  const previous: ((response: Message) => void)[] = [];
+  replies.set('Target.attachToTarget', () => new Promise<Message>((resolve) => previous.push(resolve)));
+  const pending = agent.call('Target.setAutoAttach', enabled);
+  assert.equal(previous.length, 2);
+  await agent.call('Target.setAutoAttach', { autoAttach: false });
+  replies.delete('Target.attachToTarget');
+  await agent.call('Target.setAutoAttach', enabled);
+  for (const [index, finish] of previous.entries()) finish({ sessionId: 'retired' + String(index) });
+  await pending;
+  await agent.call('Target.setAutoAttach', enabled);
+  assert.deepEqual(attached(agent), ['S1', 'S2']);
+  assert.equal(ran('Target.attachToTarget').length, 4);
+  assert.equal(ran('Target.detachFromTarget').length, 2);
 });
 
 void test('holds shared debugger capacity until disconnected sessions finish detaching', async () => {

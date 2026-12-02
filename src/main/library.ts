@@ -79,6 +79,7 @@ function visits(value: unknown, limit: number): Visit[] {
 
 export class Library {
   private readonly saved: Saved;
+  private iconsChanged = false;
   private readonly listeners = new Set<() => void>();
 
   constructor(private readonly file: string) {
@@ -119,6 +120,22 @@ export class Library {
     this.changed();
   }
 
+  // The next ordinary library save or clean shutdown persists the most recent icons together.
+  updateFavicon(url: string, favicon: string | undefined): void {
+    if (favicon !== undefined && !isStoredIcon(favicon)) return;
+    for (const entries of [this.saved.history, this.saved.bookmarks]) {
+      const entry = entries.find((page) => page.url === url);
+      if (entry === undefined || entry.favicon === favicon) continue;
+      if (favicon === undefined) delete entry.favicon;
+      else entry.favicon = favicon;
+      this.iconsChanged = true;
+    }
+  }
+
+  flushIcons(): void {
+    if (this.iconsChanged) this.persist();
+  }
+
   toggleBookmark(page: Visit): boolean {
     const entry = visit(page);
     if (entry === undefined) return false;
@@ -135,13 +152,18 @@ export class Library {
   }
 
   private changed(): boolean {
-    let persisted = true;
+    const persisted = this.persist();
+    for (const listener of this.listeners) listener();
+    return persisted;
+  }
+
+  private persist(): boolean {
     try {
       writePrivateFile(this.file, JSON.stringify(this.saved));
     } catch {
-      persisted = false;
+      return false;
     }
-    for (const listener of this.listeners) listener();
-    return persisted;
+    this.iconsChanged = false;
+    return true;
   }
 }

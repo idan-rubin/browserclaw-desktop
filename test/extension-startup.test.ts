@@ -81,9 +81,10 @@ void test('startup awaits the latest installed extension and its worker, and rep
       assert.deepEqual(await packages.loadInstalled(session), [`${id}: Its saved manifest could not be read.`]);
     }
     assert.equal(sources.length, 2);
-    await writeFile(join(location, '1.10_0', 'manifest.json'), JSON.stringify({ ...manifest, version: '1.10' }));
+    // A repaired, activated newer version must survive restart even while the
+    // formerly damaged version is still present in its older canonical folder.
     await packages.activate(session, id, await stageUpdate());
-    await new ExtensionPackages(root).loadInstalled(session);
+    assert.deepEqual(await new ExtensionPackages(root).loadInstalled(session), []);
     assert.deepEqual(sources.slice(2), [updated, updated]);
   } finally {
     await rm(root, { recursive: true, force: true });

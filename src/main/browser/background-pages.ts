@@ -114,7 +114,7 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
     view.setBounds(VIEWPORT);
     const contents = view.webContents;
     background.add(contents);
-    contents.once('destroyed', hiddenReaderOpened(this.address));
+    contents.once('destroyed', hiddenReaderOpened(contents.session, this.address));
     const guard = (event: { isMainFrame: boolean; url: string; preventDefault(): void }): void => {
       if (event.isMainFrame && event.url !== this.address) {
         this.blocked = true;

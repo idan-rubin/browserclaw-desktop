@@ -196,10 +196,12 @@ export class BrowserShell {
   }
 
   // Resolves with the installed extensions that are not running, so the person decides whether to browse without them.
-  async start(): Promise<string[]> {
-    const unstarted = await startedWithin(this.extensions.start(), 60_000);
+  start(): Promise<string[]> {
+    return startedWithin(this.extensions.start(), 60_000);
+  }
+
+  allowWindows(): void {
     this.readyForWindows = true;
-    return unstarted;
   }
 
   restore(): boolean {
@@ -212,6 +214,7 @@ export class BrowserShell {
     if (this.frozen) return;
     clearTimeout(this.saving);
     this.save();
+    this.library.flushIcons();
     this.frozen = true;
   }
 
@@ -364,7 +367,11 @@ export class BrowserShell {
         });
     });
     browsing.setPermissionCheckHandler((contents, permission, origin, details) => {
-      if (contents === null ? hiddenReaderOn(origin, details.embeddingOrigin) : !canRequestSystemAccess(contents))
+      if (
+        contents === null
+          ? hiddenReaderOn(browsing, origin, details.embeddingOrigin)
+          : !canRequestSystemAccess(contents)
+      )
         return false;
       if (GRANTED_PERMISSIONS.has(permission)) return browsing !== session.fromPartition(AGENT_PARTITION);
       const devices = requested(permission, details.mediaType === undefined ? undefined : [details.mediaType]);

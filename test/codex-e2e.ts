@@ -111,6 +111,9 @@ function fixture(redirectDestination: string) {
     } else if (req.url === '/waiting') {
       events.emit('navigation-started');
       void finishNavigation.then(() => res.writeHead(204).end());
+    } else if (req.url === '/pending-preview') {
+      res.once('close', () => events.emit('preview-closed'));
+      events.emit('preview-requested');
     } else if (req.url === '/editor') {
       res.writeHead(200, { 'content-type': 'text/html' }).end(editorHtml);
     } else if (req.url === '/moved-report') {
@@ -145,6 +148,7 @@ requestAnimationFrame(() => setTimeout(() => { document.querySelector('main').te
   });
   return {
     server,
+    events,
     icons,
     reportText,
     maskedText,
@@ -429,6 +433,22 @@ async function main(): Promise<void> {
     await bar.locator('#new-tab').click();
     await bar.locator('#open-agents').click();
     await agents.waitForFunction(() => document.querySelector<HTMLInputElement>('#shared-url')?.value === '');
+    for (const changingOwner of ['reload', 'close']) {
+      await agents.locator('#shared-url').fill(base + '/pending-preview');
+      await Promise.all([
+        once(site.events, 'preview-requested', { signal: AbortSignal.timeout(5_000) }),
+        agents.locator('#share-page').click(),
+      ]);
+      // The server holds this response open. Revoking the document must end it before the reader's own deadline.
+      await Promise.all([
+        once(site.events, 'preview-closed', { signal: AbortSignal.timeout(5_000) }),
+        changingOwner === 'reload' ? agents.reload() : bar.locator('.tab[aria-selected="true"] .close').click(),
+      ]);
+    }
+    const reopened = await openAgentsPage(app);
+    await reopened.locator('#shared-url').fill(base + '/report');
+    await reopened.locator('#share-page').click();
+    await reopened.locator('#preview-title').filter({ hasText: 'Quarterly report' }).waitFor();
     console.log('PASS: Codex read the signed-in report in keela while the editor tab kept focus, text and selection.');
   } finally {
     site.finishNavigation();

@@ -96,6 +96,7 @@ if (!app.requestSingleInstanceLock()) {
     app.on('before-quit', () => {
       browser.freeze();
     });
+    browser.allowWindows();
     shell = browser;
     const showMenu = (): void => {
       Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(browser)));

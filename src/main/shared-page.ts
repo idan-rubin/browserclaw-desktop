@@ -342,7 +342,8 @@ export class SharedPageReader {
     this.grant = undefined;
     if (!grant) return;
     grant.lifetime.abort();
-    const disconnected = Promise.allSettled([grant.pending]).then(() => grant.browser.close());
+    // Close the owned hidden view immediately, including while its creation or debugger attachment is still pending.
+    const disconnected = Promise.all([Promise.allSettled([grant.pending]), grant.browser.close()]);
     const patience = new AbortController();
     try {
       await Promise.race([disconnected, delay(CLEANUP_TIMEOUT_MS, undefined, { signal: patience.signal })]);

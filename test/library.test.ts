@@ -177,3 +177,35 @@ void test(
     }
   },
 );
+
+void test('changing icons in a populated library defers disk writes and keeps history in visit order', (t) => {
+  const file = join(folder(t), 'library.json');
+  const history = Array.from({ length: 500 }, (_, i) => ({ url: 'https://example.test/' + String(i), title: 'Page' }));
+  const target = history[499];
+  assert.ok(target !== undefined);
+  writeFileSync(file, JSON.stringify({ history, bookmarks: [target] }));
+  const library = new Library(file);
+  const before = readFileSync(file);
+  const notify = t.mock.fn();
+  library.onChange(notify);
+  for (const icon of [
+    'data:image/png;base64,AQID',
+    'data:image/png;base64,AQID',
+    undefined,
+    'invalid',
+    'data:image/png;base64,BAUG',
+  ]) {
+    library.updateFavicon(target.url, icon);
+    library.updateFavicon('https://absent.example', icon);
+  }
+  assert.equal(notify.mock.callCount(), 0);
+  assert.deepEqual(readFileSync(file), before);
+  assert.deepEqual(
+    library.history().map((page) => page.url),
+    history.map((page) => page.url),
+  );
+  library.flushIcons();
+  assert.deepEqual(new Library(file).bookmarks(), [{ ...target, favicon: 'data:image/png;base64,BAUG' }]);
+  assert.deepEqual(new Library(file).history().at(-1), library.bookmarks()[0]);
+  library.flushIcons();
+});

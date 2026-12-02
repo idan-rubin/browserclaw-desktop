@@ -204,14 +204,34 @@ export class ExtensionPackages {
       : children.filter((child) => child.isDirectory()).map((child) => join(root, child.name));
     if (expected !== undefined && candidates.length === 0 && children.some((child) => !child.name.startsWith('.')))
       throw new Error('Its installed folder has no manifest.');
+    // A version directory created by adopt has a known rank even if its manifest
+    // was damaged. Verify the newest committed directory before skipping older ones.
+    const canonical = new Map<string, string>();
+    let newest: string | undefined;
+    let newestVersion = '';
+    if (expected !== undefined) {
+      for (const path of candidates) {
+        const version = /^(\d{1,5}(?:\.\d{1,5}){0,3})_0$/.exec(basename(path))?.[1];
+        if (path === root || version === undefined || files.has(pendingName(path))) continue;
+        canonical.set(path, version);
+        if (newest === undefined || isNewer(version, newestVersion)) {
+          newest = path;
+          newestVersion = version;
+        }
+      }
+    }
+    const ordered = newest === undefined ? candidates : [newest, ...candidates.filter((path) => path !== newest)];
+    let verifiedVersion: string | undefined;
     const found: Found[] = [];
-    for (const path of candidates) {
+    for (const path of ordered) {
       if (expected !== undefined && path !== root && files.has(pendingName(path))) {
         await this.discard(path).catch((error: unknown) => {
           console.warn('keela could not finish clearing an incomplete extension installation.', error);
         });
         continue;
       }
+      const version = canonical.get(path);
+      if (version !== undefined && verifiedVersion !== undefined && isNewer(verifiedVersion, version)) continue;
       const unreadable = new Error('Its saved manifest could not be read.');
       const source = await readFile(join(path, 'manifest.json'), 'utf8').catch((error: unknown) => {
         if (error instanceof Error && 'code' in error && error.code === 'ENOENT' && expected === undefined)
@@ -231,6 +251,7 @@ export class ExtensionPackages {
         .replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
       if (expected !== undefined && expected !== id)
         throw new Error('Its saved manifest belongs to a different extension.');
+      if (path === newest && manifest.version === version) verifiedVersion = version;
       if (expected === undefined) {
         const paths = this.legacyPaths.get(id) ?? new Set<string>();
         paths.add(path);

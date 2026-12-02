@@ -1,5 +1,4 @@
 import { app, clipboard } from 'electron';
-import type { WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { CodexPagePreview, CodexSharingState } from '../shared/api';
@@ -25,8 +24,8 @@ export function registerCodexSharing(
 ): () => Promise<void> | undefined {
   const userData = app.getPath('userData');
   const reader = new SharedPageReader(pages);
-  type Draft = CodexPagePreview & { url: string; document: symbol };
-  let drafts = new WeakMap<WebContents, Draft>();
+  type Draft = CodexPagePreview & { url: string };
+  let drafts = new WeakMap<AbortSignal, Draft>();
   let shared: Draft | undefined;
   let changing = false;
   const shutdown = new AbortController();
@@ -45,14 +44,20 @@ export function registerCodexSharing(
 
   handle('codex:get-state', state);
   handle('codex:preview', async (event, input: unknown): Promise<CodexPagePreview> => {
-    const { sender } = event;
     const document = trustedDocument(event, 'codex:preview');
     if (typeof input !== 'string' || input.length > 8192) throw new Error('Enter the address of the page to preview.');
     if (changing || shutdown.signal.aborted) throw new Error('Page sharing is already changing.');
     if (shared !== undefined) throw new Error('Stop sharing the current page first.');
     changing = true;
-    drafts.delete(sender);
+    drafts.delete(document);
     const url = input.trim();
+    let canceled: Promise<void> | undefined;
+    const cancel = (): void => {
+      canceled = reader.disable();
+      // The preview finally block awaits cleanup even if the originating renderer has gone away.
+      void canceled.catch(() => undefined);
+    };
+    document.addEventListener('abort', cancel, { once: true });
     try {
       await reader.enable(url);
       const { title, text } = previewText(await reader.read());
@@ -60,23 +65,25 @@ export function registerCodexSharing(
       const id = randomUUID();
       if (trustedDocument(event, 'codex:preview') !== document)
         throw new Error('Preview the page again before sharing.');
-      drafts.set(sender, { id, title, text, url, document });
+      drafts.set(document, { id, title, text, url });
       return { id, title, text };
     } finally {
       try {
-        await reader.disable();
+        document.removeEventListener('abort', cancel);
+        await (canceled ?? reader.disable());
       } finally {
         changing = false;
       }
     }
   });
-  handle('codex:discard-preview', ({ sender }, id: unknown) => {
-    if (typeof id === 'string' && drafts.get(sender)?.id === id) drafts.delete(sender);
+  handle('codex:discard-preview', (event, id: unknown) => {
+    const document = trustedDocument(event, 'codex:discard-preview');
+    if (typeof id === 'string' && drafts.get(document)?.id === id) drafts.delete(document);
   });
   handle('codex:share', async (event, id: unknown) => {
-    const draft = drafts.get(event.sender);
-    if (draft === undefined || draft.id !== id || draft.document !== trustedDocument(event, 'codex:share'))
-      throw new Error('Preview the page again before sharing.');
+    const document = trustedDocument(event, 'codex:share');
+    const draft = drafts.get(document);
+    if (draft === undefined || draft.id !== id) throw new Error('Preview the page again before sharing.');
     if (changing || shutdown.signal.aborted || shared !== undefined)
       throw new Error('Page sharing is already changing.');
     drafts = new WeakMap();
@@ -84,8 +91,7 @@ export function registerCodexSharing(
     try {
       await bridge.hold(HOLDER);
       shutdown.signal.throwIfAborted();
-      if (draft.document !== trustedDocument(event, 'codex:share'))
-        throw new Error('Preview the page again before sharing.');
+      if (document !== trustedDocument(event, 'codex:share')) throw new Error('Preview the page again before sharing.');
       shared = draft;
       return state();
     } catch (error) {

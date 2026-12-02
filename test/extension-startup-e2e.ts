@@ -10,17 +10,33 @@ interface Shown {
   message: string;
   detail: string;
   buttons: string[];
+  blocked: string[];
 }
 
 // A native prompt cannot be clicked from a test. This answers it with the button named in the environment
 // and keeps what it asked.
 const ANSWER_PROMPTS = `
-const { dialog } = require('electron');
+const { app, dialog } = require('electron');
+let host;
+app.once('ready', () => {
+  const { Extensions } = require(require('node:path').join(app.getAppPath(), 'dist/main/browser/extensions.js'));
+  const start = Extensions.prototype.start;
+  Extensions.prototype.start = function () {
+    host = this.host;
+    return start.call(this);
+  };
+});
 const shown = [];
 globalThis.__keelaTestPrompts = shown;
 dialog.showMessageBox = (...args) => {
   const options = args[args.length - 1];
-  shown.push({ message: options.message, detail: options.detail, buttons: options.buttons });
+  const blocked = [];
+  // Exercise the callbacks of an already running extension while the startup warning is still open.
+  for (const callback of ['createTab', 'createWindow']) {
+    try { host[callback]('about:blank', true); }
+    catch (error) { blocked.push(error.message); }
+  }
+  shown.push({ message: options.message, detail: options.detail, buttons: options.buttons, blocked });
   return Promise.resolve({ response: options.buttons.indexOf(process.env.KEELA_TEST_PROMPT_ANSWER), checkboxChecked: false });
 };
 `;
@@ -60,6 +76,7 @@ export async function checkDamagedExtensionStartup(): Promise<void> {
       `${damaged}: Its saved manifest could not be read.\n\n` +
         'keela can open without it. Pages will load without its protection and features.',
     );
+    assert.deepEqual(asked.blocked, Array(2).fill('keela is still loading your extensions.'));
     assert.deepEqual(asked.buttons, ['Open Without It', 'Restart', 'Show Extensions Folder and Quit', 'Quit']);
   } finally {
     await app?.close().catch(() => undefined);

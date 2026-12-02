@@ -324,3 +324,46 @@ void test('explains permissions with reach beyond the requested host at install 
   assert.match(scoped, /disables native messaging/);
   assert.doesNotMatch(scoped, /across all personal web tabs/);
 });
+
+void test('compares grouped files, recipients and URL lifetimes without repeating the permission text', () => {
+  const sites = ['https://one.example/*', 'https://two.example/*'];
+  const urls = (resources: string[], matches: string[], dynamic = false) => ({
+    resources,
+    matches,
+    use_dynamic_url: dynamic,
+  });
+  const rules = (...groups: ReturnType<typeof urls>[]) => ({ web_accessible_resources: groups });
+  const both = rules(urls(['icon.png', 'reader.js'], sites));
+  const split = rules(urls(['icon.png'], sites), urls(['reader.js'], sites));
+  assert.equal(asksForMore(split, both), false);
+  assert.equal(asksForMore(both, split), false);
+  assert.equal(
+    asksForMore(rules(urls(['icon.png'], sites), urls(['reader.js'], ['https://one.example/*'])), both),
+    true,
+  );
+  assert.equal(asksForMore(rules(urls(['icon.png'], sites, true)), both), true);
+  assert.equal(asksForMore(both, rules(urls([], sites), urls(['unused'], []))), false);
+  const detail = installAccessDetails(both);
+  for (const term of ['icon.png', 'reader.js', ...sites]) assert.equal(detail.split(term).length, 2);
+  const files = Array.from({ length: 400 }, (_, i) => 'icons/' + String(i) + '.png');
+  const recipients = Array.from({ length: 100 }, (_, i) => 'https://site' + String(i) + '.example/*');
+  const standard = rules(urls(files, recipients));
+  assert.equal(asksForMore(standard, standard), false);
+  assert.ok(installAccessDetails(standard).length < 12_000);
+  // Many rearranged declarations can require an expensive proof of equivalent
+  // access. The old extension stays in place until the person reviews the group.
+  const splitLibrary = rules(urls(files.slice(0, 200), recipients), urls(files.slice(200), recipients));
+  assert.equal(asksForMore(splitLibrary, standard), true);
+  assert.match(describeIncrease(splitLibrary, standard), /expose icons\/0\.png/);
+});
+
+void test('keeps oversized permission reviews pending and refuses incomplete detail', () => {
+  const long = { host_permissions: ['https://example.test/' + 'a'.repeat(18_000)] };
+  assert.equal(asksForMore({}, long), true);
+  assert.throws(() => installAccessDetails(long), /too large to review/);
+  assert.throws(() => describeIncrease({}, long), /too large to review/);
+  const legacy = { host_permissions: ['https://example.test/' + 'a'.repeat(256 * 1024)] };
+  assert.equal(asksForMore({}, legacy), true);
+  assert.throws(() => describeIncrease({}, legacy), /too large to review/);
+  assert.match(describeIncrease(legacy, { permissions: ['tabs'] }), /Tab access/);
+});

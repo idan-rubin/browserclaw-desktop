@@ -16,6 +16,7 @@ import type { SavedWindow } from '../session-store';
 import { shareable } from '../shared-page';
 import { isOwnPage, ownPage } from './own-pages';
 import { IconRequests, pageIcon } from './favicon';
+import { replaceSignInCookies, signInCookies } from './sign-in-cookies';
 
 const PRELOADS = join(__dirname, '..', '..', 'preload');
 const TOOLBAR_PAGE = 'renderer/browser/index.html';
@@ -38,53 +39,6 @@ export const AGENTS_ADDRESS = 'keela://agents';
 export const PARTITION = 'persist:browser';
 export const AGENT_PARTITION = 'persist:agent-browser';
 export const SIGN_IN_PARTITION = 'agent-private-sign-in';
-
-interface SignInCookie {
-  name: string;
-  value: string;
-  domain: string;
-  path: string;
-  httpOnly: boolean;
-  secure: boolean;
-  sameSite?: 'Strict' | 'Lax' | 'None';
-  session: boolean;
-  expires: number;
-  priority: string;
-  sourceScheme: string;
-  sourcePort: number;
-  partitionKey?: unknown;
-  partitionKeyOpaque?: boolean;
-}
-
-async function readSignInCookies(contents: WebContents, address: string): Promise<Record<string, unknown>[]> {
-  const inspector = contents.debugger;
-  inspector.attach('1.3');
-  try {
-    // Electron's session.cookies.get({url}) includes all partition keys, but its Cookie object drops the key.
-    const { cookies } = (await inspector.sendCommand('Network.getCookies', { urls: [address] })) as {
-      cookies: SignInCookie[];
-    };
-    return cookies
-      .filter((cookie) => cookie.partitionKey === undefined && cookie.partitionKeyOpaque !== true)
-      .map(
-        ({ name, value, path, httpOnly, secure, sameSite, session, expires, priority, sourceScheme, sourcePort }) => ({
-          url: address,
-          name,
-          value,
-          path,
-          httpOnly,
-          secure,
-          priority,
-          sourceScheme,
-          sourcePort,
-          ...(sameSite === undefined ? {} : { sameSite }),
-          ...(session ? {} : { expires }),
-        }),
-      );
-  } finally {
-    if (inspector.isAttached()) inspector.detach();
-  }
-}
 
 interface Tab {
   id: number;
@@ -287,10 +241,15 @@ export class KeelaWindow {
       }
     };
     contents.on('did-start-navigation', navigation);
-    let cookies: Record<string, unknown>[];
+    let cookies: Awaited<ReturnType<typeof signInCookies>>;
     try {
       verifySelection();
-      cookies = await readSignInCookies(contents, address);
+      contents.debugger.attach('1.3');
+      try {
+        cookies = await signInCookies(contents.debugger, address);
+      } finally {
+        if (!contents.isDestroyed() && contents.debugger.isAttached()) contents.debugger.detach();
+      }
       verifySelection();
     } finally {
       contents.off('did-start-navigation', navigation);
@@ -301,14 +260,12 @@ export class KeelaWindow {
     this.window.setEnabled(false);
     try {
       this.replaceTabs();
-      if (cookies.length > 0) {
-        const staging = this.webView(undefined, AGENT_PARTITION).webContents;
-        try {
-          staging.debugger.attach('1.3');
-          await staging.debugger.sendCommand('Network.setCookies', { cookies });
-        } finally {
-          if (!staging.isDestroyed()) staging.close();
-        }
+      const staging = this.webView(undefined, AGENT_PARTITION).webContents;
+      try {
+        staging.debugger.attach('1.3');
+        await replaceSignInCookies(staging.debugger, address, cookies);
+      } finally {
+        if (!staging.isDestroyed()) staging.close();
       }
       if (this.gone) throw new Error('The agent window closed.');
       this.privateSignIn = false;
@@ -393,6 +350,10 @@ export class KeelaWindow {
   changed(): void {
     if (this.gone) return;
     this.host.touched();
+    this.announceState();
+  }
+
+  private announceState(): void {
     if (this.announcing) return;
     this.announcing = true;
     setImmediate(() => {
@@ -729,10 +690,11 @@ export class KeelaWindow {
       const page = contents.getURL();
       const icon = await pageIcon(contents.session, page, candidates, signal);
       if (signal.aborted || contents.isDestroyed() || page !== contents.getURL()) return;
+      if (tab.favicon === icon) return;
       tab.favicon = icon;
       tab.faviconSite = site(page);
-      this.remember(tab);
-      update();
+      if (this.recordable(tab)) this.host.library.updateFavicon(page, icon);
+      this.announceState();
     });
     contents.on('did-start-navigation', (event) => {
       if (!event.isMainFrame || event.isSameDocument || event.url.startsWith(ERROR_URL)) return;
@@ -962,8 +924,12 @@ export class KeelaWindow {
     return { id: tab.id, title, loading: tab.view.webContents.isLoading(), ...this.icon(tab) };
   }
 
+  private recordable(tab: Tab): boolean {
+    return !this.agent && tab.kind === 'web' && tab.failed === undefined && !tab.omitFromRecords;
+  }
+
   private remember(tab: Tab): void {
-    if (this.agent || tab.kind !== 'web' || tab.failed !== undefined || tab.omitFromRecords) return;
+    if (!this.recordable(tab)) return;
     const contents = tab.view.webContents;
     const url = contents.getURL();
     if (!isWeb(url) || contents.isLoading()) return;

@@ -216,15 +216,23 @@ export class Extensions {
     });
   }
 
-  update(id: string, owner: BaseWindow | undefined): Promise<void> {
-    return this.updates.update(id, (current, staged) =>
-      approve(
-        owner,
-        `Update ${extensionLabel(current.name)}?\nNew version name ${extensionLabel(staged.name)}\nExtension ID ${current.id}`,
-        describeIncrease(current.manifest, staged.manifest),
-        'Update',
-      ),
-    );
+  async update(id: string, owner: BaseWindow | undefined): Promise<void> {
+    try {
+      await this.updates.update(id, (current, staged) =>
+        approve(
+          owner,
+          `Update ${extensionLabel(current.name)}?\nNew version name ${extensionLabel(staged.name)}\nExtension ID ${current.id}`,
+          describeIncrease(current.manifest, staged.manifest),
+          'Update',
+        ),
+      );
+    } catch (error) {
+      await ask(owner?.isDestroyed() === true ? undefined : owner, {
+        type: 'error',
+        message: 'keela could not update this extension.',
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private owner(frame: WebFrameMain): BaseWindow | undefined {

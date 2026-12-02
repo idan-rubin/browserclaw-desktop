@@ -41,6 +41,7 @@ void test('revoking during background tab creation closes only the new tab and s
   const read = reader.read();
   const stopped = reader.disable();
   assert.equal(reader.enabled, false);
+  assert.equal(disconnects, 1, 'Revocation must close the hidden host before an in-flight creation finishes.');
   events.emit('created');
   await assert.rejects(read);
   await stopped;

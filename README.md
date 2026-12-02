@@ -64,7 +64,7 @@ Under **Connect Codex**, copy the setup command and run it in Terminal with Node
 
 1. Connect Codex on the Agents page. In the project where you will start Codex, run `npm install browserclaw` so a Node.js script in that project can import the library.
 2. Choose **Open agent browser** on the Agents page, or **File → Open Agent Window** (⇧⌘N). You have control initially. To sign in, enter the site’s address yourself in the blank tab. Check the address bar before typing credentials.
-3. Choose **Hand back** to let Codex use the agent window. keela opens a new copy of the selected page and copies applicable unpartitioned cookies to that exact host in the agent profile. Wait for the selected page to finish navigating before handback. Sign-ins that rely on local storage may require another authentication method. Start Codex with local network access, then ask it, for example, “Use the browserclaw keela browser to add the report to my reading list.”
+3. Choose **Hand back** to let Codex use the agent window. keela opens a new copy of the selected page and replaces the agent cookies that apply to that page. It copies unpartitioned sign-in cookies to the exact host. Removing an old domain-wide agent cookie can also sign the agent out on sibling sites. Wait for the selected page to finish navigating before handback. Sign-ins that rely on local storage may require another authentication method. Start Codex with local network access, then ask it, for example, “Use the browserclaw keela browser to add the report to my reading list.”
 
    ```bash
    codex --sandbox workspace-write -c sandbox_workspace_write.network_access=true
