@@ -251,6 +251,7 @@ export class BrowserclawWindow {
 
     this.window.setEnabled(false);
     let staging: WebContentsView | undefined;
+    let destination: Tab | undefined;
     try {
       this.replaceTabs();
       staging = this.webView(undefined, AGENT_PARTITION);
@@ -266,13 +267,26 @@ export class BrowserclawWindow {
         { inspector: contents.debugger, flush: () => store.flushStore(), signal: connected },
         join(app.getPath('userData'), 'agent-sign-in-recovery.json'),
         selected,
-        () => this.openHandbackTab(selected?.address ?? 'about:blank', connected),
+        () => {
+          if (this.gone) throw new Error('The agent window closed.');
+          this.privateSignIn = false;
+          this.clearTabs();
+          return this.adopt(this.webView(), 'web', { keepFocus: true });
+        },
       );
-      await waitForHandback(transfer, connected);
+      destination = await waitForHandback(transfer, connected);
+      await this.loadHandbackTab(destination, selected?.address ?? 'about:blank', signal);
     } catch (error) {
       if (!this.gone && !closing.aborted) {
         this.privateSignIn = true;
-        this.replaceTabs(selected?.address);
+        this.replaceTabs(destination === undefined ? selected?.address : undefined);
+        if (destination !== undefined && selected !== undefined)
+          throw new Error(
+            'The agent profile was updated, but the page could not open. Hand back the blank tab to continue.',
+            {
+              cause: error,
+            },
+          );
       }
       throw error;
     } finally {
@@ -293,11 +307,8 @@ export class BrowserclawWindow {
     this.reopenable.length = 0;
   }
 
-  private async openHandbackTab(address: string, signal: AbortSignal): Promise<void> {
-    if (this.gone) throw new Error('The agent window closed.');
-    this.privateSignIn = false;
-    this.clearTabs();
-    const tab = this.adopt(this.webView(), 'web', { keepFocus: true });
+  private async loadHandbackTab(tab: Tab, address: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
     tab.pending = address;
     const contents = tab.view.webContents;
     let committed!: () => void;

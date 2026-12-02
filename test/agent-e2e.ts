@@ -108,7 +108,10 @@ function shop() {
       else if (path === '/receipt') reply = page('<!doctype html><title>Receipt</title><h1>Receipt</h1>');
       else if (path === '/partner-offer') reply = page('<!doctype html><title>Offer</title><h1>Offer</h1>');
       if (RECORDED.has(path)) seen.push(`${String(reply.status)} ${req.url ?? ''}`);
-      res.writeHead(reply.status, reply.headers).end(reply.body);
+      const send = (): void => {
+        res.writeHead(reply.status, reply.headers).end(reply.body);
+      };
+      if (path !== '/account' || !signedIn || !events.emit('signed-in-account', send)) send();
     });
   });
   return {
@@ -116,6 +119,10 @@ function shop() {
     password,
     seen,
     pendingNavigation,
+    holdNextAccount: async () => {
+      const [send] = (await once(events, 'signed-in-account', { signal: AbortSignal.timeout(15_000) })) as [() => void];
+      return send;
+    },
     finishNavigation: () => events.emit('finish-navigation'),
     publishOrderStatus: () => events.emit('publish'),
   };
@@ -432,6 +439,8 @@ async function main(): Promise<void> {
 
     const browserclaw = app;
     let handedBack: Promise<void> | undefined;
+    let journalPresent: boolean | undefined;
+    let discoveryStatus: number | undefined;
     const waited = await codex('wait_for_control', 'Wait until the agent browser is yours again.', async () => {
       const tab = await signIn(browserclaw, base, site.password);
       const stopped = createServer();
@@ -497,9 +506,32 @@ async function main(): Promise<void> {
           throw new Error('Expected both fixture partitions.');
       }, base);
       // Late enough that Codex is normally already waiting; either order must end the wait.
-      handedBack = delay(1_500).then(() => window.locator('#hand-back').click());
+      handedBack = delay(1_500).then(async () => {
+        const account = site.holdNextAccount();
+        await window.locator('#hand-back').click();
+        const send = await account;
+        try {
+          journalPresent = existsSync(join(browserclawData, 'agent-sign-in-recovery.json'));
+          const { endpoint, token } = JSON.parse(readFileSync(connectionFile, 'utf8')) as {
+            endpoint: string;
+            token: string;
+          };
+          discoveryStatus = (
+            await fetch(new URL('/json/list', endpoint), {
+              headers: { Authorization: 'Bearer ' + token },
+            })
+          ).status;
+        } finally {
+          send();
+        }
+      });
     });
     await handedBack;
+    assert.equal(journalPresent, false, 'The cookie handback must commit before the destination receives a request.');
+    assert.ok(
+      discoveryStatus === 403 || discoveryStatus === 423,
+      'Discovery must stay locked until the destination commits.',
+    );
     assert.match(waited.output, /The browser is yours again\./);
     told.push(...waited.modelInput);
     await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
