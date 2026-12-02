@@ -1,5 +1,6 @@
 import type { ContextMenuParams, MenuItem, MenuItemConstructorOptions, WebContents } from 'electron';
 import { isWeb } from '../../shared/address';
+import { extensionName } from '../extension-access';
 import { wildcard } from './extension-pattern';
 
 type Fields = Record<string, unknown>;
@@ -238,7 +239,11 @@ export function protectMenuRendering(instance: unknown): void {
     try {
       const active = store.getActiveTabOfCurrentWindow();
       const view = scoped(id, menuAddress(active?.getURL()));
-      return view.buildMenuItemsForExtension(id, kind);
+      const items = view.buildMenuItemsForExtension(id, kind);
+      for (const item of items) {
+        if (item.type !== 'separator') item.label = `Extension command — ${extensionName(item.label)}`;
+      }
+      return items;
     } catch (error) {
       console.warn('browserclaw could not display an extension action menu.', error);
       return [];

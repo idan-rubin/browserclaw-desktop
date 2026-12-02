@@ -31,7 +31,7 @@ void test('personal context menu items match the requested site and target and k
     buildMenuItemsForExtension(id: string) {
       return [...(this.menus.get(id)?.values() ?? [])]
         .filter((item) => Array.isArray(item.contexts) && item.contexts.includes('browser_action'))
-        .map((item) => item.title);
+        .map((item) => ({ label: item.title }));
     },
   };
   const store = {
@@ -98,7 +98,7 @@ void test('personal context menu items match the requested site and target and k
     contexts: ['action'],
     documentUrlPatterns: ['https://example.test/*'],
   });
-  assert.deepEqual(store.buildMenuItems('second', 'action'), ['Read page']);
+  assert.deepEqual(store.buildMenuItems('second', 'action'), [{ label: 'Extension command — Read page' }]);
 });
 
 void test('menu admission bounds each owner, allows normal nested commands and frees capacity on removal', () => {

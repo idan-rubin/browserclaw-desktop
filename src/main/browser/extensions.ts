@@ -13,6 +13,7 @@ import {
   describeIncrease,
   extensionLabel,
   extensionName,
+  identifyMenuItems,
   installAccessDetails,
   menuOwnerNames,
 } from '../extension-access';
@@ -177,22 +178,28 @@ export class Extensions {
   menuItems(contents: WebContents, params: ContextMenuParams): Electron.MenuItem[] {
     const items = this.api.getContextMenuItems(contents, params);
     const owners = menuOwnerNames(this.loaded.values());
-    return items.filter((item) => {
+    const actions = items.flatMap((item) => {
       const grouped = item.id.startsWith('group');
-      const owner = owners.get((grouped ? item.id.slice('group'.length) : item.id.split('/')[0]) ?? '');
-      if (owner === undefined) return false;
-      item.label = grouped ? owner : `${owner} — ${extensionName(item.label)}`;
-      return true;
+      const id = (grouped ? item.id.slice('group'.length) : item.id.split('/')[0]) ?? '';
+      const owner = owners.get(id);
+      return owner === undefined
+        ? []
+        : [{ id, item, label: grouped ? owner : `${owner} — ${extensionName(item.label)}` }];
+    });
+    return identifyMenuItems(actions).map(({ item, label }) => {
+      item.label = label;
+      return item;
     });
   }
 
   installed(): Installed[] {
+    const owners = menuOwnerNames(this.loaded.values());
     return [...this.loaded.values()].map((extension) => {
       const manifest = extension.manifest as Manifest;
       const page = manifest.options_ui?.page ?? manifest.options_page;
       return {
         id: extension.id,
-        name: extension.name,
+        name: owners.get(extension.id) ?? extension.id,
         options: extensionPage(extension.id, page),
         updateWaiting: this.updates.needsApproval(extension.id),
       };

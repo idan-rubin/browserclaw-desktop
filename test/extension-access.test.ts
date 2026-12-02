@@ -4,6 +4,7 @@ import {
   asksForMore,
   describeIncrease,
   extensionLabel,
+  identifyMenuItems,
   installAccessDetails,
   menuOwnerNames,
   message,
@@ -294,6 +295,16 @@ void test('names each extension in the page menu, with its ID only when another 
   assert.deepEqual(
     [...owners.values()],
     ['Grammarly', `Reader (${'b'.repeat(32)})`, `Reader (${'c'.repeat(32)})`, 'd'.repeat(32)],
+  );
+});
+
+void test('labels rendered actions with their owners when names collide or imitate an ID', () => {
+  const ids = ['a'.repeat(32), 'b'.repeat(32), 'c'.repeat(32)] as const;
+  const label = 'Reader — Open — Note';
+  const items = ids.map((id, index) => ({ id, label: index === 2 ? `${label} (${ids[0]})` : label }));
+  assert.deepEqual(
+    identifyMenuItems(items).map((item) => item.label),
+    [`${label} (${ids[0]})`, `${label} (${ids[1]})`, `${label} (${ids[0]}) (${ids[2]})`],
   );
 });
 
