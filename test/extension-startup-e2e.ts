@@ -22,7 +22,6 @@ export async function checkDamagedExtensionStartup(): Promise<void> {
   const prompt = (): Shown => JSON.parse(readFileSync(report, 'utf8')) as Shown;
   let app: ElectronApplication | undefined;
   try {
-    // Quit deliberately exits without creating a renderer. No Playwright connection is needed to observe that.
     const options = launchOptions(userData, { KEELA_TEST_PROMPT_ANSWER: 'Quit' });
     const executable = options.executablePath ?? (createRequire(__filename)('electron') as string);
     const { stderr } = await exec(executable, options.args, { cwd: options.cwd, env: options.env, timeout: 30_000 });

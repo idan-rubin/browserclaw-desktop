@@ -53,8 +53,6 @@ function ask(owner: BaseWindow | undefined, options: MessageBoxOptions): Promise
   return owner === undefined ? dialog.showMessageBox(options) : dialog.showMessageBox(owner, options);
 }
 
-// Native message boxes can clip a long permission list. Let the user read each
-// part before offering the action that installs the package.
 async function approve(
   owner: BaseWindow | undefined,
   message: string,
@@ -145,8 +143,6 @@ export class Extensions {
   }
 
   addTab(contents: WebContents, window: BaseWindow): void {
-    // The SDK stores its last favicon on WebContents and reuses it when building
-    // a new tab record. Clear the old document's metadata before publishing a commit.
     const clearFavicon = (): void => {
       delete (contents as WebContents & { favicon?: string }).favicon;
     };

@@ -54,7 +54,6 @@ export function registerCodexSharing(
     let canceled: Promise<void> | undefined;
     const cancel = (): void => {
       canceled = reader.disable();
-      // The preview finally block awaits cleanup even if the originating renderer has gone away.
       void canceled.catch(() => undefined);
     };
     document.addEventListener('abort', cancel, { once: true });

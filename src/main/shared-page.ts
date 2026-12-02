@@ -342,7 +342,6 @@ export class SharedPageReader {
     this.grant = undefined;
     if (!grant) return;
     grant.lifetime.abort();
-    // Close the owned hidden view immediately, including while its creation or debugger attachment is still pending.
     const disconnected = Promise.all([Promise.allSettled([grant.pending]), grant.browser.close()]);
     const patience = new AbortController();
     try {
@@ -353,7 +352,6 @@ export class SharedPageReader {
   }
 }
 
-// Render invisible formatting controls explicitly in both the preview and the shared copy.
 export function previewText(page: PageText): PageText {
   const visible = (value: string): string =>
     value.replace(/(?!\n)[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, (character) =>

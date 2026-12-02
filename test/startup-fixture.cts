@@ -1,4 +1,3 @@
-// The macOS E2E package uses this entry point. The source test loads it with Electron's -r option.
 import { app, BaseWindow, dialog } from 'electron';
 import type { MessageBoxOptions } from 'electron';
 import { writeFileSync } from 'node:fs';
@@ -12,7 +11,6 @@ if (answer !== undefined) {
   let host: ExtensionHost;
   app.once('ready', () => {
     const implementation = fromApp()('./dist/main/browser/extensions.js') as { Extensions: typeof Extensions };
-    // The wrapper below calls the original with the same Extensions instance.
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const start = implementation.Extensions.prototype.start;
     implementation.Extensions.prototype.start = function () {

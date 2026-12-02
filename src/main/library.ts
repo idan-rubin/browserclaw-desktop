@@ -121,7 +121,6 @@ export class Library {
     this.changed();
   }
 
-  // The next ordinary library save or clean shutdown persists the most recent icons together.
   updateFavicon(url: string, favicon: string | undefined): void {
     if (favicon !== undefined && !isStoredIcon(favicon)) return;
     for (const entries of [this.saved.history, this.saved.bookmarks]) {

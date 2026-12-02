@@ -404,7 +404,6 @@ async function main(): Promise<void> {
         once(site.events, 'preview-requested', { signal: AbortSignal.timeout(5_000) }),
         agents.locator('#share-page').click(),
       ]);
-      // The server holds this response open. Revoking the document must end it before the reader's own deadline.
       await Promise.all([
         once(site.events, 'preview-closed', { signal: AbortSignal.timeout(5_000) }),
         changingOwner === 'reload' ? agents.reload() : bar.locator('.tab[aria-selected="true"] .close').click(),

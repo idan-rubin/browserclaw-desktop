@@ -335,8 +335,6 @@ void test('compares grouped files, recipients and URL lifetimes without repeatin
   const standard = rules(urls(files, recipients));
   assert.equal(asksForMore(standard, standard), false);
   assert.ok(installAccessDetails(standard).length < 12_000);
-  // Many rearranged declarations can require an expensive proof of equivalent
-  // access. The old extension stays in place until the person reviews the group.
   const splitLibrary = rules(urls(files.slice(0, 200), recipients), urls(files.slice(200), recipients));
   assert.equal(asksForMore(splitLibrary, standard), true);
   assert.match(describeIncrease(splitLibrary, standard), /expose icons\/0\.png/);

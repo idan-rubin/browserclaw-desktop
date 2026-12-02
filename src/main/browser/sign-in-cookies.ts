@@ -44,7 +44,6 @@ export async function signInCookies(inspector: Inspector, address: string): Prom
     throw new Error(
       'This page has overlapping sign-in cookies. Sign out of the site and sign in again before handing it back.',
     );
-  // Chromium computes this using its public suffix list, including private registries.
   const { frameTree } = (await inspector.sendCommand('Page.getFrameTree')) as {
     frameTree: { frame: { domainAndRegistry: string } };
   };

@@ -137,8 +137,7 @@ function cookieAllowed(grants: Grants, cookie: Fields): boolean {
   );
 }
 
-// Chromium lets trustworthy HTTP loopback origins replace Secure cookies. A normal
-// set or expiration can replace an existing Secure cookie with the same identity.
+// Chromium lets HTTP loopback origins overwrite Secure cookies.
 function trustworthyHttp(target: URL): boolean {
   const host = target.hostname.replace(/\.$/, '');
   return (
@@ -309,13 +308,9 @@ export function enforceExtensionAccess(
     const details = fields(args[0]);
     if (method.startsWith('browserAction.') && details.tabId !== undefined) {
       const tab = details.tabId;
-      // The SDK removes state when a registered personal tab closes. It also accepts
-      // arbitrary keys, which would never receive that removal event.
       if (typeof tab !== 'number' || store.getTabById(tab) === undefined) denied();
     }
     if (method === 'notifications.create') {
-      // The OS attributes every notification to keela. Reserve the native title for its
-      // authenticated extension ID and keep the extension's own heading in the body.
       const index = typeof args[0] === 'string' ? 1 : 0;
       const options = fields(args[index]);
       if (
@@ -336,12 +331,9 @@ export function enforceExtensionAccess(
       };
     }
     if (method === 'notifications.update') {
-      // These are the only update fields implemented by the pinned SDK.
       const { priority, silent } = fields(args[1]);
       args[1] = { priority, silent };
     }
-    // The SDK builds a single native menu from all extensions and indexes the items
-    // by ID. Keep IDs and parent references private to the extension that registered them.
     if (method === 'contextMenus.create') args[0] = prepareMenuItem(sdk.api.contextMenus, id, details);
     if (method === 'contextMenus.remove') {
       const key = menuKey(id, args[0]);

@@ -71,7 +71,6 @@ void test('startup awaits the latest installed extension and its worker, and rep
       return packages.adopt(id, staged);
     };
     const updated = await stageUpdate();
-    // An interrupted adoption leaves the last activated version selected at restart.
     await new ExtensionPackages(root).loadInstalled(session);
     assert.deepEqual(sources, [join(location, '1.10_0'), join(location, '1.10_0')]);
     assert.deepEqual((await readdir(location)).sort(), ['1.10_0', '1.2_0']);
@@ -82,8 +81,6 @@ void test('startup awaits the latest installed extension and its worker, and rep
       ]);
     }
     assert.equal(sources.length, 2);
-    // A repaired, activated newer version must survive restart even while the
-    // formerly damaged version is still present in its older canonical folder.
     await packages.activate(session, id, await stageUpdate());
     assert.deepEqual(await new ExtensionPackages(root).loadInstalled(session), []);
     assert.deepEqual(sources.slice(2), [updated, updated]);

@@ -198,7 +198,6 @@ export class AgentGateway {
   }
 
   private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
-    // An upgraded socket belongs to us even when we reject it before ws attaches.
     socket.on('error', () => socket.destroy());
     const refuse = (status: string): void => {
       socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n', () => socket.destroy());

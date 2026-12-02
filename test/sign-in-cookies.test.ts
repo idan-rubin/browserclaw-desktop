@@ -39,8 +39,7 @@ function journal(t: TestContext): string {
   return join(folder, 'recovery.json');
 }
 
-// The staging debugger is attached to a blank document. Supplying a URL to Network.getCookies
-// selects its unpartitioned cookies but does not change the debugger's top-level partition key.
+// A Network.getCookies URL filter preserves the staging document’s top-level partition key.
 function inspector(
   before: Cookie[],
   after = before,

@@ -35,7 +35,6 @@ export class ExtensionUpdates {
     const current = this.browsing.extensions.getExtension(id);
     if (current === null || !this.packages.isStoreInstall(current)) return;
     const offered = await this.offered(current);
-    // A removal or replacement can finish while the store is replying.
     if (!this.stillInstalled(current)) return;
     if (offered === undefined || !isNewer(offered, current.version)) {
       this.forget(id);

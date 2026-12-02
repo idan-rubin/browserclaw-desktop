@@ -966,7 +966,6 @@ void test('reserves native capacity before concurrent tab attaches and frees all
   const over = await agent.call('Target.attachToTarget', tabAttach);
   assert.deepEqual(over.error, { code: -32000, message: 'Too many debugger sessions.' });
   assert.equal(ran('Target.attachToTarget').length, 2);
-  // Chromium may announce the requested attachment before returning its command response.
   emit('Target.attachedToTarget', frameSession('requested'), 'S1');
   finish({ sessionId: 'requested' });
   assert.deepEqual((await attaching).result, { sessionId: 'requested' });

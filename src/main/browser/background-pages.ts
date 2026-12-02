@@ -143,7 +143,6 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
     };
     const topFrame = frameTree.frame.id;
     if (!topFrame) throw new Error('keela could not identify the preview frame.');
-    // HTTP never sends a fragment. The navigation and extraction checks still compare the entire document address.
     const requestAddress = this.address.split('#', 1)[0];
     inspector.on('message', (_event, method: string, params: unknown) => {
       if (method === 'Fetch.requestPaused') {

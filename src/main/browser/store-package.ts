@@ -24,7 +24,6 @@ export function idFor(bytes: Buffer): string {
   return bytes.toString('hex').replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
 }
 
-// Verify exactly the archive we pass to the ZIP decoder. The CRX envelope is never extracted.
 export async function verifyStorePackage(
   bytes: Buffer,
   id: string,
@@ -127,7 +126,6 @@ async function unpackStorePackage(bytes: Buffer, id: string, home: string): Prom
   }
   const manifestText = zip.readAsText('manifest.json');
   const manifest = JSON.parse(manifestText) as { version?: unknown; key?: unknown };
-  // Chromium extension versions contain at most four numeric components. This value names a directory.
   if (
     typeof manifest.version !== 'string' ||
     !/^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){0,3}$/.test(manifest.version) ||

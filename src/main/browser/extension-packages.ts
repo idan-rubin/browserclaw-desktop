@@ -57,7 +57,6 @@ async function displayName(folder: string, manifest: Manifest): Promise<string> 
   return message(await json(join(folder, '_locales', locale, 'messages.json')), name) ?? text(manifest.name);
 }
 
-// Archive parsing, signature checks and ZIP expansion run outside the browser's main process.
 function downloadStorePackage(id: string, home: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const worker = utilityProcess.fork(require.resolve('./store-package'), [id, home, process.versions.chrome], {
@@ -82,8 +81,6 @@ function downloadStorePackage(id: string, home: string): Promise<string> {
   });
 }
 
-// Keep Chromium's own permission set in sync with the runtime IPC policy on
-// fresh installs, restored installs, updates and rollback loads.
 async function restrictManifest(path: string): Promise<void> {
   const file = join(path, 'manifest.json');
   const manifest = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
@@ -225,8 +222,6 @@ export class ExtensionPackages {
       : children.filter((child) => child.isDirectory()).map((child) => join(root, child.name));
     if (expected !== undefined && candidates.length === 0 && children.some((child) => !child.name.startsWith('.')))
       throw new Error('Its installed folder has no manifest.');
-    // A version directory created by adopt has a known rank even if its manifest
-    // was damaged. Verify the newest committed directory before skipping older ones.
     const canonical = new Map<string, string>();
     let newest: string | undefined;
     let newestVersion = '';
@@ -263,7 +258,7 @@ export class ExtensionPackages {
       const manifest = parsed(source) as Manifest | null | undefined;
       if (typeof manifest?.key !== 'string' || typeof manifest.version !== 'string') {
         if (expected !== undefined) throw unreadable;
-        continue; // Unkeyed unpacked extensions have never been loaded by the store adapter.
+        continue;
       }
       const id = idFor(createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest().subarray(0, 16));
       if (expected !== undefined && expected !== id)
@@ -280,8 +275,6 @@ export class ExtensionPackages {
   }
 
   clearStaging(): Promise<void> {
-    // Only Extensions participates in startup discovery. Locked retired files can
-    // be retried next time without delaying installed extensions or restored tabs.
     return rm(this.staging, REMOVAL).catch((error: unknown) => {
       console.warn('keela could not finish clearing extension staging.', error);
     });
@@ -332,8 +325,6 @@ export class ExtensionPackages {
   async adopt(id: string, staged: Staged): Promise<string> {
     const home = join(this.installed, id, basename(staged.path));
     await mkdir(dirname(home), { recursive: true });
-    // Keep the previous version eligible for startup if the process stops before
-    // Chromium accepts the new version and starts its background worker.
     writePrivateFile(join(dirname(home), pendingName(home)), '');
     await rm(home, REMOVAL);
     await rename(staged.path, home);
@@ -357,8 +348,6 @@ export class ExtensionPackages {
     const retired = await this.retirementFolder();
     const paths = [join(this.installed, id), ...(this.legacyPaths.get(id) ?? [])];
     const moved = new Map<string, string>();
-    // Each rename removes a package from startup discovery in one filesystem operation.
-    // Keep the extension visible until every installed copy is out of that directory.
     try {
       for (const [index, path] of paths.entries()) {
         const target = join(retired, String(index));
@@ -375,13 +364,11 @@ export class ExtensionPackages {
       throw error;
     }
     this.legacyPaths.delete(id);
-    // Startup clears staging if the OS still has a retired file open.
     await rm(retired, REMOVAL).catch(() => undefined);
   }
 
   async discard(home: string): Promise<void> {
     if (dirname(dirname(home)) !== this.installed) throw new Error('That folder does not hold an extension.');
-    // A locked file must not leave a partially deleted version in startup discovery.
     const retired = await this.retirementFolder();
     await rename(home, join(retired, 'version'));
     await rm(join(dirname(home), pendingName(home)), { force: true });

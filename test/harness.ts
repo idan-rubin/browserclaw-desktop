@@ -30,7 +30,6 @@ export function close(server: Server): Promise<void> {
   );
 }
 
-// The source launch accepts -r. The macOS E2E package starts its compiled fixture from its test-only entry point.
 export function launchOptions(userData: string, env: Record<string, string> = {}) {
   const packaged = process.env.BROWSERCLAW_KEELA_EXECUTABLE ?? '';
   const source =

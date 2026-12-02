@@ -254,7 +254,6 @@ function networkDetails(value: unknown): unknown {
 }
 
 function encodeMessage(message: Message): string {
-  // Check while walking the reply to avoid constructing an arbitrarily large JSON string.
   let remaining = MAX_CDP_REPLY_BYTES;
   const json = JSON.stringify(message, (key: string, value: unknown) => {
     remaining -= key.length + (typeof value === 'string' ? value.length : 1) + 1;
@@ -271,8 +270,6 @@ function documentAddress(input: unknown): string {
   return input;
 }
 
-// Derive native key codes from ordinary editing keys. An agent must never ask
-// the OS to paste from its clipboard or supply an independent native edit command.
 const EDIT_KEYS: Record<string, number> = {
   Backspace: 8,
   Tab: 9,
@@ -365,7 +362,6 @@ const unknownSession = (): ProtocolError => new ProtocolError(-32001, 'Session n
 export class TabTransport implements ChromeTransport {
   private readonly clients = new Set<Client>();
   private readonly owners = new Map<string, SessionOwner>();
-  // A native session still uses a slot while its requested detach is outstanding.
   private readonly native = new Map<string, { client: Client; parent?: string }>();
   private readonly attaching = new Set<{ client: Client; parent: string | undefined }>();
   private readonly tabSessions = new Map<string, TabSession>();
@@ -474,13 +470,11 @@ export class TabTransport implements ChromeTransport {
         this.releaseNative(sessionId);
       },
       (error: unknown) => {
-        // Chrome may have already removed a tab or its parent before receiving our detach.
         if (error instanceof Error && /session.*not found|no session|target closed/i.test(error.message)) {
           this.releaseNative(sessionId);
         } else if (this.failure === undefined && (!tracked || this.native.has(sessionId))) {
           if (retry) this.detachNative(sessionId, parent, false);
           else {
-            // The session could still exist in Chromium. Close the debugger to release every native handle.
             this.close(new Error('The agent debugger could not release a session. Reopen the agent window.'));
             this.link.close();
           }
@@ -507,7 +501,6 @@ export class TabTransport implements ChromeTransport {
   private releaseNative(sessionId: string): void {
     this.native.delete(sessionId);
     this.owners.delete(sessionId);
-    // Chromium can abandon an outstanding attach along with its parent session.
     for (const request of this.attaching) if (request.parent === sessionId) this.attaching.delete(request);
     for (const command of this.pending)
       if (command.session === sessionId && (command.wrapped || !WINDOW_COMMANDS.has(command.method))) command.abandon();

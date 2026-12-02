@@ -150,8 +150,6 @@ const worded = (before: string, permission: string, after = ''): Pick<Grant, 'pe
   wording: [before, after],
 });
 
-// Keep each declaration as two sets. Every listed file is exposed to every
-// listed recipient without allocating an entry or label for each pair.
 interface ResourceGroup {
   files: Set<string>;
   recipients: Set<string>;
@@ -180,9 +178,6 @@ function resourceLabel(group: ResourceGroup): string {
   return `expose ${files} to ${recipients} at a ${group.dynamic ? 'temporary' : 'stable'} address`;
 }
 
-// An existing declaration can cover all requested files for many recipients.
-// Cache that answer once per file set. Split older declarations can also
-// cover the files jointly. If proving coverage costs too much, ask for approval.
 function addedResources(approved: unknown, offered: unknown): ResourceGroup[] {
   const key = (group: ResourceGroup): string =>
     JSON.stringify([group.dynamic, [...group.files].sort(), [...group.recipients].sort()]);
@@ -240,7 +235,6 @@ function grants(manifest: unknown): Grant[] {
   const result: Grant[] = [];
   let size = 0;
   const add = (grant: Grant): void => {
-    // In particular, frame settings can be shared by many content-script patterns.
     size += grant.label.length + (grant.restrictions?.length ?? 0) + 1;
     if (size > MAX_GRANT_DATA) tooLarge();
     result.push(grant);
@@ -339,8 +333,6 @@ function addedGrants(approved: unknown, offered: unknown): Grant[] {
   try {
     prior = grants(approved);
   } catch {
-    // A saved installation may predate these bounds. Review the offered grants
-    // in full when the old list cannot establish what was previously approved.
     return grants(offered);
   }
   for (const grant of prior) {

@@ -87,7 +87,6 @@ export class Permissions {
     const sites = new Map(this.sites);
     sites.delete(origin);
     this.save(sites);
-    // Native prompts and operating-system permission checks can outlive a reset.
     this.pending.delete(origin);
   }
 

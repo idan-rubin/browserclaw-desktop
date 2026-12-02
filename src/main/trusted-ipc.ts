@@ -32,8 +32,6 @@ export function trust(contents: WebContents, page: 'renderer/browser/index.html'
     registration.document = new AbortController();
   });
   contents.on('did-stop-loading', () => {
-    // A canceled provisional load leaves the old document on screen without a new commit.
-    // Its controls can work again, but authorizations issued before navigation stay revoked.
     if (
       registration.document === undefined &&
       committed !== undefined &&

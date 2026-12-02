@@ -27,8 +27,6 @@ export function guardPopupRequests(contentsId: number, targetId: string): PageGu
   const previousHops = new Map<number, string>();
   let sequence = 0;
   guarded.set(contentsId, (request) => {
-    // Require the popup policy decision for every document, including child frames.
-    // The tab-scoped debugger independently receives each real frame ID.
     if ((!started && request.resourceType !== 'mainFrame') || waiting.size >= 128) return Promise.resolve(false);
     const listener = notify;
     if (listener === undefined) return Promise.resolve(false);

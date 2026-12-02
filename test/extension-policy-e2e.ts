@@ -116,7 +116,6 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
           show: false,
           webPreferences: { session: browser, contextIsolation: true, sandbox: true, nodeIntegration: false },
         });
-        // Capture the actual native fields without presenting OS notifications during the test.
         const originalShow = Object.getOwnPropertyDescriptor(Notification.prototype, 'show');
         const notices: { title: string; body: string }[] = [];
         Notification.prototype.show = function () {

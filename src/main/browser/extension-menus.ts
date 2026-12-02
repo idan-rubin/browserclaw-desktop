@@ -142,7 +142,6 @@ export function prepareMenuItem(registry: MenuRegistry, owner: string, details: 
     patterns += held;
   }
   if (count >= MAX_ITEMS || patterns > MAX_FILTERS) invalid();
-  // The SDK calls the unified MV3 toolbar menu "browser_action" internally.
   const item: Item = {
     id,
     type,
@@ -164,7 +163,6 @@ export function removeMenuChildren(registry: MenuRegistry, owner: string, parent
   const items = registry.menus.get(owner);
   if (items?.has(parent) !== true) return;
   const removed = new Set([parent]);
-  // Parents are registered before their children, and duplicate IDs are rejected.
   for (const [key, item] of items) {
     if (item.parentId !== undefined && removed.has(item.parentId)) {
       items.delete(key);
@@ -173,8 +171,6 @@ export function removeMenuChildren(registry: MenuRegistry, owner: string, parent
   }
 }
 
-// electron-chrome-extensions 4.10 stores createProperties by reference. Keep its native
-// grouping, callbacks and icons, and supply only the items matching this menu invocation.
 export function protectMenuRendering(instance: unknown): void {
   const adapter = instance as { api: { contextMenus: NativeMenus }; ctx: { store: MenuStore } };
   const sdk = adapter.api.contextMenus;
@@ -184,8 +180,7 @@ export function protectMenuRendering(instance: unknown): void {
       const rule = item[filters];
       if (allowed(rule.document, document) && allowed(rule.target, target)) visible.set(key, item);
     }
-    // The SDK renderer reads this.menus synchronously. A per-call view leaves
-    // registration state and other extensions' native menu groups untouched.
+    // The SDK reads this.menus synchronously from the receiver.
     const view = Object.create(sdk) as NativeMenus;
     view.menus = new Map([[id, visible]]);
     return view;

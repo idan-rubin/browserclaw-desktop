@@ -3,8 +3,6 @@ import { isIconMime, isStoredIcon, MAX_ICON_BYTES } from '../../shared/favicon';
 
 const MAX_ATTEMPTS = 4;
 
-// Fetch while the site is open using its partition. Restoring a tab or showing
-// a bookmark later must never make another request to the icon's publisher.
 export async function pageIcon(
   browsing: Pick<Session, 'fetch'>,
   page: string,

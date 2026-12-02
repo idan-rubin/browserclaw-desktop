@@ -29,7 +29,6 @@ function parsed(candidate: string): string | undefined {
   }
 }
 
-// Titles and error details can contain a complete URL in otherwise ordinary text.
 export function redactUrlText(text: string): string {
   return text.replace(/(:[/\\]{2})[^/\\?#\s]*@/g, '$1');
 }
@@ -69,7 +68,6 @@ export function resolveAddress(input: string): string | undefined {
     const host = URL.parse('http://' + text)?.hostname ?? '';
     return parsed((LOCAL_NETWORK_HOST.test(host) ? 'http://' : 'https://') + text);
   }
-  // Unsupported URIs and their embedded data must stay local.
   if (scheme !== undefined && isUri(text, scheme)) return undefined;
   return searchAddress(text);
 }
