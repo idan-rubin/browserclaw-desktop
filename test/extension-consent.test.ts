@@ -126,7 +126,11 @@ void test('extension tab and navigation grants expose only web documents', async
   const file = { id: 2, url: 'file:///sample.html', title: 'Sample' };
   const blank = { id: 3, url: 'about:blank', title: 'New tab' };
   const pending = { ...web, id: 4, pendingUrl: file.url };
-  const tabs = [web, file, blank, pending];
+  const own = { id: 5, url: 'chrome-extension://' + id + '/options.html', title: 'Options' };
+  const other = 'b'.repeat(32);
+  const foreign = { id: 6, url: 'chrome-extension://' + other + '/options.html', title: 'Preferences' };
+  const switching = { ...own, id: 7, pendingUrl: foreign.url };
+  const tabs = [web, file, blank, pending, own, foreign, switching];
   const tabEvent = 'tabs.onUpdated';
   const navEvent = 'webNavigation.onCommitted';
   const delivered: unknown[][] = [];
@@ -155,21 +159,33 @@ void test('extension tab and navigation grants expose only web documents', async
     filterListeners: () => undefined,
   };
   const store = { getTabById: (tabId: number) => ({ getURL: () => tabs.find((tab) => tab.id === tabId)?.url }) };
-  protect(router, { [id]: { permissions: ['tabs', 'webNavigation'], origins: [] } }, { store });
+  const grants = { permissions: ['tabs', 'webNavigation'], origins: [] };
+  protect(router, { [id]: grants, [other]: grants }, { store });
   const call = (name: string, query: unknown = {}) => router.onExtensionMessage(frame(id), id, name, query);
-  assert.deepEqual(await call('tabs.query'), [web, { id: 2 }, { id: 3 }, { id: 4 }]);
-  assert.deepEqual(await call('tabs.query', { title: '*' }), [web]);
-  assert.deepEqual(await call('windows.get'), { tabs: [web, { id: 2 }, { id: 3 }, { id: 4 }] });
+  const visible = [web, { id: 2 }, { id: 3 }, { id: 4 }, own, { id: 6 }, { id: 7 }];
+  assert.deepEqual(await call('tabs.query'), visible);
+  assert.deepEqual(await call('tabs.query', { title: '*' }), [web, own]);
+  assert.deepEqual(await call('tabs.query', { url: 'chrome-extension://*/*' }), [own]);
+  assert.deepEqual(
+    await router.onExtensionMessage(frame(other), other, 'tabs.query', { url: 'chrome-extension://*/*' }),
+    [foreign],
+  );
+  assert.deepEqual(await call('windows.get'), { tabs: visible });
   assert.deepEqual(await call('webNavigation.getAllFrames', { tabId: web.id }), [web]);
   assert.deepEqual(await call('webNavigation.getAllFrames', { tabId: file.id }), []);
   assert.equal(await call('webNavigation.getFrame', { tabId: web.id }), null);
   router.sendEvent(id, tabEvent, file.id, { title: file.title }, file);
   router.sendEvent(id, navEvent, { tabId: web.id, frameId: 0, url: file.url });
   router.sendEvent(id, navEvent, { tabId: file.id, frameId: 2, url: web.url });
+  router.sendEvent(id, navEvent, { tabId: foreign.id, frameId: 0, url: foreign.url });
   assert.deepEqual(delivered, []);
   const navigation = { tabId: web.id, frameId: 2, url: web.url };
   router.sendEvent(id, navEvent, navigation);
-  assert.deepEqual(delivered, [['crx-' + navEvent, navigation]]);
+  router.sendEvent(id, tabEvent, own.id, { title: own.title }, own);
+  assert.deepEqual(delivered, [
+    ['crx-' + navEvent, navigation],
+    ['crx-' + tabEvent, own.id, { title: own.title }, own],
+  ]);
 });
 
 void test('cookie events wake only authorized workers and recheck grants after startup', async () => {

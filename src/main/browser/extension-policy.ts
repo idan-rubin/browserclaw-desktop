@@ -92,16 +92,16 @@ function tabHost(grants: Grants, tab: Fields): boolean {
   return grants.permissions.includes('activeTab') && active !== undefined && active === url(tab.url)?.origin;
 }
 
-function readTab(grants: Grants, tab: Fields): boolean {
+function readTab(id: string, grants: Grants, tab: Fields): boolean {
   return (
-    isWeb(tab.url) &&
-    (tab.pendingUrl === undefined || isWeb(tab.pendingUrl)) &&
+    visibleDocument(id, tab.url) &&
+    (tab.pendingUrl === undefined || visibleDocument(id, tab.pendingUrl)) &&
     (grants.permissions.includes('tabs') || tabHost(grants, tab))
   );
 }
 
-function tabFields(grants: Grants, tab: Fields, values: Fields = tab): Fields {
-  if (readTab(grants, tab)) return values;
+function tabFields(id: string, grants: Grants, tab: Fields, values: Fields = tab): Fields {
+  if (readTab(id, grants, tab)) return values;
   const copy = { ...values };
   delete copy.url;
   delete copy.pendingUrl;
@@ -123,12 +123,12 @@ function matchesQuery(details: Fields, tab: Fields): boolean {
   );
 }
 
-function resultFields(grants: Grants, result: unknown): unknown {
-  if (Array.isArray(result)) return result.map((entry: unknown) => resultFields(grants, entry));
+function resultFields(id: string, grants: Grants, result: unknown): unknown {
+  if (Array.isArray(result)) return result.map((entry: unknown) => resultFields(id, grants, entry));
   if (result === null || typeof result !== 'object') return result;
   const data = fields(result);
-  if (Array.isArray(data.tabs)) return { ...data, tabs: resultFields(grants, data.tabs) };
-  return tabFields(grants, data);
+  if (Array.isArray(data.tabs)) return { ...data, tabs: resultFields(id, grants, data.tabs) };
+  return tabFields(id, grants, data);
 }
 
 // A domain cookie covers its subdomains. Only a grant for its own domain can authorize
@@ -193,9 +193,13 @@ function authorizedAPI(grants: Grants, name: string): boolean {
   return !NAMED_APIS.includes(api) || grants.permissions.includes(api);
 }
 
-function extensionOrigin(address: string | undefined, id: string): boolean {
+function extensionOrigin(address: unknown, id: string): boolean {
   const actual = url(address);
   return actual?.protocol === 'chrome-extension:' && actual.hostname === id;
+}
+
+function visibleDocument(id: string, address: unknown): boolean {
+  return isWeb(address) || extensionOrigin(address, id);
 }
 
 export function extensionPage(id: string, path: unknown): string | undefined {
@@ -256,7 +260,8 @@ export function enforceExtensionAccess(
 ): void {
   const sdk = instance as ExtensionSDK;
   const { router, store, session } = sdk.ctx;
-  const webTab = (id: unknown): boolean => typeof id === 'number' && isWeb(store.getTabById(id)?.getURL());
+  const visibleTab = (id: string, tabId: unknown): boolean =>
+    typeof tabId === 'number' && visibleDocument(id, store.getTabById(tabId)?.getURL());
   const invoke = router.onExtensionMessage.bind(router);
   const add = router.addListener.bind(router);
   const permissions = sdk.api.permissions.permissionMap;
@@ -438,18 +443,19 @@ export function enforceExtensionAccess(
       return cookieAllowed(grants, fields(result)) ? result : null;
     }
     if (method.startsWith('webNavigation.')) {
-      const visible = webTab(details.tabId);
-      if (Array.isArray(result)) return visible ? result.filter((frame: unknown) => isWeb(fields(frame).url)) : [];
-      return visible && isWeb(fields(result).url) ? result : null;
+      const visible = visibleTab(id, details.tabId);
+      if (Array.isArray(result))
+        return visible ? result.filter((frame: unknown) => visibleDocument(id, fields(frame).url)) : [];
+      return visible && visibleDocument(id, fields(result).url) ? result : null;
     }
     if (method.startsWith('tabs.') || method.startsWith('windows.')) {
       if (filterTabs && Array.isArray(result)) {
         return result.filter((value: unknown) => {
           const tab = fields(value);
-          return readTab(grants, tab) && matchesQuery(details, tab);
+          return readTab(id, grants, tab) && matchesQuery(details, tab);
         });
       }
-      return resultFields(grants, result);
+      return resultFields(id, grants, result);
     }
     return result;
   };
@@ -462,10 +468,7 @@ export function enforceExtensionAccess(
   };
   router.sendEvent = (targetId, name, ...args: unknown[]) => {
     if (!router.listeners.has(name)) return;
-    if (name.startsWith('webNavigation.')) {
-      const navigation = fields(args[0]);
-      if (!isWeb(navigation.url) || (navigation.frameId !== 0 && !webTab(navigation.tabId))) return;
-    }
+    const navigation = name.startsWith('webNavigation.') ? fields(args[0]) : undefined;
     if (name === 'contextMenus.onClicked') {
       if (targetId === undefined) return;
       const info = fields(args[0]);
@@ -485,6 +488,8 @@ export function enforceExtensionAccess(
       const allowed = (): boolean =>
         permissions.get(id) === grants &&
         authorizedAPI(grants, name) &&
+        (navigation === undefined ||
+          (visibleDocument(id, navigation.url) && (navigation.frameId === 0 || visibleTab(id, navigation.tabId)))) &&
         (name !== 'cookies.onChanged' || cookieAllowed(grants, fields(fields(args[0]).cookie)));
       if (!allowed()) continue;
       const deliver = (recipient: Pick<WebContents, 'send'>): void => {
@@ -493,13 +498,13 @@ export function enforceExtensionAccess(
         let visible = args;
         if (name === 'tabs.onUpdated') {
           const tab = fields(args[2]);
-          const change = tabFields(grants, tab, fields(args[1]));
+          const change = tabFields(id, grants, tab, fields(args[1]));
           if (Object.keys(change).length === 0) return;
-          visible = [args[0], change, tabFields(grants, tab)];
+          visible = [args[0], change, tabFields(id, grants, tab)];
         } else if (name === 'tabs.onCreated' || name === 'browserAction.onClicked' || name.startsWith('windows.')) {
-          visible = args.map((value) => resultFields(grants, value));
+          visible = args.map((value) => resultFields(id, grants, value));
         } else if (name === 'contextMenus.onClicked') {
-          visible = [args[0], resultFields(grants, args[1])];
+          visible = [args[0], resultFields(id, grants, args[1])];
         }
         recipient.send('crx-' + name, ...visible);
       };

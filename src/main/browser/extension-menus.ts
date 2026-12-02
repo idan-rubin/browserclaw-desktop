@@ -201,8 +201,26 @@ export function protectMenuRendering(instance: unknown): void {
   };
   const build = sdk.buildMenuItemsForParams;
   sdk.buildMenuItemsForParams = (contents, params) => {
-    if (!isWeb(params.pageURL) || !isWeb(params.frameURL || params.pageURL)) return [];
-    const document = menuAddress(params.frameURL || params.pageURL);
+    if (!isWeb(params.pageURL)) return [];
+    let document = menuAddress(params.frameURL || params.pageURL);
+    if (!isWeb(document?.href)) {
+      const frame = params.frame;
+      if (
+        document?.protocol !== 'about:' ||
+        (document.pathname !== 'blank' && document.pathname !== 'srcdoc') ||
+        !frame ||
+        frame.isDestroyed() ||
+        frame.top !== contents.mainFrame ||
+        contents.getURL() !== params.pageURL ||
+        frame.url !== params.frameURL ||
+        !isWeb(frame.origin)
+      )
+        return [];
+      let parent = frame.parent;
+      while (parent !== null && parent.origin === frame.origin && !isWeb(parent.url)) parent = parent.parent;
+      if (parent?.origin !== frame.origin || !isWeb(parent.url)) return [];
+      document = menuAddress(parent.url);
+    }
     const targetUrl = params.srcURL || params.linkURL;
     const target = targetUrl ? menuAddress(targetUrl) : undefined;
     const result: MenuItem[] = [];

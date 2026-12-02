@@ -56,6 +56,19 @@ void test('personal context menu items match the requested site and target and k
   assert.deepEqual(render('file:///sample.html'), []);
   assert.deepEqual(render('file:///sample.html', '', 'https://example.test/frame'), []);
   assert.deepEqual(render('https://example.test/', '', 'about:blank'), []);
+  const top = { origin: 'https://example.test', url: 'https://example.test/docs/index/chapter-1' };
+  const editor = { url: 'about:blank', origin: top.origin, top, parent: top, isDestroyed: () => false };
+  const editorMenu = (frame: typeof editor) =>
+    contextMenus.buildMenuItemsForParams(
+      { mainFrame: top, getURL: () => top.url } as unknown as WebContents,
+      { pageURL: top.url, frameURL: editor.url, frame, linkURL: link, selectionText } as unknown as ContextMenuParams,
+    );
+  assert.deepEqual(
+    editorMenu(editor).map((item) => item.selection),
+    [selectionText, selectionText],
+  );
+  assert.deepEqual(editorMenu({ ...editor, origin: 'null' }), []);
+  assert.deepEqual(editorMenu({ ...editor, origin: 'https://other.test' }), []);
   assert.deepEqual(
     render('https://example.test/docs/index/chapter-1', link).map((item) => item.label),
     ['Always', 'Read A short selection'],
