@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { aborted } from 'node:util';
 import { BrowserClaw } from 'browserclaw';
 import type { CrawlPage, SsrfPolicy } from 'browserclaw';
 
@@ -40,7 +41,23 @@ const failure = (action: Promise<unknown>): Promise<string> =>
 
 async function main(connectionFile: string, step: string, ...args: string[]): Promise<void> {
   const browser = await connect(connectionFile, step === 'open-tabs' ? THE_SHOP_ONLY : ANY_LOCAL_SITE);
-  const page = await browser.currentPage();
+  const page = await browser.currentPage().catch(async (error: unknown) => {
+    const { endpoint, token } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { endpoint: string; token: string };
+    const signal = AbortSignal.timeout(3_000);
+    const targets = fetch(new URL('/json/list', endpoint), { headers: { Authorization: 'Bearer ' + token }, signal })
+      .then(async (response) => {
+        const list = (await response.json()) as { type: string }[];
+        return list.map((target) => (target.type === 'page' ? 'page' : 'other'));
+      })
+      .catch(() => null);
+    const tabs = browser.tabs().then(
+      (list) => list.length,
+      () => null,
+    );
+    const pages = await Promise.race([tabs, aborted(signal, tabs)]);
+    console.error(JSON.stringify({ scopedTargetTypes: await targets, browserclawTabCount: pages ?? null }));
+    throw error;
+  });
   if (step === 'order') {
     const [url, customer] = args;
     if (url === undefined || customer === undefined) throw new Error('Usage: order <url> <customer>');

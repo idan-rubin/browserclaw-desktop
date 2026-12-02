@@ -294,7 +294,7 @@ void test('interrupting a write preserves recovery until the native acknowledgem
   }
 });
 
-void test('keeps the marker through agent window creation and cleans up if the window closes', async (t) => {
+void test('keeps the marker until the destination commits and recovers if navigation fails', async (t) => {
   const file = journal(t);
   const agent = inspector([], [signedIn], true);
   await assert.rejects(
@@ -302,12 +302,13 @@ void test('keeps the marker through agent window creation and cleans up if the w
       { inspector: agent, flush: () => Promise.resolve() },
       file,
       { address, approved: approved(signedIn) },
-      () => {
+      async () => {
+        await Promise.resolve();
         assert.ok(existsSync(file));
-        throw new Error('Window closed.');
+        throw new Error('Destination could not load.');
       },
     ),
-    /Window closed/,
+    /Destination could not load/,
   );
   assert.deepEqual(agent.writes, [installed, expired]);
   assert.equal(existsSync(file), false);

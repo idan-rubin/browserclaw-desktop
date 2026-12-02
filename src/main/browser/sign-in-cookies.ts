@@ -213,7 +213,7 @@ export async function finishCookieHandback<T>(
   store: AgentCookieStore,
   file: string,
   selection: { address: string; approved: ApprovedCookies } | undefined,
-  prepareAgentTab: () => T,
+  prepareAgentTab: () => T | Promise<T>,
 ): Promise<T> {
   if (pendingWrites.has(file))
     throw new Error(
@@ -250,7 +250,8 @@ export async function finishCookieHandback<T>(
     verifyInstalled(await current(), url.hostname, expected);
     await store.flush();
     store.signal?.throwIfAborted();
-    const tab = prepareAgentTab();
+    const tab = await prepareAgentTab();
+    store.signal?.throwIfAborted();
     if (keys.size > 0) clearMarker(file);
     return tab;
   } catch (error) {
