@@ -223,6 +223,42 @@ void test('cookie events wake only authorized workers and recheck grants after s
   assert.deepEqual(delivered, []);
 });
 
+void test('cookie enumeration queries the intersection of requested and granted domains', async () => {
+  const id = 'e'.repeat(32);
+  const cookies = ['example.test', '.docs.example.test', 'other.test'].map((domain) => ({ domain, secure: true }));
+  const queries: (string | undefined)[] = [];
+  const router = {
+    onExtensionMessage: (...args: unknown[]) => {
+      const { domain } = args[3] as { domain?: string };
+      queries.push(domain);
+      return Promise.resolve(
+        cookies.filter(
+          (cookie) => domain === undefined || cookie.domain === domain || cookie.domain.endsWith('.' + domain),
+        ),
+      );
+    },
+    addListener: () => undefined,
+  };
+  const grants = { permissions: ['cookies'], origins: ['https://example.test/*', 'https://other.test:8000/*'] };
+  protect(router, { [id]: grants });
+  const read = (domain?: string) => router.onExtensionMessage(frame(id), id, 'cookies.getAll', { domain });
+  assert.deepEqual(await read(), cookies.slice(0, 1));
+  assert.deepEqual(queries.splice(0), ['example.test']);
+  assert.deepEqual(await read('other.test'), []);
+  assert.deepEqual(queries, []);
+  grants.origins.push('https://*.example.test/*', 'https://docs.example.test/*');
+  assert.deepEqual(await read(), cookies.slice(0, 2));
+  assert.deepEqual(queries.splice(0), ['example.test']);
+  assert.deepEqual(await read('docs.example.test'), cookies.slice(1, 2));
+  assert.deepEqual(queries.splice(0), ['docs.example.test']);
+  grants.origins = ['<all_urls>'];
+  assert.deepEqual(await read(), cookies);
+  assert.deepEqual(queries, [undefined]);
+  grants.origins = Array.from({ length: 129 }, (_, index) => `https://site-${String(index)}.test/*`);
+  await assert.rejects(read(), /Specify a URL or domain/);
+  assert.deepEqual(queries, [undefined]);
+});
+
 void test('loopback cookie mutations require access to both schemes', async () => {
   const id = 'b'.repeat(32);
   const cookie = { name: 'consent', value: 'fixture', domain: 'localhost', secure: false };

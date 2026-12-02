@@ -26,12 +26,14 @@ function url(value: unknown): URL | undefined {
   return typeof value === 'string' && URL.canParse(value) ? new URL(value) : undefined;
 }
 
+const HOST_PATTERN = /^(https?|\*):\/\/(\*|(?:\*\.)?[\w.-]+|\[[\da-f:]+\])(?::(\d+|\*))?\/.*$/i;
+
 function hostGranted(origins: string[], address: unknown, allPorts = false): boolean {
   const target = url(address);
   if (target === undefined || !['http:', 'https:'].includes(target.protocol)) return false;
   return origins.some((pattern) => {
     if (pattern === '<all_urls>') return true;
-    const match = /^(https?|\*):\/\/(\*|(?:\*\.)?[\w.-]+|\[[\da-f:]+\])(?::(\d+|\*))?\/.*$/i.exec(pattern);
+    const match = HOST_PATTERN.exec(pattern);
     if (match === null) return false;
     const [, scheme, host, port] = match;
     if (scheme !== '*' && scheme !== target.protocol.slice(0, -1)) return false;
@@ -110,12 +112,14 @@ function tabFields(id: string, grants: Grants, tab: Fields, values: Fields = tab
   return copy;
 }
 
+const MAX_REQUEST_ITEMS = 128;
+
 function checkLists(...lists: unknown[]): void {
   let count = 0;
   let length = 0;
   for (const list of lists) {
     if (list === undefined) continue;
-    if (!Array.isArray(list) || (count += list.length) > 128) denied();
+    if (!Array.isArray(list) || (count += list.length) > MAX_REQUEST_ITEMS) denied();
     for (const value of list as unknown[]) {
       if (typeof value !== 'string' || (length += value.length) > 16_384) denied();
     }
@@ -152,6 +156,30 @@ function cookieAllowed(grants: Grants, cookie: Fields): boolean {
     (hostGranted(grants.origins, 'https://' + host, true) ||
       (cookie.secure !== true && hostGranted(grants.origins, 'http://' + host, true)))
   );
+}
+
+function cookieDomains(grants: Grants, filter: unknown): (string | undefined)[] {
+  if (filter !== undefined && typeof filter !== 'string') denied();
+  const requested = filter === '' ? undefined : filter?.replace(/^\./, '').toLowerCase();
+  const domains = new Set<string>();
+  for (const pattern of grants.origins) {
+    if (pattern === '<all_urls>') return [requested];
+    const match = HOST_PATTERN.exec(pattern);
+    const host = match?.[2]?.toLowerCase();
+    if (host === undefined || (match?.[3] !== undefined && match[3] !== '*')) continue;
+    if (host === '*') return [requested];
+    const domain = host.replace(/^\*\./, '');
+    if (requested === undefined || domain === requested || domain.endsWith('.' + requested)) domains.add(domain);
+    else if (host.startsWith('*.') && requested.endsWith('.' + domain)) domains.add(requested);
+  }
+  const scopes = [...domains].filter((domain) => {
+    for (let dot = domain.indexOf('.'); dot >= 0; dot = domain.indexOf('.', dot + 1)) {
+      if (domains.has(domain.slice(dot + 1))) return false;
+    }
+    return true;
+  });
+  if (scopes.length > MAX_REQUEST_ITEMS) throw new Error('Specify a URL or domain for this cookie query.');
+  return scopes;
 }
 
 // Chromium lets HTTP loopback origins overwrite Secure cookies.
@@ -452,7 +480,19 @@ export function enforceExtensionAccess(
       delete publicQuery.title;
       args[0] = publicQuery;
     }
-    const result = await invoke(event, id, method, ...args);
+    let result: unknown;
+    if (method === 'cookies.getAll' && details.url === undefined) {
+      const cookies: unknown[] = [];
+      const origins = grants.origins;
+      for (const domain of cookieDomains(grants, details.domain)) {
+        if (permissions.get(id) !== grants || grants.origins !== origins || !authorizedAPI(grants, method)) denied();
+        const scoped = await invoke(event, id, method, { ...details, domain });
+        if (Array.isArray(scoped)) for (const cookie of scoped) cookies.push(cookie);
+      }
+      result = cookies;
+    } else {
+      result = await invoke(event, id, method, ...args);
+    }
     // Recheck grants if the extension was unloaded or optional access was revoked mid-call.
     if (permissions.get(id) !== grants || !authorizedAPI(grants, method)) denied();
     if (method === 'cookies.getAll') {
