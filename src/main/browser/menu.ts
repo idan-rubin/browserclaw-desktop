@@ -372,7 +372,7 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
       role: 'help',
       submenu: [
         {
-          label: `${APP_NAME} on GitHub`,
+          label: `${APP_NAME} desktop on GitHub`,
           click: () => {
             void desktop.openExternal('https://github.com/idan-rubin/browserclaw-desktop');
           },
