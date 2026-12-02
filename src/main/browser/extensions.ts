@@ -45,10 +45,6 @@ interface Manifest {
   options_ui?: { page?: unknown };
 }
 
-function strings(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
-}
-
 function ask(owner: BaseWindow | undefined, options: MessageBoxOptions): Promise<{ response: number }> {
   return owner === undefined ? dialog.showMessageBox(options) : dialog.showMessageBox(owner, options);
 }
@@ -95,18 +91,34 @@ export class Extensions {
     private readonly browsing: Session,
     private readonly host: ExtensionHost,
   ) {
+    let openTabs = 0;
+    let openWindows = 0;
     this.api = new ElectronChromeExtensions({
       session: browsing,
-      createTab: (details: { url?: string; active?: boolean }) =>
-        Promise.resolve(host.createTab(details.url, details.active !== false)),
+      createTab: (details: { url?: string; active?: boolean }) => {
+        if (openTabs >= 32) throw new Error('Too many tabs opened by extensions.');
+        const opened = host.createTab(details.url, details.active !== false);
+        openTabs++;
+        opened[0].once('destroyed', () => {
+          openTabs--;
+        });
+        return Promise.resolve(opened);
+      },
       selectTab: (contents) => {
         host.selectTab(contents);
       },
       removeTab: (contents) => {
         host.removeTab(contents);
       },
-      createWindow: (details: { url?: string | string[] }) =>
-        Promise.resolve(host.createWindow(strings([details.url].flat())[0])),
+      createWindow: (details: { url?: string | string[] }) => {
+        if (openWindows >= 8) throw new Error('Too many windows opened by extensions.');
+        const window = host.createWindow(Array.isArray(details.url) ? details.url[0] : details.url);
+        openWindows++;
+        window.once('closed', () => {
+          openWindows--;
+        });
+        return Promise.resolve(window);
+      },
       removeWindow: (window) => {
         host.removeWindow(window);
       },

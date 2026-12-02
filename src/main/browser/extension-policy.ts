@@ -110,17 +110,29 @@ function tabFields(id: string, grants: Grants, tab: Fields, values: Fields = tab
   return copy;
 }
 
+function checkLists(...lists: unknown[]): void {
+  let count = 0;
+  let length = 0;
+  for (const list of lists) {
+    if (list === undefined) continue;
+    if (!Array.isArray(list) || (count += list.length) > 128) denied();
+    for (const value of list as unknown[]) {
+      if (typeof value !== 'string' || (length += value.length) > 16_384) denied();
+    }
+  }
+}
+
 // Match tab-query wildcards without passing private title/URL selectors into the SDK,
 // which otherwise rewrites cached tab indexes based on its unredacted matches.
-function matchesQuery(details: Fields, tab: Fields): boolean {
-  if (typeof details.title === 'string' && (typeof tab.title !== 'string' || !wildcard(details.title, tab.title)))
-    return false;
-  if (details.url === undefined) return true;
-  const address = tab.url;
-  const patterns = typeof details.url === 'string' ? [details.url] : strings(details.url);
-  return (
-    typeof address === 'string' && patterns.some((pattern) => pattern === '<all_urls>' || wildcard(pattern, address))
-  );
+function tabQuery(details: Fields): (tab: Fields) => boolean {
+  const urls = typeof details.url === 'string' ? [details.url] : details.url;
+  checkLists(details.title === undefined ? undefined : [details.title], urls);
+  const title = typeof details.title === 'string' ? wildcard(details.title) : undefined;
+  const patterns =
+    urls === undefined ? undefined : strings(urls).map((pattern) => wildcard(pattern === '<all_urls>' ? '*' : pattern));
+  return ({ url, title: text }) =>
+    (title === undefined || (typeof text === 'string' && title(text))) &&
+    (patterns === undefined || (typeof url === 'string' && patterns.some((matches) => matches(url))));
 }
 
 function resultFields(id: string, grants: Grants, result: unknown): unknown {
@@ -354,7 +366,10 @@ export function enforceExtensionAccess(
     if (method === 'tabs.create' || method === 'tabs.update' || method === 'windows.create') {
       const target = method === 'tabs.update' && typeof args[0] !== 'object' ? fields(args[1]).url : details.url;
       const addresses = Array.isArray(target) && method === 'windows.create' ? target : [target];
-      if (target !== undefined && !addresses.every((address: unknown) => extensionNavigation(id, address))) denied();
+      if (target !== undefined) {
+        checkLists(addresses);
+        if (!addresses.every((address: unknown) => extensionNavigation(id, address))) denied();
+      }
     }
     if (
       method === 'browserAction.setPopup' &&
@@ -368,6 +383,7 @@ export function enforceExtensionAccess(
       if (extensionPage(id, fields(manifest.options_ui).page ?? manifest.options_page) === undefined) denied();
     }
 
+    if (method.startsWith('permissions.')) checkLists(details.permissions, details.origins);
     if (method === 'permissions.request' || method === 'permissions.remove') {
       const manifest = fields(extension.manifest);
       const optional = strings(manifest.optional_permissions);
@@ -426,8 +442,11 @@ export function enforceExtensionAccess(
     // This legacy SDK method applies CSS to WebContents, which can change documents
     // after authorization. MV3 extensions can use Chromium's permission-checked scripting API.
     if (method === 'tabs.insertCSS') denied();
-    const filterTabs = method === 'tabs.query' && (details.url !== undefined || details.title !== undefined);
-    if (filterTabs) {
+    const filterTabs =
+      method === 'tabs.query' && (details.url !== undefined || details.title !== undefined)
+        ? tabQuery(details)
+        : undefined;
+    if (filterTabs !== undefined) {
       const publicQuery = { ...details };
       delete publicQuery.url;
       delete publicQuery.title;
@@ -449,10 +468,10 @@ export function enforceExtensionAccess(
       return visible && visibleDocument(id, fields(result).url) ? result : null;
     }
     if (method.startsWith('tabs.') || method.startsWith('windows.')) {
-      if (filterTabs && Array.isArray(result)) {
+      if (filterTabs !== undefined && Array.isArray(result)) {
         return result.filter((value: unknown) => {
           const tab = fields(value);
-          return readTab(id, grants, tab) && matchesQuery(details, tab);
+          return readTab(id, grants, tab) && filterTabs(tab);
         });
       }
       return resultFields(id, grants, result);

@@ -166,6 +166,10 @@ void test('extension tab and navigation grants expose only web documents', async
   assert.deepEqual(await call('tabs.query'), visible);
   assert.deepEqual(await call('tabs.query', { title: '*' }), [web, own]);
   assert.deepEqual(await call('tabs.query', { url: 'chrome-extension://*/*' }), [own]);
+  await assert.rejects(call('tabs.query', { url: Array<string>(129).fill(web.url) }));
+  await assert.rejects(call('tabs.query', { url: ['a'.repeat(8192)], title: 'b'.repeat(8193) }));
+  await assert.rejects(call('permissions.contains', { origins: Array<string>(129).fill('https://example.test/*') }));
+  await assert.rejects(call('windows.create', { url: Array<string>(129).fill(web.url) }));
   assert.deepEqual(
     await router.onExtensionMessage(frame(other), other, 'tabs.query', { url: 'chrome-extension://*/*' }),
     [foreign],

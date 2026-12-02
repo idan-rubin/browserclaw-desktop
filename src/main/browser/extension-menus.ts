@@ -34,7 +34,7 @@ interface Pattern {
   scheme: string;
   host: string;
   port: string;
-  path: string;
+  path: (value: string) => boolean;
 }
 
 interface Item extends Fields {
@@ -74,7 +74,7 @@ function parsePatterns(value: unknown): Pattern[] {
   if (!Array.isArray(value) || value.length > 16) return invalid();
   return value.map((pattern: unknown) => {
     if (typeof pattern !== 'string' || pattern.length > 1024) return invalid();
-    if (pattern === '<all_urls>') return { scheme: 'all', host: '*', port: '', path: '*' };
+    if (pattern === '<all_urls>') return { scheme: 'all', host: '*', port: '', path: wildcard('*') };
     const match = /^(https?|wss?|ftp|file|\*):\/\/(\*|(?:\*\.)?[\w.-]+|\[[\da-f:]+\]|)(?::(\*|\d{1,5}))?(\/.*)$/i.exec(
       pattern,
     );
@@ -82,7 +82,7 @@ function parsePatterns(value: unknown): Pattern[] {
     const [, rawScheme = '', rawHost = '', port = '', path = ''] = match;
     const scheme = rawScheme.toLowerCase();
     if ((!rawHost && scheme !== 'file') || (port !== '*' && Number(port) > 65535)) return invalid();
-    return { scheme, host: rawHost.toLowerCase(), port, path };
+    return { scheme, host: rawHost.toLowerCase(), port, path: wildcard(path) };
   });
 }
 
@@ -98,7 +98,7 @@ function matches(pattern: Pattern, address: URL): boolean {
   if (host.startsWith('*.')) {
     if (address.hostname !== host.slice(2) && !address.hostname.endsWith(host.slice(1))) return false;
   } else if (host !== '*' && host !== address.hostname) return false;
-  return wildcard(pattern.path, address.pathname + address.search);
+  return pattern.path(address.pathname + address.search);
 }
 
 const allowed = (patterns: Pattern[], address: URL | null): boolean =>
