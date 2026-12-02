@@ -1,4 +1,5 @@
 import { resolveAddress } from '../../shared/address.js';
+import { isStoredIcon } from '../../shared/favicon.js';
 
 interface Tile {
   url: string;
@@ -24,7 +25,7 @@ function draw(tile: Tile): HTMLAnchorElement {
   const icon = document.createElement('span');
   icon.className = 'icon';
   const initial = new URL(tile.url).hostname.replace(/^www\./, '').charAt(0);
-  if (typeof tile.favicon === 'string' && /^(?:https?:|data:image\/)/.test(tile.favicon)) {
+  if (isStoredIcon(tile.favicon)) {
     const image = document.createElement('img');
     image.alt = '';
     image.src = tile.favicon;

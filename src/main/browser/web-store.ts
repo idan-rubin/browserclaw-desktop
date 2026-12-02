@@ -1,6 +1,5 @@
 import { app, ipcMain } from 'electron';
 import type { Extension, IpcMainInvokeEvent, Session, WebFrameMain } from 'electron';
-import { loadAllExtensions } from 'electron-chrome-web-store';
 import { EXTENSION_ID } from './extension-packages';
 import type { ExtensionPackages, Staged } from './extension-packages';
 
@@ -9,7 +8,6 @@ const STORE_ORIGIN = new URL(WEB_STORE).origin;
 const OLDEST_MANIFEST = 3;
 
 const FIXED_ANSWERS: Record<string, unknown> = {
-  'chromeWebstore.completeInstall': 'success',
   'chromeWebstore.enableAppLauncher': true,
   'chromeWebstore.getBrowserLogin': '',
   'chromeWebstore.getFullChromeVersion': { version_number: process.versions.chrome, app_name: 'browserclaw' },
@@ -17,11 +15,9 @@ const FIXED_ANSWERS: Record<string, unknown> = {
   'chromeWebstore.getMV2DeprecationStatus': 'soft_disable',
   'chromeWebstore.getReferrerChain': 'EgIIAA==',
   'chromeWebstore.getStoreLogin': '',
-  'chromeWebstore.install': 'success',
   'chromeWebstore.isInIncognitoMode': false,
   'chromeWebstore.isPendingCustodianApproval': false,
   'chromeWebstore.setStoreLogin': true,
-  'chrome.management.setEnabled': true,
 };
 
 interface Manifest {
@@ -69,7 +65,7 @@ function described(extension: Extension): object {
     id: extension.id,
     installType: 'normal',
     isApp: false,
-    mayDisable: true,
+    mayDisable: false,
     name: extension.name,
     offlineEnabled: false,
     optionsUrl: options === '' ? '' : `chrome-extension://${extension.id}/${options}`,
@@ -81,7 +77,11 @@ function described(extension: Extension): object {
   };
 }
 
-export async function serveWebStore(browsing: Session, packages: ExtensionPackages, host: StoreHost): Promise<void> {
+export async function serveWebStore(
+  browsing: Session,
+  packages: ExtensionPackages,
+  host: StoreHost,
+): Promise<string[]> {
   const answer = (channel: string, reply: Answer): void => {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       const frame = event.senderFrame;
@@ -93,10 +93,18 @@ export async function serveWebStore(browsing: Session, packages: ExtensionPackag
   const install = (id: string, frame: WebFrameMain): Promise<string> =>
     packages.staged(id, async (staged) => {
       if (staged === undefined) return 'manifest_error';
-      if (frame.isDestroyed() || !(await host.confirmInstall(staged, frame))) return 'user_cancelled';
+      if (
+        frame.isDestroyed() ||
+        !(await host.confirmInstall(staged, frame)) ||
+        frame.isDestroyed() ||
+        frame.origin !== STORE_ORIGIN
+      )
+        return 'user_cancelled';
       const home = await packages.adopt(id, staged);
-      const extension = await browsing.extensions.loadExtension(home).catch(async (error: unknown) => {
-        await packages.discard(home);
+      const extension = await packages.activate(browsing, id, home).catch(async (error: unknown) => {
+        await packages.discard(home).catch((discarding: unknown) => {
+          console.warn('browserclaw could not clear an extension that failed to install.', discarding);
+        });
         throw error;
       });
       if (!frame.isDestroyed()) frame.send('chrome.management.onInstalled', described(extension));
@@ -132,6 +140,17 @@ export async function serveWebStore(browsing: Session, packages: ExtensionPackag
     }
   });
 
+  const installed = (id: unknown): boolean =>
+    EXTENSION_ID.test(text(id)) && browsing.extensions.getExtension(text(id)) !== null;
+  answer('chromeWebstore.completeInstall', (_frame, id) => (installed(id) ? 'success' : 'install_error'));
+  answer('chromeWebstore.install', (_frame, id) => (installed(id) ? 'success' : 'install_error'));
+  answer('chrome.management.setEnabled', (_frame, id, enabled) => {
+    if (installed(id) && enabled === true) return true;
+    throw new Error(
+      'browserclaw manages installed extensions in its Extensions menu. Remove an extension there to stop it.',
+    );
+  });
+
   answer('chrome.management.getAll', () => browsing.extensions.getAllExtensions().map(described));
 
   answer('chrome.management.uninstall', async (frame, id) => {
@@ -147,5 +166,5 @@ export async function serveWebStore(browsing: Session, packages: ExtensionPackag
     filePath: require.resolve('electron-chrome-web-store/preload'),
   });
   await packages.clearStaging();
-  await loadAllExtensions(browsing, packages.installed);
+  return packages.loadInstalled(browsing);
 }

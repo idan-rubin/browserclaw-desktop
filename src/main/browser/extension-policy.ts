@@ -1,3 +1,6 @@
+import { menuKey, prepareMenuItem, removeMenuChildren, type MenuRegistry } from './extension-menus';
+import { wildcard } from './extension-pattern';
+import { extensionLabel } from '../extension-access';
 import type {
   Session,
   IpcMainInvokeEvent,
@@ -66,12 +69,19 @@ function grantActiveTab(grants: Grants, contents: WebContents): void {
   const revoke = (): void => {
     tabs.delete(id);
     contents.off('did-start-navigation', navigation);
+    contents.off('did-redirect-navigation', navigation);
+    contents.off('did-navigate', committed);
     contents.off('destroyed', revoke);
   };
   const navigation = (event: { isMainFrame: boolean; url: string }): void => {
     if (event.isMainFrame && url(event.url)?.origin !== address.origin) revoke();
   };
+  const committed = (_event: unknown, address: string): void => {
+    if (url(address)?.origin !== tabs.get(id)) revoke();
+  };
   contents.on('did-start-navigation', navigation);
+  contents.on('did-redirect-navigation', navigation);
+  contents.on('did-navigate', committed);
   contents.once('destroyed', revoke);
 }
 
@@ -97,21 +107,6 @@ function tabFields(grants: Grants, tab: Fields, values: Fields = tab): Fields {
 
 // Match tab-query wildcards without passing private title/URL selectors into the SDK,
 // which otherwise rewrites cached tab indexes based on its unredacted matches.
-function wildcard(pattern: string, value: string): boolean {
-  const parts = pattern.split('*');
-  if (parts.length === 1) return pattern === value;
-  const start = parts.shift() ?? '';
-  const end = parts.pop() ?? '';
-  if (!value.startsWith(start) || !value.endsWith(end)) return false;
-  let offset = start.length;
-  for (const part of parts) {
-    offset = value.indexOf(part, offset);
-    if (offset < 0) return false;
-    offset += part.length;
-  }
-  return offset <= value.length - end.length;
-}
-
 function matchesQuery(details: Fields, tab: Fields): boolean {
   if (typeof details.title === 'string' && (typeof tab.title !== 'string' || !wildcard(details.title, tab.title)))
     return false;
@@ -142,6 +137,26 @@ function cookieAllowed(grants: Grants, cookie: Fields): boolean {
   );
 }
 
+// Chromium lets HTTP loopback origins overwrite Secure cookies.
+function trustworthyHttp(target: URL): boolean {
+  const host = target.hostname.replace(/\.$/, '');
+  return (
+    target.protocol === 'http:' &&
+    (host === 'localhost' || host.endsWith('.localhost') || /^127\.\d+\.\d+\.\d+$/.test(host) || host === '[::1]')
+  );
+}
+
+function cookieMutationAllowed(grants: Grants, address: unknown, cookie: Fields): boolean {
+  const target = url(address);
+  if (target === undefined || !hostGranted(grants.origins, address, true)) return false;
+  const needsSecure = trustworthyHttp(target) || cookie.secure === true || cookie.sameSite === 'no_restriction';
+  if (needsSecure && !hostGranted(grants.origins, 'https://' + target.host, true)) return false;
+  return cookieAllowed(grants, {
+    domain: cookie.domain ?? target.hostname,
+    secure: needsSecure || target.protocol === 'https:',
+  });
+}
+
 function denied(): never {
   throw new Error('This extension does not have access.');
 }
@@ -154,7 +169,21 @@ const UI_METHODS = new Set([
 ]);
 const NAMED_APIS = ['cookies', 'webNavigation', 'notifications', 'contextMenus'];
 
+const NATIVE_METHODS = new Set(['runtime.connectNative', 'runtime.sendNativeMessage', 'runtime.disconnectNative']);
+
+function menuSelection(id: string, key: unknown): string | number | undefined {
+  if (typeof key !== 'string' || !key.startsWith(id + '/')) return;
+  try {
+    const result: unknown = JSON.parse(key.slice(id.length + 1));
+    if (typeof result === 'string' || (typeof result === 'number' && Number.isSafeInteger(result))) return result;
+  } catch {
+    /* The SDK can synthesize container menu items without a public command. */
+  }
+  return undefined;
+}
+
 function authorizedAPI(grants: Grants, name: string): boolean {
+  if (NATIVE_METHODS.has(name)) return false;
   const api = name.split('.')[0] ?? '';
   return !NAMED_APIS.includes(api) || grants.permissions.includes(api);
 }
@@ -204,9 +233,10 @@ interface ExtensionSDK {
   ctx: {
     router: Router;
     session: Session;
-    store: { getTabById(id: number): WebContents | undefined; getActiveTabOfCurrentWindow(): WebContents | undefined };
+    store: { getTabById(id: number): WebContents | undefined };
   };
   api: {
+    contextMenus: MenuRegistry;
     permissions: { permissionMap: Map<string, Grants> };
     browserAction: { getPopupUrl(id: string, tabId: number): string | undefined };
   };
@@ -214,7 +244,11 @@ interface ExtensionSDK {
 
 /** electron-chrome-extensions 4.10.0 delegates extension IPC to this router. Apply the
  * user's grants in the main process before invoking handlers and before delivering data. */
-export function enforceExtensionAccess(instance: unknown, toolbarSession: Session): void {
+export function enforceExtensionAccess(
+  instance: unknown,
+  toolbarSession: Session,
+  selectedTab: (toolbar: WebContents) => number | undefined,
+): void {
   const sdk = instance as ExtensionSDK;
   const { router, store, session } = sdk.ctx;
   const invoke = router.onExtensionMessage.bind(router);
@@ -256,12 +290,12 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
         denied();
       const click = fields(args[0]);
       if (method === 'browserAction.activate' && click.eventType === 'click' && typeof click.extensionId === 'string') {
-        const target =
-          typeof click.tabId === 'number' && click.tabId >= 0
-            ? store.getTabById(click.tabId)
-            : store.getActiveTabOfCurrentWindow();
+        const active = selectedTab(event.sender);
+        if (active === undefined || active < 0 || click.tabId !== active) denied();
+        const target = store.getTabById(active);
+        if (target === undefined) denied();
         const grants = permissions.get(click.extensionId);
-        if (target !== undefined && grants !== undefined) grantActiveTab(grants, target);
+        if (grants !== undefined) grantActiveTab(grants, target);
       }
       return invoke(event, undefined, method, ...args);
     }
@@ -272,6 +306,40 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
     if (grants === undefined) denied();
     if (!authorizedAPI(grants, method)) denied();
     const details = fields(args[0]);
+    if (method.startsWith('browserAction.') && details.tabId !== undefined) {
+      const tab = details.tabId;
+      if (typeof tab !== 'number' || store.getTabById(tab) === undefined) denied();
+    }
+    if (method === 'notifications.create') {
+      const index = typeof args[0] === 'string' ? 1 : 0;
+      const options = fields(args[index]);
+      if (
+        typeof options.title !== 'string' ||
+        options.title === '' ||
+        typeof options.message !== 'string' ||
+        options.message === ''
+      )
+        denied();
+      const name = extensionLabel(extension.name);
+      args[index] = {
+        ...options,
+        title: `Extension ${id}`,
+        message: `${name} — ${options.title}\n${options.message}`,
+        ...(options.type === 'list' && Array.isArray(options.items)
+          ? { items: [{ title: name, message: options.title }, ...(options.items as unknown[])] }
+          : {}),
+      };
+    }
+    if (method === 'notifications.update') {
+      const { priority, silent } = fields(args[1]);
+      args[1] = { priority, silent };
+    }
+    if (method === 'contextMenus.create') args[0] = prepareMenuItem(sdk.api.contextMenus, id, details);
+    if (method === 'contextMenus.remove') {
+      const key = menuKey(id, args[0]);
+      removeMenuChildren(sdk.api.contextMenus, id, key);
+      args[0] = key;
+    }
     if (method === 'tabs.create' || method === 'tabs.update' || method === 'windows.create') {
       const target = method === 'tabs.update' && typeof args[0] !== 'object' ? fields(args[1]).url : details.url;
       const addresses = Array.isArray(target) && method === 'windows.create' ? target : [target];
@@ -295,6 +363,7 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
       const optionalHosts = strings(manifest.optional_host_permissions);
       const names = strings(details.permissions);
       const hosts = strings(details.origins);
+      if (method === 'permissions.request' && names.includes('nativeMessaging')) return false;
       if (method === 'permissions.remove') {
         if (names.some((p) => !optional.includes(p)) || hosts.some((p) => !optionalHosts.includes(p))) return false;
         if (names.includes('activeTab')) activeTabs.delete(grants);
@@ -316,15 +385,7 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
     if (method.startsWith('cookies.') && method !== 'cookies.getAllCookieStores') {
       if ((method !== 'cookies.getAll' || details.url !== undefined) && !hostGranted(grants.origins, details.url, true))
         denied();
-      if (method === 'cookies.set') {
-        const target = url(details.url);
-        if (target === undefined) denied();
-        // Chromium accepts Secure cookies on trustworthy HTTP loopback URLs as well.
-        const secure = details.secure === true || details.sameSite === 'no_restriction';
-        if (secure && !hostGranted(grants.origins, 'https://' + target.host, true)) denied();
-        const domain = details.domain ?? target.hostname;
-        if (!cookieAllowed(grants, { domain, secure: secure || target.protocol === 'https:' })) denied();
-      }
+      if (method === 'cookies.set' && !cookieMutationAllowed(grants, details.url, details)) denied();
     }
     if (method === 'cookies.remove') {
       if (typeof details.url !== 'string' || typeof details.name !== 'string') denied();
@@ -335,7 +396,7 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
         !hostGranted(grants.origins, details.url, true)
       )
         denied();
-      if (cookie === undefined || !cookieAllowed(grants, fields(cookie))) return null;
+      if (cookie === undefined || !cookieMutationAllowed(grants, details.url, fields(cookie))) return null;
       // Electron's remove(url, name) can select a parent-domain cookie at deletion time.
       // Expiring the authorized cookie by its precise domain, path and name avoids that race.
       await session.cookies.set({
@@ -390,6 +451,15 @@ export function enforceExtensionAccess(instance: unknown, toolbarSession: Sessio
   };
   router.sendEvent = (targetId, name, ...args: unknown[]) => {
     if (!router.listeners.has(name)) return;
+    if (name === 'contextMenus.onClicked') {
+      if (targetId === undefined) return;
+      const info = fields(args[0]);
+      const selected = menuSelection(targetId, info.menuItemId);
+      if (selected === undefined) return;
+      const { parentMenuItemId, ...clicked } = info;
+      const parent = menuSelection(targetId, parentMenuItemId);
+      args[0] = { ...clicked, menuItemId: selected, ...(parent === undefined ? {} : { parentMenuItemId: parent }) };
+    }
     // The SDK stores a WebContents for frame listeners. It may have navigated since registration.
     router.filterListeners(validRecipient);
     for (const listener of router.listeners.get(name) ?? []) {

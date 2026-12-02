@@ -31,7 +31,7 @@ void test('starts empty and returns the windows it saved', (t) => {
   const windows = [
     {
       tabs: [
-        { url: 'https://a.example/', title: 'A', favicon: 'https://a.example/icon.png' },
+        { url: 'https://a.example/', title: 'A', favicon: 'data:image/png;base64,AQID' },
         { url: 'https://b.example/', title: 'B' },
       ],
       active: 1,
@@ -99,4 +99,26 @@ void test('keeps at most twenty windows and survives an unwritable file', (t) =>
   const blocked = new SessionStore(join(blocker, 'session.json'));
   blocked.save(many);
   assert.deepEqual(blocked.load(), []);
+});
+
+void test('session writes and legacy restores keep every tab without its URL credentials', (t) => {
+  const file = join(folder(t), 'session.json');
+  const first = { url: 'https://example.test/public', title: 'Public' };
+  const active = { url: 'https://example.test/work', title: 'Work' };
+  const credentialed = { url: 'https://:fixture-secret@example.test/account', title: 'fixture-secret' };
+  const credentialTitle = {
+    url: 'https://example.test/admin',
+    title: 'Account https://user:fixture-secret@example.test/',
+  };
+  assert.equal(restorable(credentialed.url), false);
+  const account = { url: 'https://example.test/account', title: 'https://example.test/account' };
+  const admin = { url: credentialTitle.url, title: 'Account https://example.test/' };
+  const store = new SessionStore(file);
+  writeFileSync(file, JSON.stringify([{ tabs: [first, credentialed, active, credentialTitle], active: 2 }]));
+  const cleaned = [{ tabs: [first, account, active, admin], active: 2 }];
+  assert.deepEqual(store.load(), cleaned);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), cleaned);
+  store.save([{ tabs: [credentialed, first, active, credentialTitle], active: 2 }]);
+  assert.ok(!readFileSync(file, 'utf8').includes('fixture-secret'));
+  assert.deepEqual(store.load(), [{ tabs: [account, first, active, admin], active: 2 }]);
 });

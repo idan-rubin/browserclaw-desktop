@@ -1,4 +1,4 @@
-import { app, Menu } from 'electron';
+import { app, dialog, Menu, shell as desktop } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { registerAgentBrowser } from './agent-browser-ipc';
@@ -12,6 +12,7 @@ import { localFilesAreIsolated } from './browser/local-files';
 import { Library } from './library';
 import { Permissions } from './permissions';
 import { SessionStore } from './session-store';
+import { startChoice, unloadedPrompt, unstartedPrompt } from './unstarted-extensions';
 
 if (process.env.BROWSERCLAW_TEST === '1') {
   const dir = process.env.BROWSERCLAW_USER_DATA;
@@ -67,9 +68,22 @@ if (!app.requestSingleInstanceLock()) {
       new SessionStore(join(userData, 'session.json')),
       app.isPackaged || (await localFilesAreIsolated(process.execPath).catch(() => false)),
     );
+    const prompt = await browser
+      .start()
+      .then((unstarted) => (unstarted.length > 0 ? unstartedPrompt(unstarted) : undefined), unloadedPrompt);
+    if (prompt !== undefined) {
+      const choice = startChoice((await dialog.showMessageBox(prompt)).response);
+      if (choice !== 'open') {
+        if (choice === 'restart') app.relaunch();
+        if (choice === 'show-folder') desktop.showItemInFolder(join(userData, 'Extensions'));
+        app.quit();
+        return;
+      }
+    }
     app.on('before-quit', () => {
       browser.freeze();
     });
+    browser.allowWindows();
     shell = browser;
     const showMenu = (): void => {
       Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(browser)));
@@ -77,12 +91,18 @@ if (!app.requestSingleInstanceLock()) {
     const bridge = new CodexBridge(userData);
     const agent = registerAgentBrowser(bridge, browser, showMenu);
     browser.agent = agent.controls;
+    browser.permissions.onChange = showMenu;
+    browser.agentPermissions.onChange = showMenu;
     browser.library.onChange(showMenu);
     browser.extensions.onChange(showMenu);
     app.on('did-become-active', showMenu);
     showMenu();
 
-    const cleanups = [registerCodexSharing(bridge, () => Promise.resolve(new BackgroundPages())), agent.finish];
+    const pageBridge = new CodexBridge(userData, 'page');
+    const cleanups = [
+      registerCodexSharing(pageBridge, (address) => Promise.resolve(new BackgroundPages(address))),
+      agent.finish,
+    ];
     app.once('will-quit', (event) => {
       const pending = cleanups.map((cleanup) => cleanup()).filter((work) => work !== undefined);
       if (pending.length === 0) return;
@@ -92,15 +112,11 @@ if (!app.requestSingleInstanceLock()) {
         app.exit(0);
       });
     });
-    let started = false;
-    void browser.extensions.start().then(() => {
-      started = true;
-      if (!browser.restore() && waiting.length === 0) browser.open();
-      for (const link of waiting.splice(0)) browser.openLink(link);
-    });
+    if (!browser.restore() && waiting.length === 0) browser.open();
+    for (const link of waiting.splice(0)) browser.openLink(link);
 
     app.on('activate', () => {
-      if (started && browser.count() === 0) browser.open();
+      if (browser.count() === 0) browser.open();
     });
   });
 }

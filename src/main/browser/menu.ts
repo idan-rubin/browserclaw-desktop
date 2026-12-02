@@ -31,9 +31,9 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
     };
   const visit = (page: Visit): MenuItemConstructorOptions => ({
     label: label(page),
-    click: inAnyWindow((window) => {
-      window.newTab(page.url);
-    }),
+    click: () => {
+      shell.openPersonalTab(page.url);
+    },
   });
   const agent = shell.agent;
   const state = agent?.state() ?? { running: false };
@@ -278,6 +278,7 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
         },
         { type: 'separator' },
         {
+          id: 'reopen-closed-tab',
           label: 'Reopen Closed Tab',
           accelerator: 'CmdOrCtrl+Shift+T',
           click: inAnyWindow((window) => {
@@ -288,9 +289,10 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
         ...pages(shell.library.history(HISTORY_SHOWN), 'No History'),
         { type: 'separator' },
         {
+          id: 'clear-history',
           label: 'Clear History',
           click: () => {
-            shell.library.clearHistory();
+            shell.clearHistory();
           },
         },
       ],
@@ -353,6 +355,24 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
           },
         },
       ],
+    },
+    {
+      label: 'Site Permissions',
+      submenu: (['Personal', 'Agent'] as const).map((profile) => {
+        const sites = (profile === 'Personal' ? shell.permissions : shell.agentPermissions).origins();
+        return {
+          label: `${profile} Profile`,
+          submenu:
+            sites.length === 0
+              ? [{ label: 'No Saved Permissions', enabled: false }]
+              : sites.map((origin) => ({
+                  label: origin,
+                  click: () => {
+                    void shell.resetSitePermissions(profile, origin);
+                  },
+                })),
+        };
+      }),
     },
     {
       label: 'Extensions',
