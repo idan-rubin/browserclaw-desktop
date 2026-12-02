@@ -6,6 +6,7 @@ import type { TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 import { AgentGateway, USER_HAS_CONTROL } from '../src/main/agent-gateway';
 import type { AgentEndpoint } from '../src/main/agent-gateway';
+import { ConnectionAdmission } from '../src/main/connection-admission';
 import { eventually } from './eventually';
 import { fakeChrome, gatewayCertificates, handshake, openSocket, request } from './fake-chrome';
 import type { FakeChrome } from './fake-chrome';
@@ -411,4 +412,11 @@ void test('stopping closes every socket and the listener', async (t) => {
   assert.equal(gateway.connected, false);
   await Promise.all([stopping, gateway.stop(), ended]);
   await assert.rejects(request(endpoint, '/json/version', authorized), { code: 'ECONNREFUSED' });
+});
+
+void test('a full authenticated gateway refuses both discovery and new sessions', async (t) => {
+  const { endpoint, token, authorized } = await fixture(t);
+  t.mock.method(ConnectionAdmission.prototype, 'admit', () => false);
+  assert.equal((await request(endpoint, '/json/version', authorized)).status, 429);
+  assert.match((await openSocket(endpoint, BROWSER_PATH, handshake(token))).status, /429/);
 });

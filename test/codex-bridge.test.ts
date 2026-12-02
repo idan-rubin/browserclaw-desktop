@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { ConnectionAdmission } from '../src/main/connection-admission';
 import { CodexBridge } from '../src/main/codex-bridge';
 import { request } from './fake-chrome';
 
@@ -141,4 +142,15 @@ void test('a failed start leaves the connection closed and can be retried', asyn
   await assert.rejects(bridge.hold('first'));
   await assert.rejects(bridge.hold('first'));
   await bridge.release('first');
+});
+
+void test('a full bridge refuses new authorized requests before invoking the route', async (t) => {
+  const { file, bridge } = fixture(t);
+  const handle = t.mock.fn(() => Promise.resolve({}));
+  bridge.route('/read', { timeoutMs: 5000, handle });
+  await bridge.hold('first');
+  t.mock.method(ConnectionAdmission.prototype, 'admit', () => false);
+  const opened = discovery(file);
+  assert.equal(await status(opened.endpoint, opened.authorized()), 429);
+  assert.equal(handle.mock.callCount(), 0);
 });

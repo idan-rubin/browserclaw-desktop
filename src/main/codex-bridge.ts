@@ -3,6 +3,7 @@ import { rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { join } from 'node:path';
+import { ConnectionAdmission } from './connection-admission';
 import { writePrivateFile } from './private-file';
 
 export interface BridgeRoute {
@@ -55,9 +56,9 @@ export class CodexBridge {
     if (this.server !== undefined) return;
     const token = randomBytes(32).toString('hex');
     const server = createServer({ maxHeaderSize: 4096, headersTimeout: 5000, requestTimeout: 5000 }, (req, res) => {
-      void this.serve(req, res, server, token);
+      void this.serve(req, res, server, token, admission);
     });
-    server.maxConnections = 16;
+    const admission = new ConnectionAdmission(server, 16);
     const longest = Math.max(0, ...[...this.routes.values()].map((route) => route.timeoutMs));
     server.setTimeout(longest + 2000, (socket) => socket.destroy());
     await new Promise<void>((resolve, reject) => {
@@ -95,7 +96,13 @@ export class CodexBridge {
     }
   }
 
-  private async serve(req: IncomingMessage, res: ServerResponse, server: Server, token: string): Promise<void> {
+  private async serve(
+    req: IncomingMessage,
+    res: ServerResponse,
+    server: Server,
+    token: string,
+    admission: ConnectionAdmission,
+  ): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Connection', 'close');
     const address = server.address();
@@ -129,6 +136,10 @@ export class CodexBridge {
     }
     if (req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) !== 0) {
       res.writeHead(400).end();
+      return;
+    }
+    if (!admission.admit(req.socket)) {
+      res.writeHead(429).end();
       return;
     }
     const abandoned = new AbortController();

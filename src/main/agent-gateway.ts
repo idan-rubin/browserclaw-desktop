@@ -7,6 +7,7 @@ import { generate } from 'selfsigned';
 import { WebSocket, WebSocketServer } from 'ws';
 import { discoveryTarget, MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
 import type { ChromeSession, ChromeTransport } from './chrome-transport';
+import { ConnectionAdmission } from './connection-admission';
 
 const BROWSER_PATH = '/devtools/browser/browserclaw';
 const PAGE_PATH = /^\/devtools\/page\/([\w-]+)$/;
@@ -69,12 +70,12 @@ export class AgentGateway {
     const server = createServer(
       { cert, key, handshakeTimeout: 5000, maxHeaderSize: 4096, headersTimeout: 5000, requestTimeout: 5000 },
       (req, res) => {
-        void this.serve(req, res);
+        void this.serve(req, res, admission);
       },
     );
-    server.maxConnections = 32;
+    const admission = new ConnectionAdmission(server, 32);
     server.on('upgrade', (req, socket, head) => {
-      void this.upgrade(req, socket, head);
+      void this.upgrade(req, socket, head, admission);
     });
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
@@ -148,7 +149,7 @@ export class AgentGateway {
     );
   }
 
-  private async serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async serve(req: IncomingMessage, res: ServerResponse, admission: ConnectionAdmission): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Connection', 'close');
     const permitted = (): boolean => {
@@ -168,7 +169,7 @@ export class AgentGateway {
       res.writeHead(404).end();
       return;
     }
-    if (this.discoveries >= 8) {
+    if (this.discoveries >= 8 || !admission.admit(req.socket)) {
       res.writeHead(429).end();
       return;
     }
@@ -219,7 +220,12 @@ export class AgentGateway {
     });
   }
 
-  private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+  private async upgrade(
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    admission: ConnectionAdmission,
+  ): Promise<void> {
     socket.on('error', () => socket.destroy());
     const refuse = (status: string): void => {
       socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n', () => socket.destroy());
@@ -238,7 +244,7 @@ export class AgentGateway {
       return;
     }
 
-    if (this.attaching >= 8) {
+    if (this.attaching >= 8 || !admission.admit(req.socket)) {
       refuse('429 Too Many Requests');
       return;
     }
