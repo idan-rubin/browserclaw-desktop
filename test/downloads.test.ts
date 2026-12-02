@@ -75,6 +75,16 @@ void test('saves a download the person asked for under a free name and reports i
   assert.deepEqual(finished, [join(folder, 'statement (1).pdf')]);
 });
 
+void test('asks where to save a clicked download that can run code', (t) => {
+  const { folder, download } = downloads(t, {});
+  for (const name of ['Installer.dmg', 'setup.command', 'Tool.APP', 'install.sh', 'update.pkg']) {
+    const clicked = download(name, true);
+    assert.equal(clicked.savedTo, undefined);
+    assert.equal(clicked.suggested, join(folder, name));
+  }
+  assert.equal(download('notes.dmg.txt', true).savedTo, join(folder, 'notes.dmg.txt'));
+});
+
 void test('asks where to save a download the page started without a click', (t) => {
   const { folder, download } = downloads(t, {});
   const started = download('invoice.pdf', false);

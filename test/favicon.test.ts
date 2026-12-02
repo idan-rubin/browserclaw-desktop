@@ -1,15 +1,24 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { ResolvedHost } from 'electron';
 import { IconRequests, pageIcon } from '../src/main/browser/favicon';
 import { Library } from '../src/main/library';
 import { SessionStore } from '../src/main/session-store';
 import { MAX_ICON_BYTES, isStoredIcon } from '../src/shared/favicon';
 
+const resolved = (addresses: readonly string[]): Promise<ResolvedHost> =>
+  Promise.resolve({
+    endpoints: addresses.map((address) => ({ address, family: isIP(address) === 6 ? 'ipv6' : 'ipv4' })),
+  });
+const publicHost = (): Promise<ResolvedHost> => resolved(['93.184.216.34']);
+
 void test('loads a page icon in the source partition and keeps the image for offline display', async () => {
   const browsing = {
+    resolveHost: publicHost,
     fetch: (input: RequestInfo | URL, init?: RequestInit) => {
       assert.equal(input, 'https://site.example/icon');
       assert.equal(init?.credentials, 'omit');
@@ -27,7 +36,7 @@ void test('loads a page icon in the source partition and keeps the image for off
   assert.ok(isStoredIcon(stored));
 });
 
-void test('tries each usable icon in turn and leaves private, oversized and unsupported ones out', async () => {
+void test('tries each usable icon in turn and leaves plain-http, oversized and unsupported ones out', async () => {
   const signal = new AbortController().signal;
   const page = 'https://site.example/';
   const requested: string[] = [];
@@ -37,6 +46,7 @@ void test('tries each usable icon in turn and leaves private, oversized and unsu
     ['https://cdn.example.net/icon.svg', ['image/svg+xml', 3]],
   ]);
   const browsing = {
+    resolveHost: publicHost,
     fetch: (address: string) => {
       requested.push(address);
       if (address.endsWith('/moved.png')) return Promise.reject(new Error('Fixture redirect.'));
@@ -47,8 +57,6 @@ void test('tries each usable icon in turn and leaves private, oversized and unsu
   };
   const icons = [
     'http://cdn.example.net/plain.png',
-    'https://192.168.0.1/icon.png',
-    'https://router.local/icon.png',
     'https://fixture-user@site.example/icon.png',
     'https://site.example/moved.png',
     'https://site.example/too-big.png',
@@ -75,6 +83,50 @@ void test('tries each usable icon in turn and leaves private, oversized and unsu
   assert.equal(await pageIcon(browsing, page, ['data:image/png;base64,AQID'], signal), 'data:image/png;base64,AQID');
   assert.equal(await pageIcon(browsing, 'file:///tmp/page.html', many, signal), undefined);
   assert.equal(isStoredIcon('https://site.example/legacy-icon'), false);
+});
+
+void test('fetches an icon from another site only when every address of its host is public', async () => {
+  const signal = new AbortController().signal;
+  const page = 'https://site.example/';
+  const requested: string[] = [];
+  const addresses = new Map<string, string[]>([
+    ['intranet.example.com', ['10.0.0.5']],
+    ['router.local', ['192.168.1.1']],
+    ['192.168.0.1', ['192.168.0.1']],
+    ['::1', ['::1']],
+    ['dual.example.com', ['93.184.216.34', 'fd00::1']],
+    ['mapped.example.com', ['::ffff:127.0.0.1']],
+    ['cdn.example.net', ['93.184.216.34']],
+  ]);
+  const browsing = {
+    resolveHost: (host: string) => {
+      const found = addresses.get(host);
+      return found === undefined ? Promise.reject(new Error('net::ERR_NAME_NOT_RESOLVED')) : resolved(found);
+    },
+    fetch: (address: string) => {
+      requested.push(address);
+      const status = address.endsWith('/favicon.ico') ? 404 : 200;
+      return Promise.resolve(new Response(new Uint8Array(3), { status, headers: { 'content-type': 'image/png' } }));
+    },
+  };
+  const local = [
+    'https://intranet.example.com/icon.png',
+    'https://router.local/icon.png',
+    'https://192.168.0.1/icon.png',
+    'https://[::1]/icon.png',
+    'https://dual.example.com/icon.png',
+    'https://mapped.example.com/icon.png',
+    'https://gone.example/icon.png',
+  ];
+  for (const icon of local) assert.equal(await pageIcon(browsing, page, [icon], signal), undefined);
+  assert.deepEqual(
+    requested,
+    local.map(() => 'https://site.example/favicon.ico'),
+  );
+  assert.equal(
+    await pageIcon(browsing, page, ['https://cdn.example.net/icon.png'], signal),
+    'data:image/png;base64,AAAA',
+  );
 });
 
 void test('legacy bookmarks and inactive restored tabs keep their titles and discard remote icons', (t) => {

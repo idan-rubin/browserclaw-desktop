@@ -4,6 +4,9 @@ import { basename, extname, join } from 'node:path';
 
 type DownloadRule = 'save' | 'ask' | 'refuse';
 
+const RUNNABLE_FILE =
+  /\.(?:app|action|applescript|appimage|bash|bat|bin|cmd|com|command|csh|deb|desktop|dmg|dylib|exe|fileloc|inetloc|jar|js|kext|ksh|lnk|mpkg|msi|osax|pkg|pl|plugin|prefpane|ps1|py|rb|reg|rpm|run|scpt|scptd|scr|sh|terminal|tool|vbs|webloc|workflow|wsf|zsh)$/i;
+
 export interface DownloadRules {
   folder: () => string;
   clicked: DownloadRule;
@@ -22,12 +25,13 @@ export function freeDownloadPath(folder: string, name: string): string {
 
 export function saveDownloads(browsing: Pick<Session, 'on'>, rules: DownloadRules): void {
   browsing.on('will-download', (event, item, contents) => {
-    const rule = item.hasUserGesture() ? rules.clicked : rules.unclicked;
+    const name = basename(item.getFilename());
+    const requested = item.hasUserGesture() ? rules.clicked : rules.unclicked;
+    const rule = requested === 'save' && RUNNABLE_FILE.test(name) ? 'ask' : requested;
     if (rule === 'refuse' || !rules.allowed(contents)) {
       event.preventDefault();
       return;
     }
-    const name = basename(item.getFilename());
     if (rule === 'save') item.setSavePath(freeDownloadPath(rules.folder(), name));
     else item.setSaveDialogOptions({ defaultPath: join(rules.folder(), name) });
     item.once('done', (_done, state) => {
