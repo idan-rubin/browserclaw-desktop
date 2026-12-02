@@ -89,7 +89,7 @@ class ProtocolError extends Error {
 }
 
 const BROWSER_TARGET = {
-  targetId: 'keela',
+  targetId: 'browserclaw',
   type: 'browser',
   title: '',
   url: '',
@@ -351,7 +351,7 @@ export class TabTransport implements ChromeTransport {
 
   private browserSession(client: Client, parent: BrowserSession | undefined): BrowserSession {
     const browser: BrowserSession = {
-      id: 'keela-browser-' + String(++this.sequence),
+      id: 'browserclaw-browser-' + String(++this.sequence),
       parent,
       client,
       autoAttach: false,

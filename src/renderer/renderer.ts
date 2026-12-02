@@ -1,8 +1,8 @@
-import type { AgentBrowserState, CodexSharingState, KeelaApi } from '../shared/api';
+import type { AgentBrowserState, CodexSharingState, BrowserclawApi } from '../shared/api';
 
 declare global {
   interface Window {
-    browserclaw: KeelaApi;
+    browserclaw: BrowserclawApi;
   }
 }
 

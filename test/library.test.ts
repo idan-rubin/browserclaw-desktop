@@ -7,7 +7,7 @@ import type { TestContext } from 'node:test';
 import { Library } from '../src/main/library';
 
 function folder(t: TestContext): string {
-  const dir = mkdtempSync(join(tmpdir(), 'keela-library-'));
+  const dir = mkdtempSync(join(tmpdir(), 'browserclaw-library-'));
   t.after(() => {
     rmSync(dir, { recursive: true, force: true });
   });

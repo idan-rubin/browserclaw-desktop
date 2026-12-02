@@ -32,7 +32,7 @@ void test('searches for everything else', () => {
   assert.equal(resolveAddress(''), undefined);
   assert.equal(resolveAddress('   '), undefined);
   assert.equal(resolveAddress('how tall is k2'), search('how tall is k2'));
-  assert.equal(resolveAddress('keela'), search('keela'));
+  assert.equal(resolveAddress('browserclaw'), search('browserclaw'));
   assert.equal(resolveAddress('example.com is down'), search('example.com is down'));
   assert.equal(resolveAddress('javascript:alert(1)'), search('javascript:alert(1)'));
   assert.equal(resolveAddress('data:text/html,<p>'), search('data:text/html,<p>'));

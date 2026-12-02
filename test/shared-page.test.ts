@@ -129,7 +129,7 @@ interface Script {
   unanswered?: string;
 }
 
-// Stands in for keela's page reader while one background page is read, with time under the test's control.
+// Stands in for browserclaw's page reader while one background page is read, with time under the test's control.
 async function readThrough(t: TestContext, script: Script) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const events = new EventEmitter();

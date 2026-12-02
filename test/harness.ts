@@ -30,9 +30,9 @@ export function close(server: Server): Promise<void> {
   );
 }
 
-// Launches keela from source, or the packaged app named by BROWSERCLAW_KEELA_EXECUTABLE.
-export function launchKeela(userData: string, env: Record<string, string> = {}): Promise<ElectronApplication> {
-  const packaged = process.env.BROWSERCLAW_KEELA_EXECUTABLE ?? '';
+// Launches browserclaw from source, or the packaged app named by BROWSERCLAW_DESKTOP_EXECUTABLE.
+export function launchBrowserclaw(userData: string, env: Record<string, string> = {}): Promise<ElectronApplication> {
+  const packaged = process.env.BROWSERCLAW_DESKTOP_EXECUTABLE ?? '';
   return electron.launch({
     ...(packaged !== '' ? { executablePath: packaged } : {}),
     cwd: root,
@@ -44,8 +44,8 @@ export function launchKeela(userData: string, env: Record<string, string> = {}):
       ...Object.fromEntries(
         Object.entries(process.env).filter((pair): pair is [string, string] => pair[1] !== undefined),
       ),
-      BROWSERCLAW_KEELA_TEST: '1',
-      BROWSERCLAW_KEELA_USER_DATA: userData,
+      BROWSERCLAW_DESKTOP_TEST: '1',
+      BROWSERCLAW_DESKTOP_USER_DATA: userData,
       ...env,
     },
   });
@@ -56,7 +56,7 @@ export async function pageAt(app: ElectronApplication, path: string): Promise<Pa
   for (;;) {
     const found = app.windows().find((page) => page.url().split('?')[0]?.endsWith(path) === true);
     if (found !== undefined) return found;
-    assert.ok(Date.now() < deadline, `keela never showed ${path}.`);
+    assert.ok(Date.now() < deadline, `browserclaw never showed ${path}.`);
     await delay(50);
   }
 }
@@ -93,7 +93,7 @@ export async function registerWithCodex(
   const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
   assert.ok(
     command === `codex mcp add browserclaw -- node ${quote(helper)} --user-data ${quote(userData)}`,
-    'The copied command must start keela’s bundled helper with Node.js.',
+    'The copied command must start browserclaw’s bundled helper with Node.js.',
   );
   await exec(codexCli, args, {
     cwd,

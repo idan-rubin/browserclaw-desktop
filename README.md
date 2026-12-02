@@ -5,11 +5,11 @@
 
 A web browser with a window for your agent. You browse in browserclaw. The coding agent you already use works in a second browserclaw window, and you can take that window over at any moment. Mac first.
 
-<img src="./docs/screenshots/keela.png" width="760" alt="A browserclaw browser window with three tabs, the address bar, an extension’s button in the toolbar and a Wikipedia article" />
+<img src="./docs/screenshots/browserclaw.png" width="760" alt="A browserclaw browser window with three tabs, the address bar, an extension’s button in the toolbar and a Wikipedia article" />
 
 browserclaw has tabs, an address bar, bookmarks, history and the usual browser menus. When you want an agent to do something on the web, browserclaw opens an agent window: a browser window of its own, framed and labelled so you can tell it apart, where the agent clicks and types.
 
-<img src="./docs/screenshots/keela-agent-window.png" width="760" alt="The browserclaw agent window, framed and labelled Agent window, with an agent connected and a Take control button" />
+<img src="./docs/screenshots/browserclaw-agent-window.png" width="760" alt="The browserclaw agent window, framed and labelled Agent window, with an agent connected and a Take control button" />
 
 Today the agent is Codex. Codex can also read one signed-in page that you share from browserclaw.
 
@@ -62,7 +62,7 @@ Everything that connects Codex lives on one page inside browserclaw. Open it wit
 
 Under **Connect Codex**, copy the setup command and run it in Terminal with Node.js 22 or later installed. If your previous setup command used `ELECTRON_RUN_AS_NODE=1`, copy and run the new command to replace the old registration. If you set Codex up while the app was called keela, also run `codex mcp remove browserclaw_keela`. Start a new Codex session after setup or migration.
 
-<img src="./docs/screenshots/keela-agents.png" width="760" alt="The Agents page in a browserclaw tab, with sections for connecting Codex, sharing a page and letting Codex act in a browser" />
+<img src="./docs/screenshots/browserclaw-agents.png" width="760" alt="The Agents page in a browserclaw tab, with sections for connecting Codex, sharing a page and letting Codex act in a browser" />
 
 ## Let Codex act in a browser
 
@@ -121,7 +121,7 @@ On Linux, run the tests under a display with `xvfb-run -a npm run test:agent`. O
 
 ```bash
 npm run dist:test
-export BROWSERCLAW_KEELA_EXECUTABLE="$PWD/release/e2e/mac-arm64/browserclaw.app/Contents/MacOS/browserclaw"
+export BROWSERCLAW_DESKTOP_EXECUTABLE="$PWD/release/e2e/mac-arm64/browserclaw.app/Contents/MacOS/browserclaw"
 npm run test:codex
 npm run test:agent
 ```

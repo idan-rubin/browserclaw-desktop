@@ -53,10 +53,10 @@ export interface WindowHost {
   library: Library;
   agentBrowser(): AgentBrowserState;
   trust(contents: WebContents): void;
-  focused(window: KeelaWindow): void;
+  focused(window: BrowserclawWindow): void;
   touched(): void;
-  closing(window: KeelaWindow): void;
-  tabAdded(contents: WebContents, window: KeelaWindow): void;
+  closing(window: BrowserclawWindow): void;
+  tabAdded(contents: WebContents, window: BrowserclawWindow): void;
   tabSelected(contents: WebContents): void;
   pageMenu(contents: WebContents, params: ContextMenuParams): Electron.MenuItem[];
   opensInBackground: boolean;
@@ -68,7 +68,7 @@ export interface WindowHost {
 const isWeb = (url: string): boolean => url.startsWith('http://') || url.startsWith('https://');
 const site = (url: string): string => (URL.canParse(url) ? new URL(url).origin : '');
 
-export class KeelaWindow {
+export class BrowserclawWindow {
   readonly window: BaseWindow;
   readonly toolbar: WebContentsView;
   readonly closed: Promise<void>;

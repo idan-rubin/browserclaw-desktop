@@ -13,7 +13,7 @@ import { handle, listen, trust } from '../trusted-ipc';
 import { isBackgroundPage } from './background-pages';
 import { Extensions } from './extensions';
 import { serveOwnPages } from './own-pages';
-import { AGENT_PARTITION, KeelaWindow, PARTITION } from './window';
+import { AGENT_PARTITION, BrowserclawWindow, PARTITION } from './window';
 
 const NEW_TAB_TILES = 'renderer/newtab/tiles.json';
 const TILES_SHOWN = 8;
@@ -105,8 +105,8 @@ const opensInTab = (url: string | undefined): string | undefined =>
 export class BrowserShell {
   agent: AgentControls | undefined;
   readonly extensions: Extensions;
-  private readonly windows = new Set<KeelaWindow>();
-  private front: KeelaWindow | undefined;
+  private readonly windows = new Set<BrowserclawWindow>();
+  private front: BrowserclawWindow | undefined;
   private saving: NodeJS.Timeout | undefined;
   private frozen = false;
 
@@ -171,7 +171,7 @@ export class BrowserShell {
         return this.open(address === undefined ? {} : { address }).window;
       },
       removeWindow: (window) => {
-        void this.keela(window)?.close();
+        void this.appWindow(window)?.close();
       },
       windowOf: (contents) => this.holder(contents)?.window,
     });
@@ -198,8 +198,8 @@ export class BrowserShell {
     this.frozen = true;
   }
 
-  open(options: { agent?: boolean; address?: string; saved?: SavedWindow } = {}): KeelaWindow {
-    const window = new KeelaWindow(
+  open(options: { agent?: boolean; address?: string; saved?: SavedWindow } = {}): BrowserclawWindow {
+    const window = new BrowserclawWindow(
       {
         library: this.library,
         agentBrowser: () => this.agent?.state() ?? { running: false },
@@ -221,7 +221,7 @@ export class BrowserShell {
           this.extensions.selectTab(contents);
         },
         pageMenu: (contents, params) => this.extensions.menuItems(contents, params),
-        opensInBackground: process.env.BROWSERCLAW_KEELA_TEST === '1',
+        opensInBackground: process.env.BROWSERCLAW_DESKTOP_TEST === '1',
         openAgents: () => {
           this.openAgents();
         },
@@ -267,7 +267,7 @@ export class BrowserShell {
     this.openPersonalTab(url);
   }
 
-  current(): KeelaWindow | undefined {
+  current(): BrowserclawWindow | undefined {
     return this.front;
   }
 
@@ -349,19 +349,19 @@ export class BrowserShell {
     return response === 0 && (await systemAllows(devices));
   }
 
-  private mine(): KeelaWindow | undefined {
+  private mine(): BrowserclawWindow | undefined {
     return [this.front, ...this.windows].find((window) => window !== undefined && !window.agent);
   }
 
-  private holder(contents: WebContents): KeelaWindow | undefined {
+  private holder(contents: WebContents): BrowserclawWindow | undefined {
     return [...this.windows].find((window) => window.holds(contents));
   }
 
-  private keela(window: Electron.BaseWindow): KeelaWindow | undefined {
+  private appWindow(window: Electron.BaseWindow): BrowserclawWindow | undefined {
     return [...this.windows].find((candidate) => candidate.window === window);
   }
 
-  private windowOf(contents: WebContents): KeelaWindow | undefined {
+  private windowOf(contents: WebContents): BrowserclawWindow | undefined {
     return [...this.windows].find((window) => window.toolbar.webContents === contents);
   }
 }

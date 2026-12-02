@@ -21,7 +21,7 @@ const watchCookies = `
 `;
 
 const sample = `async () => {
-  const records = await chrome.cookies.getAll({ name: 'keela_extension_fixture' });
+  const records = await chrome.cookies.getAll({ name: 'browserclaw_extension_fixture' });
   const tabs = await chrome.tabs.query({});
   const windows = await chrome.windows.getAll({ populate: true });
   const frames = await chrome.webNavigation.getAllFrames({tabId: tabs[0].id});
@@ -46,7 +46,12 @@ const sample = `async () => {
 export async function checkExtensionPermissions(app: ElectronApplication, temp: string, base: string): Promise<void> {
   await app.evaluate(async ({ session }, address) => {
     const browser = session.fromPartition('persist:browser');
-    await browser.cookies.set({ url: address, name: 'keela_extension_fixture', value: 'permitted', httpOnly: true });
+    await browser.cookies.set({
+      url: address,
+      name: 'browserclaw_extension_fixture',
+      value: 'permitted',
+      httpOnly: true,
+    });
     await browser.cookies.set({
       url: 'https://example.test/',
       domain: '.example.test',
@@ -56,7 +61,7 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
     });
     await browser.cookies.set({
       url: 'https://outside.invalid',
-      name: 'keela_extension_fixture',
+      name: 'browserclaw_extension_fixture',
       value: 'outside',
       httpOnly: true,
       secure: true,
@@ -70,7 +75,7 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
       JSON.stringify({
         manifest_version: 3,
         version: '1.0',
-        name: 'Keela permission fixture',
+        name: 'browserclaw permission fixture',
         permissions: permitted ? ['cookies', 'webNavigation'] : [],
         host_permissions: permitted ? ['http://127.0.0.1/*', 'https://child.example.test/*'] : [],
         background: { service_worker: 'worker.js' },
@@ -79,7 +84,7 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
           : [],
       }),
     );
-    writeFileSync(join(folder, 'content.js'), "document.documentElement.dataset.keelaPermissions = 'ran';");
+    writeFileSync(join(folder, 'content.js'), "document.documentElement.dataset.browserclawPermissions = 'ran';");
     writeFileSync(join(folder, 'page.html'), '<!doctype html><title>Permission fixture</title>');
     writeFileSync(
       join(folder, 'worker.js'),
@@ -134,7 +139,7 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
                 );
               }
               const marker: unknown = await target.executeJavaScript(
-                'document.documentElement.dataset.keelaPermissions',
+                'document.documentElement.dataset.browserclawPermissions',
               );
               if (marker !== 'ran') throw new Error('The allowed content script did not run.');
               const denied: unknown = await window.webContents.executeJavaScript(

@@ -2,11 +2,11 @@ import type { TabState, WindowApi, WindowState } from '../../shared/api';
 
 declare global {
   interface Window {
-    keelaWindow: WindowApi;
+    browserclawWindow: WindowApi;
   }
 }
 
-const api = window.keelaWindow;
+const api = window.browserclawWindow;
 const SVG = 'http://www.w3.org/2000/svg';
 const GLOBE =
   'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM4 12h16M12 4c2.4 2.2 3.6 4.9 3.6 8s-1.2 5.8-3.6 8c-2.4-2.2-3.6-4.9-3.6-8s1.2-5.8 3.6-8z';

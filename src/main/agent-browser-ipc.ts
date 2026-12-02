@@ -57,11 +57,11 @@ function openAgentWindow(shell: BrowserShell): AgentChrome {
     transport.close();
   });
   const chrome: AgentChrome = { transport, exited: window.closed, stop: () => window.close() };
-  if (process.env.BROWSERCLAW_KEELA_TEST === '1') {
-    const main = globalThis as typeof globalThis & { __keelaTestAgentChrome?: AgentChrome };
-    main.__keelaTestAgentChrome = chrome;
+  if (process.env.BROWSERCLAW_DESKTOP_TEST === '1') {
+    const main = globalThis as typeof globalThis & { __browserclawTestAgentChrome?: AgentChrome };
+    main.__browserclawTestAgentChrome = chrome;
     void chrome.exited.then(() => {
-      if (main.__keelaTestAgentChrome === chrome) delete main.__keelaTestAgentChrome;
+      if (main.__browserclawTestAgentChrome === chrome) delete main.__browserclawTestAgentChrome;
     });
   }
   return chrome;

@@ -94,7 +94,7 @@ void test('reports whether an agent is connected', async (t) => {
   const { browser, states, connection } = await fixture(t);
   await browser.start();
   const { endpoint, token } = connection();
-  const agent = await openSocket(endpoint, '/devtools/browser/keela', handshake(token));
+  const agent = await openSocket(endpoint, '/devtools/browser/browserclaw', handshake(token));
   assert.deepEqual(browser.state(), { ...OPEN, agentConnected: true });
   agent.socket.destroy();
   await eventually(() => states.length === 3, 'the agent is reported gone');
@@ -111,7 +111,7 @@ void test('taking control stops the agent until the browser is handed back', asy
   }, /Open the agent browser first/);
   await browser.start();
   const { endpoint, token, authorized } = connection();
-  const agent = await openSocket(endpoint, '/devtools/browser/keela', handshake(token));
+  const agent = await openSocket(endpoint, '/devtools/browser/browserclaw', handshake(token));
 
   browser.takeControl();
   browser.takeControl();
@@ -221,7 +221,7 @@ void test('closing still disconnects the agent and stops Chrome if removing the 
   const { browser, file, states, launches, connection } = await fixture(t);
   await browser.start();
   const { endpoint, token, authorized } = connection();
-  const agent = await openSocket(endpoint, '/devtools/browser/keela', handshake(token));
+  const agent = await openSocket(endpoint, '/devtools/browser/browserclaw', handshake(token));
   rmSync(file);
   mkdirSync(file);
   await assert.rejects(browser.stop());

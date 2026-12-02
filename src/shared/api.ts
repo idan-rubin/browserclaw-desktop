@@ -6,7 +6,7 @@ export interface CodexSharingState {
 export type AgentBrowserState =
   { running: false } | { running: true; control: 'agent' | 'user'; agentConnected: boolean };
 
-export interface KeelaApi {
+export interface BrowserclawApi {
   getCodexState(): Promise<CodexSharingState>;
   shareCodexPage(url: string): Promise<CodexSharingState>;
   stopCodexSharing(): Promise<CodexSharingState>;

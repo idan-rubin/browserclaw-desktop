@@ -7,13 +7,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ElectronApplication, Page } from 'playwright-core';
-import { callKeelaTool } from './codex-model';
+import { callBrowserclawTool } from './codex-model';
 import { checkExtensionPermissions } from './extension-policy-e2e';
 import {
   close,
   codexCli,
   exec,
-  launchKeela,
+  launchBrowserclaw,
   listen,
   openAgentsPage,
   pageAt,
@@ -103,23 +103,26 @@ async function verifyClosedReport(app: ElectronApplication, report: number, orig
     await delay(100);
     remaining = await openPages(app);
   }
-  assert.ok(!remaining.has(report), 'The page keela opened for the report is still open five seconds after the read.');
+  assert.ok(
+    !remaining.has(report),
+    'The page browserclaw opened for the report is still open five seconds after the read.',
+  );
   const lost = [...original].filter((id) => !remaining.has(id));
   assert.equal(lost.length, 0, 'Reading the report must leave every open page alone.');
 }
 
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), 'browserclaw-codex-'));
-  const keelaData = join(temp, 'keela data');
+  const browserclawData = join(temp, 'browserclaw data');
   const codexHome = join(temp, 'codex');
   const cwd = join(temp, 'project');
-  for (const dir of [keelaData, codexHome, cwd]) mkdirSync(dir);
+  for (const dir of [browserclawData, codexHome, cwd]) mkdirSync(dir);
   const site = fixture();
   const base = await listen(site.server);
   assert.equal((await fetch(base + '/report', { redirect: 'manual' })).status, 303);
   let app: ElectronApplication | undefined;
   try {
-    app = await launchKeela(keelaData);
+    app = await launchBrowserclaw(browserclawData);
     const bar = await toolbar(app);
     await bar.locator('#address').fill(base + '/login');
     await bar.locator('#address').press('Enter');
@@ -128,13 +131,13 @@ async function main(): Promise<void> {
     const agents = await openAgentsPage(app);
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
     // Model an upgrade from an installation whose Electron executable is gone.
-    const legacy = [join(temp, 'old-keela'), 'codex-mcp.cjs', '--user-data', keelaData];
+    const legacy = [join(temp, 'old-browserclaw'), 'codex-mcp.cjs', '--user-data', browserclawData];
     await exec(codexCli, ['mcp', 'add', 'browserclaw', '--env', 'ELECTRON_RUN_AS_NODE=1', '--', ...legacy], {
       cwd,
       env: { PATH: process.env.PATH, CODEX_HOME: codexHome },
       timeout: 30_000,
     });
-    await registerWithCodex(app, agents, codexHome, cwd, keelaData);
+    await registerWithCodex(app, agents, codexHome, cwd, browserclawData);
     assert.doesNotMatch(readFileSync(join(codexHome, 'config.toml'), 'utf8'), /ELECTRON_RUN_AS_NODE/);
     await agents.locator('#shared-url').fill(base + '/report');
     await agents.locator('#share-page').click();
@@ -151,7 +154,7 @@ async function main(): Promise<void> {
     const tabs = await bar.locator('.tab').count();
     const windows = await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length);
     let report: number;
-    const read = callKeelaTool({
+    const read = callBrowserclawTool({
       codexHome,
       cwd,
       tool: 'read_shared_page',
@@ -203,7 +206,7 @@ async function main(): Promise<void> {
     await agents.locator('#shared-url').fill(base + '/moved-report');
     await agents.locator('#share-page').click();
     await agents.locator('#stop-sharing').waitFor();
-    const moved = await callKeelaTool({
+    const moved = await callBrowserclawTool({
       codexHome,
       cwd,
       tool: 'read_shared_page',

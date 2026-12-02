@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { codexCli, exec } from './harness';
 
 const namespace = 'mcp__browserclaw';
-const callId = 'keela-fixture-call';
+const callId = 'browserclaw-fixture-call';
 const finalMessage = 'Done.';
 
 interface RunOptions {
@@ -16,7 +16,7 @@ interface RunOptions {
 }
 
 interface Run {
-  // What the keela tool returned to Codex.
+  // What the browserclaw tool returned to Codex.
   output: string;
   // Everything Codex sent to the model, one entry per request.
   modelInput: string[];
@@ -44,8 +44,8 @@ async function requestBody(request: IncomingMessage): Promise<Record<string, unk
   return body;
 }
 
-// Runs the real Codex CLI against a local model that calls one keela tool and then finishes.
-export async function callKeelaTool({ cwd, codexHome, tool, prompt, onToolCall }: RunOptions): Promise<Run> {
+// Runs the real Codex CLI against a local model that calls one browserclaw tool and then finishes.
+export async function callBrowserclawTool({ cwd, codexHome, tool, prompt, onToolCall }: RunOptions): Promise<Run> {
   const modelInput: string[] = [];
   let output: string | undefined;
   let failure: Error | undefined;
@@ -67,7 +67,7 @@ export async function callKeelaTool({ cwd, codexHome, tool, prompt, onToolCall }
         !Array.isArray(group.tools) ||
         !group.tools.some((t: unknown) => isRecord(t) && t.name === tool)
       ) {
-        throw new Error(`Codex did not discover the keela ${tool} tool.`);
+        throw new Error(`Codex did not discover the browserclaw ${tool} tool.`);
       }
       await onToolCall?.();
       streamItem(

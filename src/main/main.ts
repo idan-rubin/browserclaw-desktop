@@ -13,8 +13,8 @@ import { Library } from './library';
 import { Permissions } from './permissions';
 import { SessionStore } from './session-store';
 
-if (process.env.BROWSERCLAW_KEELA_TEST === '1') {
-  const dir = process.env.BROWSERCLAW_KEELA_USER_DATA;
+if (process.env.BROWSERCLAW_DESKTOP_TEST === '1') {
+  const dir = process.env.BROWSERCLAW_DESKTOP_USER_DATA;
   if (dir !== undefined && dir !== '') app.setPath('userData', dir);
 }
 

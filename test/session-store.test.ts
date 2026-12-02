@@ -7,7 +7,7 @@ import type { TestContext } from 'node:test';
 import { restorable, SessionStore } from '../src/main/session-store';
 
 function folder(t: TestContext): string {
-  const dir = mkdtempSync(join(tmpdir(), 'keela-session-'));
+  const dir = mkdtempSync(join(tmpdir(), 'browserclaw-session-'));
   t.after(() => {
     rmSync(dir, { recursive: true, force: true });
   });

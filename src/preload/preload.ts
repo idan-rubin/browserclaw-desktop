@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AgentBrowserState, CodexSharingState, KeelaApi } from '../shared/api';
+import type { AgentBrowserState, CodexSharingState, BrowserclawApi } from '../shared/api';
 
-const api: KeelaApi = {
+const api: BrowserclawApi = {
   getCodexState: () => ipcRenderer.invoke('codex:get-state') as Promise<CodexSharingState>,
   shareCodexPage: (url: string) => ipcRenderer.invoke('codex:share', url) as Promise<CodexSharingState>,
   stopCodexSharing: () => ipcRenderer.invoke('codex:stop') as Promise<CodexSharingState>,

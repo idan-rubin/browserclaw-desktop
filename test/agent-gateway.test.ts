@@ -9,7 +9,7 @@ import { eventually } from './eventually';
 import { fakeChrome, handshake, openSocket, request } from './fake-chrome';
 import type { FakeChrome } from './fake-chrome';
 
-const BROWSER_PATH = '/devtools/browser/keela';
+const BROWSER_PATH = '/devtools/browser/browserclaw';
 
 interface Fixture extends AgentEndpoint {
   chrome: FakeChrome;
