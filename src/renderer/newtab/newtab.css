@@ -97,10 +97,6 @@ main {
   color: var(--muted);
 }
 
-main > a {
-  color: var(--accent-ink);
-}
-
 .tiles {
   width: 100%;
   display: grid;
