@@ -251,7 +251,7 @@ export class BrowserclawWindow {
 
     this.window.setEnabled(false);
     let staging: WebContentsView | undefined;
-    let destination: Tab;
+    let destination: Tab | undefined;
     try {
       this.replaceTabs();
       staging = this.webView(undefined, AGENT_PARTITION);
@@ -270,29 +270,63 @@ export class BrowserclawWindow {
         () => {
           if (this.gone) throw new Error('The agent window closed.');
           this.privateSignIn = false;
-          return this.replaceTabs();
+          this.clearTabs();
+          return this.adopt(this.webView(), 'web', { keepFocus: true });
         },
       );
       destination = await waitForHandback(transfer, connected);
+      await this.loadHandbackTab(destination, selected?.address ?? 'about:blank', signal);
     } catch (error) {
       if (!this.gone && !closing.aborted) {
         this.privateSignIn = true;
-        this.replaceTabs(selected?.address);
+        this.replaceTabs(destination === undefined ? selected?.address : undefined);
+        if (destination !== undefined && selected !== undefined)
+          throw new Error(
+            'The agent profile was updated, but the page could not open. Hand back the blank tab to continue.',
+            {
+              cause: error,
+            },
+          );
       }
       throw error;
     } finally {
       if (staging !== undefined && !staging.webContents.isDestroyed()) staging.webContents.close();
       if (!this.gone) this.window.setEnabled(true);
     }
-    if (selected !== undefined && !destination.view.webContents.isDestroyed()) this.load(destination, selected.address);
   }
 
   private replaceTabs(address?: string): Tab {
+    this.clearTabs();
+    return this.createTab(address, { keepFocus: true });
+  }
+
+  private clearTabs(): void {
     this.closeFind(false);
     this.active = undefined;
     for (const tab of this.tabs.splice(0)) this.discard(tab);
     this.reopenable.length = 0;
-    return this.createTab(address, { keepFocus: true });
+  }
+
+  private async loadHandbackTab(tab: Tab, address: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    tab.pending = address;
+    const contents = tab.view.webContents;
+    let committed!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      committed = resolve;
+    });
+    const isDestination = (url: string): boolean => (address === 'about:blank' ? url === address : isWeb(url));
+    const navigated = (_event: Electron.Event, url: string): void => {
+      if (isDestination(url)) committed();
+    };
+    contents.on('did-navigate', navigated);
+    try {
+      await waitForHandback(Promise.race([ready, contents.loadURL(address)]), signal);
+      if (this.active !== tab || contents.isDestroyed() || !isDestination(contents.mainFrame.url))
+        throw new Error('The agent tab closed or changed before the handback finished.');
+    } finally {
+      contents.off('did-navigate', navigated);
+    }
   }
 
   onTabOpened(listener: (targetId: string, openedByPage: WebContents | undefined) => void): void {
