@@ -28,13 +28,14 @@ The app is built on Electron, so the browser inside the app is Chromium. Agents 
 Early. What works today:
 
 - **Browse.** Tabs you can drag into a new order, an address bar that also searches, back, forward and reload, find in page, bookmarks, history, reopening a closed tab, zoom, full screen, downloads to your Downloads folder, and the File, Edit, View, History, Bookmarks, Tab and Window menus with their usual shortcuts.
-- **Pick up where you left off.** browserclaw reopens your windows and tabs after a restart. A tab loads again when you switch to it.
+- **Pick up where you left off.** After a restart, browserclaw restores saved web and local-file tabs in your personal windows. A tab loads again when you switch to it. Finish any work in the agent window before restarting. Restarting closes that window, disconnects Codex and stops page sharing.
 - **Extensions.** Install extensions from the Chrome Web Store. browserclaw downloads the extension, tells you which sites and browser features it asks for, and adds it only if you agree. Its button goes in the toolbar, and the **Extensions** menu lists it, where you can open its options or remove it. Updates install on their own unless they ask for more than the version you have. Those wait under **Update…** in that menu, where browserclaw tells you what the new version adds.
 - **Site permissions.** When a site wants your camera, microphone, location or to send notifications, browserclaw asks you and remembers the answer for that site. Close tabs already using a device or your location to end active access.
 - **Links from other apps.** browserclaw opens links and HTML files that other apps send it, and the packaged app offers **Make browserclaw the Default Browser…** in its app menu.
 - **Agents that act.** Codex attaches through the browserclaw library to browserclaw's agent window, so it can click and type as well as read. A tab that a page opens there stays blank until the library has checked its address against the agent's navigation rules, and a refused address is never requested.
 - **Take control and resume.** Take control opens a blank tab in a separate sign-in profile. Hand back opens a fresh copy of the selected page in the agent window.
 - **Read a shared page.** Share one page you are signed in to in browserclaw with a local Codex CLI session. browserclaw previews the title and text, then lets Codex read the copy you approve. Codex uses its own model access, and browserclaw asks for no API key.
+- **Updates.** Official macOS releases check for updates at startup and every four hours until an update is ready to install. Once it downloads, choose **Restart** to install it now or **Later** to keep working and install it the next time you open the app.
 
 Not built yet:
 
@@ -42,7 +43,7 @@ Not built yet:
 - **Every extension.** Electron lacks some of the extension features Chrome has, so an extension that depends on them can fail. Installed extensions run in personal browsing windows. Manifest V3 extensions can use Chromium’s scripting API. The legacy `tabs.insertCSS` API is disabled because the extension bridge cannot bind it to the authorized document. Cookie access requires a host grant that covers every port on that host.
 - **Location on a packaged Mac build.** browserclaw asks per site and passes an allowed request to macOS. Getting a position back has not been checked on a packaged build.
 - **More agents.** Claude Code and Cursor.
-- **Releases.** Auto-update, Intel Macs and Windows.
+- **Releases.** Intel Macs and Windows.
 
 ## Try it
 
@@ -141,6 +142,8 @@ APPLE_API_KEY_ID=XXXXXXXXXX
 APPLE_API_ISSUER=00000000-0000-0000-0000-000000000000
 ```
 
+To release a version, run `npm --no-git-tag-version version <version>` to update `package.json` and `package-lock.json` without creating a tag. Set `serverInfo.version` in `scripts/codex-mcp.cts` and its expected value in `test/codex-mcp.test.ts` to the same version. Run `npm run dist:mac:release` to build and package the app, then publish a GitHub release tagged `v<version>` with both the DMG and the ZIP attached. Official releases download the ZIP through [update.electronjs.org](https://github.com/electron/update.electronjs.org).
+
 All packaged builds disable Electron’s Node.js mode and ignore `NODE_OPTIONS`. The Node inspector is disabled in `dist:mac`, `dist:dir` and `dist:mac:release`. Only `dist:test` enables it. CI keeps its `release/e2e/mac-arm64/browserclaw.app` out of user downloads.
 
 ## How the pieces talk
@@ -154,6 +157,7 @@ All packaged builds disable Electron’s Node.js mode and ignore `NODE_OPTIONS`.
 - **Tabs a page opens** in the agent profile require explicit approval of each document request, including redirects and child frames. Requests are denied if no client can approve them.
 - **Extensions** come from the Chrome Web Store through [electron-chrome-extensions](https://github.com/samuelmaddock/electron-browser-shell) and are stored with the rest of your app data. Only the store’s own address can ask browserclaw to add or remove an extension, and browserclaw asks you each time. The install prompt is written from the package browserclaw downloaded, including the sites its content scripts run on. browserclaw verifies the extension’s and Chrome Web Store’s signatures on new downloads and updates. Previously installed copies retain their approval and are identified by their saved manifest key. Personal browsing waits for installed extensions and their background workers unless you choose **Open Anyway** after a startup error. The download waits outside the extensions folder until you agree, so quitting with the prompt open installs nothing.
 - **Local HTML files** use Chromium’s file isolation in the packaged app and in development launches prepared by `npm start`. They open in personal windows.
+- **Updates** come from update.electronjs.org, which the app asks with its version, platform and architecture. macOS installs an update only if it is signed with the same Developer ID as the running app.
 - **App data** lives in the OS app-data folder (`~/Library/Application Support/browserclaw` on macOS), including the browsing profile, extensions, bookmarks, history, your open tabs and your answers to site permission prompts. browserclaw omits addresses containing an embedded username or password from bookmarks, browsing history, recently closed tabs and session restore. browserclaw holds the approved title and text in memory until sharing stops or the app quits. The browser profile can retain data from the preview visit, including browser caches and site storage. A Codex session may retain text it has already received.
 
 ## Layout

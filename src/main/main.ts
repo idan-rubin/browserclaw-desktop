@@ -1,4 +1,5 @@
-import { app, dialog, Menu, shell as desktop } from 'electron';
+import { app, autoUpdater, dialog, Menu, shell as desktop } from 'electron';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { registerAgentBrowser } from './agent-browser-ipc';
@@ -12,6 +13,7 @@ import { localFilesAreIsolated } from './browser/local-files';
 import { Library } from './library';
 import { Permissions } from './permissions';
 import { SessionStore } from './session-store';
+import { startUpdates } from './updates';
 import { startChoice, unloadedPrompt, unstartedPrompt } from './unstarted-extensions';
 
 if (process.env.BROWSERCLAW_TEST === '1') {
@@ -31,6 +33,11 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   let shell: BrowserShell | undefined;
+  const shutdown = new AbortController();
+  app.on('before-quit', () => {
+    shutdown.abort();
+    shell?.freeze();
+  });
   const waiting = process.argv.slice(1).filter(isLink);
   const openLink = (url: string): void => {
     if (shell === undefined) waiting.push(url);
@@ -71,7 +78,7 @@ if (!app.requestSingleInstanceLock()) {
     const prompt = await browser
       .start()
       .then((unstarted) => (unstarted.length > 0 ? unstartedPrompt(unstarted) : undefined), unloadedPrompt);
-    if (prompt !== undefined) {
+    if (prompt !== undefined && !shutdown.signal.aborted) {
       const choice = startChoice((await dialog.showMessageBox(prompt)).response);
       if (choice !== 'open') {
         if (choice === 'restart') app.relaunch();
@@ -80,9 +87,7 @@ if (!app.requestSingleInstanceLock()) {
         return;
       }
     }
-    app.on('before-quit', () => {
-      browser.freeze();
-    });
+    if (shutdown.signal.aborted) return;
     browser.allowWindows();
     shell = browser;
     const showMenu = (): void => {
@@ -117,6 +122,42 @@ if (!app.requestSingleInstanceLock()) {
 
     app.on('activate', () => {
       if (browser.count() === 0) browser.open();
+    });
+
+    if (!app.isPackaged || process.platform !== 'darwin' || process.env.BROWSERCLAW_TEST === '1') return;
+    const packageFile = join(app.getAppPath(), 'package.json');
+    const manifest = JSON.parse(readFileSync(packageFile, 'utf8')) as Record<string, unknown>;
+    if (manifest.updateChannel !== 'release') return;
+    startUpdates(autoUpdater, {
+      platform: process.platform,
+      arch: process.arch,
+      version: app.getVersion(),
+      shutdown: shutdown.signal,
+      restart: async () => {
+        const { response } = await dialog.showMessageBox({
+          type: 'info',
+          message: `A new version of ${APP_NAME} is ready`,
+          detail:
+            'Your personal web and local-file tabs will reopen. Restarting ends active agent sessions and page sharing. Choose Later to update the next time you open the app.',
+          buttons: ['Restart', 'Later'],
+          defaultId: 0,
+          cancelId: 1,
+        });
+        return response === 0;
+      },
+      beforeRestart: () => {
+        browser.freeze();
+      },
+      quitAfterInstallFailure: () => {
+        try {
+          dialog.showErrorBox(
+            'Could not restart to install the update',
+            'browserclaw will quit. Open it again to restore your saved tabs.',
+          );
+        } finally {
+          app.quit();
+        }
+      },
     });
   });
 }

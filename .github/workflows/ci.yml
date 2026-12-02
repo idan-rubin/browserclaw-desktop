@@ -101,11 +101,11 @@ jobs:
         env:
           CSC_FOR_PULL_REQUEST: true
         run: npm run dist:mac
-      - name: Verify the download's signature and Electron fuses
+      - name: Verify the macOS build
         run: |
           codesign --verify --deep --strict --verbose=2 release/mac-arm64/browserclaw.app
           codesign --display --verbose=2 release/mac-arm64/browserclaw.app
-          node_modules/.bin/tsx scripts/verify-download-fuses.ts release/mac-arm64/browserclaw.app
+          node_modules/.bin/tsx scripts/verify-mac-build.ts release/mac-arm64/browserclaw.app
       - name: Package the E2E test app
         env:
           CSC_FOR_PULL_REQUEST: true
