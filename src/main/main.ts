@@ -69,7 +69,9 @@ if (!app.requestSingleInstanceLock()) {
       new SessionStore(join(userData, 'session.json')),
       app.isPackaged || (await localFilesAreIsolated(process.execPath).catch(() => false)),
     );
+    const shutdown = new AbortController();
     app.on('before-quit', () => {
+      shutdown.abort();
       browser.freeze();
     });
     shell = browser;
@@ -110,6 +112,7 @@ if (!app.requestSingleInstanceLock()) {
       platform: process.platform,
       arch: process.arch,
       version: app.getVersion(),
+      shutdown: shutdown.signal,
       restart: async () => {
         const { response } = await dialog.showMessageBox({
           type: 'info',

@@ -22,11 +22,16 @@ class FakeUpdater extends EventEmitter implements Updater {
   }
 }
 
-function options(overrides: Partial<UpdateOptions> = {}): UpdateOptions & { asked: number; frozen: number } {
+function options(overrides: Partial<UpdateOptions> = {}) {
+  const shutdown = new AbortController();
   const state = {
     platform: 'darwin',
     arch: 'arm64',
     version: '0.1.0',
+    shutdown: shutdown.signal,
+    quit: () => {
+      shutdown.abort();
+    },
     asked: 0,
     frozen: 0,
     restart: () => {
@@ -52,7 +57,8 @@ void test('checks at launch, waits for a result before checking again, and stops
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const updater = new FakeUpdater();
   const interval = 4 * 60 * 60 * 1000;
-  const stop = startUpdates(updater, options());
+  const settings = options();
+  startUpdates(updater, settings);
   assert.equal(updater.feed, 'https://update.electronjs.org/idan-rubin/browserclaw-desktop/darwin-arm64/0.1.0');
   t.mock.timers.tick(interval * 2);
   assert.equal(updater.checks, 1);
@@ -61,22 +67,23 @@ void test('checks at launch, waits for a result before checking again, and stops
   assert.equal(updater.checks, 1);
   t.mock.timers.tick(1);
   assert.equal(updater.checks, 2);
-  stop();
+  settings.quit();
   updater.emit('update-not-available');
   updater.emit('update-downloaded');
   t.mock.timers.tick(interval);
   assert.equal(updater.checks, 2);
+  assert.equal(settings.asked, 0);
   assert.equal(updater.installs, 0);
 });
 
 void test('saves the session and installs when the person restarts', async () => {
   const updater = new FakeUpdater();
   const settings = options();
-  const stop = startUpdates(updater, settings);
+  startUpdates(updater, settings);
   updater.emit('update-downloaded');
   updater.emit('update-downloaded');
   await Promise.resolve();
-  stop();
+  settings.quit();
   assert.equal(settings.asked, 1);
   assert.equal(settings.frozen, 1);
   assert.equal(updater.installs, 1);
@@ -90,7 +97,7 @@ void test('stops polling while the prompt is open and after the person picks Lat
     decide = resolve;
   });
   const settings = options({ interval: 20, restart: () => decision });
-  const stop = startUpdates(updater, settings);
+  startUpdates(updater, settings);
   updater.emit('update-downloaded');
   t.mock.timers.tick(60);
   assert.equal(updater.checks, 1);
@@ -98,7 +105,7 @@ void test('stops polling while the prompt is open and after the person picks Lat
   await decision;
   updater.emit('update-not-available');
   t.mock.timers.tick(60);
-  stop();
+  settings.quit();
   assert.equal(updater.checks, 1);
   assert.equal(settings.frozen, 0);
   assert.equal(updater.installs, 0);
@@ -115,10 +122,11 @@ void test('handles errors during feed setup without checking an unusable feed', 
       assert.equal(updater.listenerCount('error'), 1);
       updater.emit('error', error);
     });
-    const stop = startUpdates(updater, options({ interval: 20 }));
+    const settings = options({ interval: 20 });
+    startUpdates(updater, settings);
     t.mock.timers.tick(20);
     assert.equal(updater.checks, 0);
-    stop();
+    settings.quit();
   }
   assert.equal(logged.mock.callCount(), 2);
   for (const call of logged.mock.calls)
@@ -133,14 +141,15 @@ void test('retries failed checks on the next scheduled interval', (t) => {
   check.mock.mockImplementationOnce(() => {
     throw new Error('offline');
   });
-  const stop = startUpdates(updater, options({ interval: 20 }));
+  const settings = options({ interval: 20 });
+  startUpdates(updater, settings);
   t.mock.timers.tick(20);
   assert.equal(check.mock.callCount(), 2);
   updater.emit('error', new Error('connection lost'));
   t.mock.timers.tick(20);
   assert.equal(check.mock.callCount(), 3);
   assert.equal(logged.mock.callCount(), 2);
-  stop();
+  settings.quit();
 });
 
 void test('keeps a downloaded update staged if the restart prompt fails', async (t) => {
@@ -149,7 +158,7 @@ void test('keeps a downloaded update staged if the restart prompt fails', async 
   const updater = new FakeUpdater();
   const failure = new Error('dialog unavailable');
   const settings = options({ interval: 20, restart: () => Promise.reject(failure) });
-  const stop = startUpdates(updater, settings);
+  startUpdates(updater, settings);
   updater.emit('update-downloaded');
   await Promise.resolve();
   t.mock.timers.tick(60);
@@ -157,5 +166,26 @@ void test('keeps a downloaded update staged if the restart prompt fails', async 
   assert.equal(settings.frozen, 0);
   assert.equal(updater.installs, 0);
   assert.deepEqual(logged.mock.calls[0]?.arguments, ['browserclaw could not restart to install the update.', failure]);
-  stop();
+  settings.quit();
+});
+
+void test('skips update setup when the app quit during startup', () => {
+  const updater = new FakeUpdater();
+  const settings = options();
+  settings.quit();
+  startUpdates(updater, settings);
+  assert.equal(updater.feed, '');
+  assert.equal(updater.checks, 0);
+});
+
+void test('ignores a restart decision that arrives during app shutdown', async () => {
+  const updater = new FakeUpdater();
+  const settings = options();
+  startUpdates(updater, settings);
+  updater.emit('update-downloaded');
+  assert.equal(settings.asked, 1);
+  settings.quit();
+  await Promise.resolve();
+  assert.equal(settings.frozen, 0);
+  assert.equal(updater.installs, 0);
 });

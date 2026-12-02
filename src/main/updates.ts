@@ -13,6 +13,7 @@ export interface UpdateOptions {
   platform: string;
   arch: string;
   version: string;
+  shutdown: AbortSignal;
   restart: () => Promise<boolean>;
   beforeRestart: () => void;
   interval?: number;
@@ -21,7 +22,8 @@ export interface UpdateOptions {
 export const feedUrl = (platform: string, arch: string, version: string): string =>
   `${FEED}/${platform}-${arch}/${version}`;
 
-export function startUpdates(updater: Updater, options: UpdateOptions): () => void {
+export function startUpdates(updater: Updater, options: UpdateOptions): void {
+  if (options.shutdown.aborted) return;
   let state: 'configuring' | 'active' | 'staged' | 'stopped' = 'configuring';
   let timer: NodeJS.Timeout | undefined;
 
@@ -62,6 +64,7 @@ export function startUpdates(updater: Updater, options: UpdateOptions): () => vo
     }
   }
 
+  options.shutdown.addEventListener('abort', stop, { once: true });
   updater.on('error', failed);
   updater.on('update-not-available', schedule);
   updater.on('update-downloaded', () => {
@@ -76,5 +79,4 @@ export function startUpdates(updater: Updater, options: UpdateOptions): () => vo
   } catch (error) {
     failed(error);
   }
-  return stop;
 }
