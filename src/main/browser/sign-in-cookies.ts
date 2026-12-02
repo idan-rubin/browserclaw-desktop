@@ -1,4 +1,8 @@
 import type { Debugger } from 'electron';
+import { createHash } from 'node:crypto';
+import { closeSync, fsyncSync, openSync, readFileSync, unlinkSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { writePrivateFile } from '../private-file';
 
 interface Cookie {
   name: string;
@@ -92,27 +96,7 @@ function expired(cookie: Cookie) {
   };
 }
 
-// Reconcile the agent's cookies for the selected page while the gateway is locked.
-// Expiration targets the precise stored domain, path and partition. Private cookies are only installed host-only.
-export async function replaceSignInCookies(
-  inspector: Inspector,
-  address: string,
-  approved: ApprovedCookies,
-): Promise<void> {
-  const url = new URL(address);
-  const expected = new Map(approved.cookies.map((cookie) => [identity(cookie), cookie]));
-  const current = async (): Promise<Cookie[]> => {
-    const ordinary = (await applicable(inspector, address)).filter(unpartitioned);
-    // A blank staging tab has a different partition key from the page about to be opened.
-    const { cookies } = (await inspector.sendCommand('Network.getAllCookies')) as { cookies: Cookie[] };
-    return ordinary.concat(cookies.filter((cookie) => partitionApplies(cookie, url, approved.topLevelSite)));
-  };
-  const stale = (await current()).filter(
-    (cookie) => !unpartitioned(cookie) || cookie.domain !== url.hostname || !expected.has(identity(cookie)),
-  );
-  const cookies = [...stale.map(expired), ...approved.cookies.map((cookie) => parameters(cookie, url.hostname))];
-  if (cookies.length > 0) await inspector.sendCommand('Network.setCookies', { cookies });
-  const installed = await current();
+function verifyInstalled(installed: Cookie[], domain: string, expected: Map<string, Cookie>): void {
   const differs =
     installed.length !== expected.size ||
     installed.some((cookie) => {
@@ -121,7 +105,7 @@ export async function replaceSignInCookies(
       expected.delete(id);
       return (
         !unpartitioned(cookie) ||
-        cookie.domain !== url.hostname ||
+        cookie.domain !== domain ||
         source?.value !== cookie.value ||
         source.secure !== cookie.secure ||
         source.httpOnly !== cookie.httpOnly ||
@@ -132,7 +116,113 @@ export async function replaceSignInCookies(
         source.sourcePort !== cookie.sourcePort
       );
     });
-  if (!differs) return;
-  await inspector.sendCommand('Network.setCookies', { cookies: installed.map(expired) });
-  throw new Error('The agent profile could not match the selected page’s cookies. Hand it back again to retry.');
+  if (differs)
+    throw new Error('The agent profile could not match the selected page’s cookies. Hand it back again to retry.');
+}
+
+const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const recoveryKey = (domain: string, cookie: Cookie): string =>
+  digest([domain, cookie.name, cookie.path, cookie.value]);
+const previousState = (cookie: Cookie): string => digest(parameters(cookie, cookie.domain));
+
+function syncPath(path: string, flags: 'r' | 'r+'): void {
+  const file = openSync(path, flags);
+  try {
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
+}
+
+function syncDirectory(file: string): void {
+  if (process.platform !== 'win32') syncPath(dirname(file), 'r');
+}
+
+function clearMarker(file: string): void {
+  unlinkSync(file);
+  try {
+    syncDirectory(file);
+  } catch {
+    return;
+  }
+}
+
+interface AgentCookieStore {
+  inspector: Inspector;
+  flush(): Promise<void>;
+}
+
+async function recover(store: AgentCookieStore, file: string): Promise<void> {
+  let contents: string;
+  try {
+    contents = readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return;
+    throw error;
+  }
+  const keys: unknown = JSON.parse(contents);
+  if (
+    !Array.isArray(keys) ||
+    keys.length === 0 ||
+    !keys.every((key: unknown): key is string => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key))
+  )
+    throw new Error('The interrupted sign-in could not be recovered. The agent is still disconnected.');
+  const pending = new Set(keys);
+  const matching = async (): Promise<Cookie[]> => {
+    const { cookies } = (await store.inspector.sendCommand('Network.getAllCookies')) as { cookies: Cookie[] };
+    return cookies.filter(
+      (cookie) =>
+        unpartitioned(cookie) && pending.has(recoveryKey(cookie.domain, cookie)) && !pending.has(previousState(cookie)),
+    );
+  };
+  const installed = await matching();
+  if (installed.length > 0)
+    await store.inspector.sendCommand('Network.setCookies', { cookies: installed.map(expired) });
+  await store.flush();
+  if ((await matching()).length > 0)
+    throw new Error('The interrupted sign-in could not be removed. Hand back again to retry.');
+  clearMarker(file);
+}
+
+export async function finishCookieHandback<T>(
+  store: AgentCookieStore,
+  file: string,
+  selection: { address: string; approved: ApprovedCookies } | undefined,
+  prepareAgentTab: () => T,
+): Promise<T> {
+  await recover(store, file);
+  if (selection === undefined) return prepareAgentTab();
+  const { address, approved } = selection;
+  const url = new URL(address);
+  const expected = new Map(approved.cookies.map((cookie) => [identity(cookie), cookie]));
+  const current = async (): Promise<Cookie[]> => {
+    const ordinary = (await applicable(store.inspector, address)).filter(unpartitioned);
+    const { cookies } = (await store.inspector.sendCommand('Network.getAllCookies')) as { cookies: Cookie[] };
+    return ordinary.concat(cookies.filter((cookie) => partitionApplies(cookie, url, approved.topLevelSite)));
+  };
+  const previous = await current();
+  const stale = previous.filter(
+    (cookie) => !unpartitioned(cookie) || cookie.domain !== url.hostname || !expected.has(identity(cookie)),
+  );
+  const cookies = [...stale.map(expired), ...approved.cookies.map((cookie) => parameters(cookie, url.hostname))];
+  const keys = new Set(approved.cookies.map((cookie) => recoveryKey(url.hostname, cookie)));
+  if (keys.size > 0) {
+    const unchanged = previous.filter(
+      (cookie) => unpartitioned(cookie) && keys.has(recoveryKey(cookie.domain, cookie)),
+    );
+    writePrivateFile(file, JSON.stringify([...keys, ...unchanged.map(previousState)]));
+    syncPath(file, 'r+');
+    syncDirectory(file);
+  }
+  try {
+    if (cookies.length > 0) await store.inspector.sendCommand('Network.setCookies', { cookies });
+    verifyInstalled(await current(), url.hostname, expected);
+    await store.flush();
+    const tab = prepareAgentTab();
+    if (keys.size > 0) clearMarker(file);
+    return tab;
+  } catch (error) {
+    if (keys.size > 0) await recover(store, file);
+    throw error;
+  }
 }

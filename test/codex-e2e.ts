@@ -108,6 +108,9 @@ function fixture(redirectDestination: string) {
     } else if (req.url === '/report-supplement') {
       supplementVisits++;
       res.writeHead(200, { 'content-type': 'text/html' }).end('<p>Supplement</p>');
+    } else if (req.url === '/held-frame') {
+      events.emit('frame-requested');
+      void once(events, 'release-frame').then(() => res.writeHead(200).end('Supplement'));
     } else if (req.url === '/report' && req.headers.cookie?.split('; ').includes(cookie) === true) {
       visits++;
       events.emit('visit');
@@ -192,11 +195,18 @@ async function main(): Promise<void> {
   const cwd = join(temp, 'project');
   for (const dir of [keelaData, codexHome, cwd]) mkdirSync(dir);
   let redirectDestinationVisits = 0;
-  const destination = createServer((_req, res) => {
+  const destination = createServer((req, res) => {
+    if (req.url === '/embedded-report') {
+      res
+        .writeHead(200, { 'content-type': 'text/html' })
+        .end(`<p>Report</p><iframe src="${base}/held-frame"></iframe>`);
+      return;
+    }
     redirectDestinationVisits++;
     res.writeHead(200).end('Report at its new address');
   });
-  const site = fixture((await listen(destination)) + '/final-report');
+  const destinationOrigin = await listen(destination);
+  const site = fixture(destinationOrigin + '/final-report');
   const base = await listen(site.server);
   assert.equal((await fetch(base + '/report', { redirect: 'manual' })).status, 303);
   writeFileSync(join(keelaData, 'permissions.json'), JSON.stringify({ [base]: { notifications: true } }));
@@ -319,6 +329,17 @@ async function main(): Promise<void> {
       /changed address/,
     );
     assert.equal(site.otherReportVisits(), 0, 'A page-initiated top-level navigation cannot request another query.');
+    await Promise.all([
+      once(site.events, 'frame-requested', { signal: AbortSignal.timeout(5_000) })
+        .then(async () => {
+          assert.equal(await notificationAccess(editor), 'denied', 'The embedded origin is covered during preview.');
+        })
+        .finally(() => {
+          site.events.emit('release-frame');
+        }),
+      agents.evaluate((url) => window.browserclaw.previewCodexPage(url), destinationOrigin + '/embedded-report'),
+    ]);
+    assert.equal(await notificationAccess(editor), 'granted');
     await checkExtensionPermissions(app, temp, base);
     await bar.locator('#new-tab').click();
     await address.fill(base + '/icons');

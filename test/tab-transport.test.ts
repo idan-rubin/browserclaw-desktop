@@ -17,7 +17,7 @@ interface Sent {
 
 const page = (targetId: string): Message => ({ targetId, type: 'page', url: 'https://example.org/' + targetId });
 
-function chrome() {
+function chrome(limits?: { perClient: number; total: number; bytes: number }) {
   const sent: Sent[] = [];
   const replies = new Map<string, (params: Message | undefined) => unknown>();
   const tabs = ['TAB1', 'TAB2'];
@@ -81,6 +81,7 @@ function chrome() {
       onOpened: (listener) => openListeners.push(listener),
       onClosed: (listener) => closeListeners.push(listener),
     },
+    limits,
   );
   return {
     transport,
@@ -380,23 +381,92 @@ const command = (id: number, method: string, more: Message = {}): string => JSON
 const ids = (agent: Client): unknown[] => agent.messages.map((message) => message.id);
 
 void test('shares the budget for outstanding command data between clients and frees it as commands finish', async () => {
-  const { transport, replies } = chrome();
+  const { transport, replies } = chrome({ perClient: 8, total: 16, bytes: 1024 });
   const first = await client(transport, 'TAB1');
   const second = await client(transport);
   const finish: (() => void)[] = [];
   replies.set('Page.enable', () => new Promise<void>((resolve) => finish.push(resolve)));
-  const large = (id: number): string =>
-    command(id, 'Page.enable', { params: { padding: 'a'.repeat(MAX_CDP_MESSAGE_BYTES - 65536) } });
+  const large = (id: number): string => command(id, 'Page.enable', { params: { padding: 'a'.repeat(400) } });
   first.session.send(large(3000));
   first.session.send(large(3001));
   assert.throws(() => {
-    second.session.send(large(3002));
+    second.session.send(' '.repeat(64 * 1024 + 256));
   }, /outstanding/);
+  second.session.send(large(3002));
+  assert.match(String((second.messages.at(-1)?.error as Message).message), /outstanding/);
   finish[0]?.();
   await eventually(() => ids(first).includes(3000), 'the finished command frees its budget');
   second.session.send(large(3003));
   await eventually(() => ids(second).includes(3003), 'the freed budget accepts another large command');
   assert.equal(second.ended(), false);
+});
+
+void test('limits small pending commands per client and across clients while allowing bounded progress', async () => {
+  const { transport, replies, emit, ran } = chrome({ perClient: 2, total: 3, bytes: 8192 });
+  const first = await client(transport, 'TAB1');
+  const second = await client(transport, 'TAB2');
+  replies.set('Page.enable', () => new Promise<void>(() => undefined));
+  for (const id of [10, 11]) first.session.send(command(id, 'Page.enable'));
+  assert.match(String(((await first.call('Page.enable')).error as Message).message), /outstanding/);
+  second.session.send(command(12, 'Page.enable'));
+  assert.match(String(((await second.call('Page.enable')).error as Message).message), /outstanding/);
+  assert.equal(ran('Page.enable').length, 3);
+  assert.notEqual((await first.call('Runtime.runIfWaitingForDebugger')).result, undefined);
+  replies.set('Page.handleJavaScriptDialog', () => new Promise<void>(() => undefined));
+  for (const id of [20, 21, 22, 23]) first.session.send(command(id, 'Page.handleJavaScriptDialog'));
+  assert.match(String(((await first.call('Page.handleJavaScriptDialog')).error as Message).message), /outstanding/);
+  emit('Target.detachedFromTarget', { sessionId: 'S1' });
+  assert.notEqual((await second.call('Runtime.enable')).result, undefined);
+});
+
+void test('holds nested bytes and IDs until the matching nested reply, rejection or detach', async () => {
+  const { transport, emit, replies } = chrome({ perClient: 8, total: 12, bytes: 1024 });
+  const agent = await client(transport, 'TAB1');
+  const wrap = (sessionId: string, inner: string): Message => ({ sessionId, message: inner });
+  const event = (method: string, params: Message): string => JSON.stringify({ method, params });
+  const received = 'Target.receivedMessageFromTarget';
+  const send = 'Target.sendMessageToTarget';
+  emit('Target.attachedToTarget', frameSession('CHILD'), 'S1');
+  emit(received, wrap('CHILD', event('Target.attachedToTarget', frameSession('FRAME'))), 'S1');
+  const leaf = wrap('FRAME', command(80, 'Page.enable'));
+  const outer = wrap('CHILD', command(70, send, { params: leaf }));
+  assert.notEqual((await agent.call(send, outer)).result, undefined);
+  const duplicate = await agent.call(send, leaf, 'CHILD');
+  assert.match(String((duplicate.error as Message).message), /already has/);
+  const answer = (id: number, error = false): string =>
+    JSON.stringify(error ? { id, error: { code: -32000 } } : { id, result: {} });
+  emit(received, wrap('CHILD', answer(70)), 'S1');
+  emit(received, wrap('CHILD', answer(80)), 'S1');
+  const padded = { padding: 'x'.repeat(900) };
+  assert.match(String(((await agent.call('Page.enable', padded)).error as Message).message), /outstanding/);
+  emit(received, wrap('CHILD', event(received, wrap('FRAME', answer(80)))), 'S1');
+  assert.notEqual((await agent.call('Page.enable', padded)).result, undefined);
+  assert.notEqual((await agent.call(send, outer)).result, undefined);
+  emit(received, wrap('CHILD', answer(70, true)), 'S1');
+  assert.notEqual((await agent.call(send, outer)).result, undefined);
+  emit('Target.detachedFromTarget', { sessionId: 'CHILD' }, 'S1');
+  assert.notEqual((await agent.call('Page.enable', padded)).result, undefined);
+  emit('Target.attachedToTarget', frameSession('OTHER'), 'S1');
+  replies.set(send, () => {
+    throw new Error('Chrome refused the envelope.');
+  });
+  assert.notEqual((await agent.call(send, wrap('OTHER', command(70, 'Page.enable')))).error, undefined);
+  replies.delete(send);
+  assert.notEqual((await agent.call(send, wrap('OTHER', command(70, 'Page.enable')))).result, undefined);
+});
+
+void test('a duplicate direct request cannot answer or replace a pending command', async () => {
+  const { transport, replies, ran } = chrome();
+  const first = await client(transport, 'TAB1');
+  const other = await client(transport, 'TAB2');
+  replies.set('Page.enable', () => new Promise<void>(() => undefined));
+  first.session.send(command(10, 'Page.enable'));
+  other.session.send(command(10, 'Page.enable'));
+  first.session.send(command(10, 'Page.enable'));
+  assert.equal(first.ended(), true);
+  assert.deepEqual(first.messages, []);
+  assert.equal(other.ended(), false);
+  assert.equal(ran('Page.enable').length, 2);
 });
 
 void test('delivers results larger than a command may be and ends only what exceeds the reply budget', async () => {
@@ -501,6 +571,7 @@ void test('screens commands and events on both flattened and nested sessions', a
   const twice = '{"id":7,"method":"BAD","method":"Page.enable"}';
   await agent.call('Target.sendMessageToTarget', { sessionId: 'CHILD', message: twice });
   assert.deepEqual(sent.at(-1)?.params, wrap('CHILD', 'Page.enable'));
+  emit('Target.receivedMessageFromTarget', { sessionId: 'CHILD', message: '{"id":7,"result":{}}' }, 'S1');
   assert.deepEqual(
     (
       await agent.call(
@@ -1151,10 +1222,36 @@ void test('drops a tab session whose browser session ended while Chrome attached
   release({ sessionId: 'LATE' });
   await eventually(() => ran('Target.detachFromTarget').length === 1, 'the late session is detached');
   assert.deepEqual(ran('Target.detachFromTarget')[0]?.params, { sessionId: 'LATE' });
-  assert.deepEqual(
-    agent.messages.find((message) => message.id === 50),
-    { id: 50, error: { code: -32001, message: 'Session not found.' }, sessionId: nested },
-  );
+  assert.equal(ids(agent).includes(50), false);
+});
+
+void test('retired sessions keep browser-wide work charged until Chrome answers, without forwarding a late reply', async () => {
+  for (const retirement of ['detach browser session', 'disconnect', 'detach tab']) {
+    const { transport, replies, emit } = chrome({ perClient: 1, total: 1, bytes: 2048 });
+    const first = await client(transport, retirement === 'detach tab' ? 'TAB1' : undefined);
+    const browser =
+      retirement === 'detach browser session'
+        ? String(((await first.call('Target.attachToBrowserTarget')).result as Message).sessionId)
+        : undefined;
+    let finish!: () => void;
+    replies.set(
+      'Browser.getVersion',
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    first.session.send(command(30, 'Browser.getVersion', { sessionId: browser }));
+    if (browser !== undefined) await first.call('Target.detachFromTarget', { sessionId: browser });
+    else if (retirement === 'disconnect') first.session.close();
+    else emit('Target.detachedFromTarget', { sessionId: 'S1' });
+    const second = await client(transport);
+    assert.match(String(((await second.call('SystemInfo.getInfo')).error as Message).message), /outstanding/);
+    finish();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(ids(first).includes(30), false);
+    assert.notEqual((await second.call('SystemInfo.getInfo')).result, undefined);
+  }
 });
 
 void test('ends a client’s sessions when it disconnects', async () => {

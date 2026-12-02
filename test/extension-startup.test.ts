@@ -77,7 +77,9 @@ void test('startup awaits the latest installed extension and its worker, and rep
     assert.deepEqual((await readdir(location)).sort(), ['1.10_0', '1.2_0']);
     for (const damage of ['{}', '{']) {
       await writeFile(join(location, '1.10_0', 'manifest.json'), damage);
-      assert.deepEqual(await packages.loadInstalled(session), [`${id}: Its saved manifest could not be read.`]);
+      assert.deepEqual(await packages.loadInstalled(session), [
+        `Extension ID ${id}: Its saved manifest could not be read.`,
+      ]);
     }
     assert.equal(sources.length, 2);
     // A repaired, activated newer version must survive restart even while the
@@ -145,7 +147,7 @@ void test('an extension whose background service does not start stays loaded at 
     while (!(await Promise.race([settled, nextTurn()]))) t.mock.timers.tick(100);
     return work;
   };
-  assert.deepEqual(await settle(packages.loadInstalled(session)), [`Reader: ${WORKER_STOPPED}`]);
+  assert.deepEqual(await settle(packages.loadInstalled(session)), [`Extension ID ${id} "Reader": ${WORKER_STOPPED}`]);
   assert.deepEqual(removed, []);
   await assert.rejects(settle(packages.activate(session, id, path)), { message: WORKER_STOPPED });
   assert.deepEqual(removed, [id]);
@@ -164,14 +166,22 @@ void test('an extension that cannot start is named and does not keep the others 
       .replace(/[a-f0-9]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
     return { id, key: key.toString('base64') };
   };
-  const [broken, working, legacy] = [identity('broken'), identity('working'), identity('legacy')];
+  const [broken, twin, working, legacy] = [
+    identity('broken'),
+    identity('twin'),
+    identity('working'),
+    identity('legacy'),
+  ];
+  const name = 'Ad\nShield\u200e' + 'x'.repeat(80);
+  const label = '"Ad Shield ' + 'x'.repeat(62) + '…"';
   const started: string[] = [];
   const extensions = new EventEmitter();
   const session = {
     extensions: Object.assign(extensions, {
       getExtension: () => null,
       loadExtension: (path: string) => {
-        if (path.includes(broken.id)) return Promise.reject(new Error('Fixture load error.'));
+        if (path.includes(broken.id)) return Promise.reject(new Error('Fixture\nload error. ' + 'x'.repeat(80)));
+        if (path.includes(twin.id)) return Promise.reject(new Error('Fixture load error.'));
         const id = path.includes(working.id) ? working.id : legacy.id;
         started.push(id);
         queueMicrotask(() => {
@@ -186,7 +196,7 @@ void test('an extension that cannot start is named and does not keep the others 
     await writeFile(join(packages.installed, folder, 'manifest.json'), JSON.stringify(manifest));
   };
   try {
-    await install(join(broken.id, '1_0'), { key: broken.key, version: '1', name: 'Ad Shield' });
+    for (const { id, key } of [broken, twin]) await install(join(id, '1_0'), { key, version: '1', name });
     await install(join(working.id, '1_0'), { key: working.key, version: '1', name: 'Reader' });
     await install(join(legacy.id, '2_0'), { key: working.key, version: '2' });
     await install(join('older', '1'), { key: legacy.key, version: '1' });
@@ -194,14 +204,20 @@ void test('an extension that cannot start is named and does not keep the others 
     await mkdir(join(packages.installed, 'b'.repeat(32)));
     await writeFile(join(packages.installed, 'b'.repeat(32), 'notes.txt'), '');
     await mkdir(join(packages.installed, 'c'.repeat(32), '1_0'), { recursive: true });
+    await mkdir(join(packages.installed, 'Legacy\nFolder', 'manifest.json'), { recursive: true });
 
-    assert.deepEqual((await packages.loadInstalled(session)).sort(), [
-      'Ad Shield: Fixture load error.',
-      `${'a'.repeat(32)}: Its installed folder is missing.`,
-      `${'b'.repeat(32)}: Its installed folder has no manifest.`,
-      `${'c'.repeat(32)}: Its saved manifest could not be read.`,
-      `${legacy.id}: Its saved manifest belongs to a different extension.`,
-    ]);
+    assert.deepEqual(
+      (await packages.loadInstalled(session)).sort(),
+      [
+        `Extension ID ${broken.id} ${label}: Fixture load error. ${'x'.repeat(52)}…`,
+        `Extension ID ${twin.id} ${label}: Fixture load error.`,
+        `Extension ID ${'a'.repeat(32)}: Its installed folder is missing.`,
+        `Extension ID ${'b'.repeat(32)}: Its installed folder has no manifest.`,
+        `Extension ID ${'c'.repeat(32)}: Its saved manifest could not be read.`,
+        `Extension ID ${legacy.id}: Its saved manifest belongs to a different extension.`,
+        'Extension folder "Legacy Folder" (ID unavailable): Its saved manifest could not be read.',
+      ].sort(),
+    );
     assert.deepEqual(started, [working.id]);
   } finally {
     await rm(root, { recursive: true, force: true });

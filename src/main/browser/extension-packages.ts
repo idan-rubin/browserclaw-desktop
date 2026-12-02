@@ -7,7 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isNewer } from '../extension-versions';
 import { writePrivateFile } from '../private-file';
-import { message, messageName } from '../extension-access';
+import { extensionLabel, extensionName, message, messageName } from '../extension-access';
 import { idFor } from './store-package';
 
 export const EXTENSION_ID = /^[a-p]{32}$/;
@@ -180,8 +180,13 @@ export class ExtensionPackages {
     const latest = new Map<string, Found>();
     const damaged = new Set<string>();
     const unstarted: string[] = [];
-    const skip = (name: string, error: unknown): void => {
-      unstarted.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+    const skip = (id: string, error: unknown, name?: string): void => {
+      const label = extensionName(name ?? '');
+      const identity = EXTENSION_ID.test(id)
+        ? `Extension ID ${id}${label === '' ? '' : ' ' + JSON.stringify(label)}`
+        : `Extension folder ${extensionLabel(id)} (ID unavailable)`;
+      const reason = extensionName(error instanceof Error ? error.message : text(error));
+      unstarted.push(`${identity}: ${reason || 'The extension could not start.'}`);
     };
     for (const entry of await readdir(this.installed, { withFileTypes: true })) {
       try {
@@ -198,9 +203,9 @@ export class ExtensionPackages {
       if (damaged.has(id)) continue;
       try {
         const { workerStarted } = await loadStoreExtension(browsing, id, path);
-        if (!workerStarted) skip((await displayName(path, manifest)) || id, new Error(WORKER_STOPPED));
+        if (!workerStarted) skip(id, WORKER_STOPPED, await displayName(path, manifest));
       } catch (error) {
-        skip((await displayName(path, manifest)) || id, error);
+        skip(id, error, await displayName(path, manifest));
       }
     }
     return unstarted;

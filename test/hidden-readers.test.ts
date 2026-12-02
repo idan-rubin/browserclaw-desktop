@@ -18,13 +18,17 @@ void test('a hidden reader covers its session and site, framed or not, until eve
   assert.equal(hiddenReaderOn(personal, 'https://site.example:8443'), false, 'Another port is another site.');
   assert.equal(hiddenReaderOn(personal, 'not an address', undefined), false);
   assert.equal(hiddenReaderOn(personal), false);
-  first();
-  first();
+  first.trackFrame({ isMainFrame: false, url: 'https://frame.example/widget' });
+  assert.equal(hiddenReaderOn(personal, 'https://frame.example'), true);
+  assert.equal(hiddenReaderOn(agent, 'https://frame.example'), false);
+  first.close();
+  first.close();
+  assert.equal(hiddenReaderOn(personal, 'https://frame.example'), false);
   assert.equal(
     hiddenReaderOn(personal, 'https://site.example/inbox'),
     true,
     'Closing one reader twice must not release two.',
   );
-  second();
+  second.close();
   assert.equal(hiddenReaderOn(personal, 'https://site.example/inbox'), false);
 });

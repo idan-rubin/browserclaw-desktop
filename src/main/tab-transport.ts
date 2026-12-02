@@ -35,6 +35,7 @@ export interface AgentTabs {
 }
 
 interface Client {
+  pending: number;
   root: string;
   message(text: string): void;
   ended(): void;
@@ -80,6 +81,18 @@ interface TabSession {
   autoAttachments: BrowserSession['attaching'] | undefined;
 }
 
+interface CommandId {
+  session: string;
+  id: number;
+  method: string;
+}
+
+interface PendingCommand extends CommandId {
+  wrapped: boolean;
+  finish(failed: boolean): boolean;
+  abandon(): void;
+}
+
 class ProtocolError extends Error {
   constructor(
     readonly code: number,
@@ -101,6 +114,19 @@ const BROWSER_TARGET = {
 const MAX_BROWSER_SESSIONS = 8;
 const MAX_CLIENT_DEBUGGERS = 128;
 const MAX_DEBUGGERS = 256;
+const COMMAND_LIMITS = { perClient: 64, total: 128, bytes: 2 * MAX_CDP_MESSAGE_BYTES };
+const PROGRESS_BYTES = 64 * 1024;
+const WINDOW_COMMANDS = new Set(['Browser.getVersion', 'Target.getTargets', 'Target.createTarget']);
+const PROGRESS_COMMANDS = new Set([
+  'Fetch.continueRequest',
+  'Fetch.failRequest',
+  'Fetch.disable',
+  'Runtime.runIfWaitingForDebugger',
+  'Target.detachFromTarget',
+  'Page.handleJavaScriptDialog',
+  'Page.stopLoading',
+  'Page.screencastFrameAck',
+]);
 const NO_GPU_DETAILS = {
   devices: [],
   driverBugWorkarounds: [],
@@ -317,17 +343,22 @@ function documentsOnly(params: Message): boolean {
 
 const unknownMethod = (method: string): ProtocolError => new ProtocolError(-32601, `'${method}' wasn't found`);
 
-function wrapped(message: unknown): Message & { method: string } {
+function wrapped(message: unknown): Message & { method: string; id: number } {
   let command: unknown;
   try {
     command = JSON.parse(typeof message === 'string' ? message : '');
   } catch {
     command = undefined;
   }
-  if (!record(command) || typeof command.method !== 'string') {
+  if (
+    !record(command) ||
+    typeof command.method !== 'string' ||
+    typeof command.id !== 'number' ||
+    !Number.isSafeInteger(command.id)
+  ) {
     throw new ProtocolError(-32602, 'The message for the target must hold one command.');
   }
-  return { ...command, method: command.method };
+  return { ...command, method: command.method, id: command.id };
 }
 const unknownSession = (): ProtocolError => new ProtocolError(-32001, 'Session not found.');
 
@@ -342,13 +373,14 @@ export class TabTransport implements ChromeTransport {
   private readonly popups = new Map<string, Popup>();
   private readonly decisions = new Map<string, Decision>();
   private inFlightBytes = 0;
-  private readonly unanswered = new Map<string, Set<() => void>>();
+  private readonly pending = new Set<PendingCommand>();
   private sequence = 0;
   private failure: Error | undefined;
 
   constructor(
     private readonly link: DebuggerLink,
     private readonly tabs: AgentTabs,
+    private readonly commandLimits = COMMAND_LIMITS,
   ) {
     link.onEvent((method, params, sessionId) => {
       try {
@@ -384,6 +416,7 @@ export class TabTransport implements ChromeTransport {
     this.unguardAll();
     const clients = [...this.clients];
     this.clients.clear();
+    for (const command of this.pending) command.abandon();
     for (const client of clients) client.ended();
   }
 
@@ -398,6 +431,7 @@ export class TabTransport implements ChromeTransport {
   async connect(onMessage: (text: string) => void, onClose: () => void, targetId?: string): Promise<ChromeSession> {
     if (this.failure !== undefined) throw this.failure;
     const client: Client = {
+      pending: 0,
       root: '',
       message: onMessage,
       ended: onClose,
@@ -475,8 +509,8 @@ export class TabTransport implements ChromeTransport {
     this.owners.delete(sessionId);
     // Chromium can abandon an outstanding attach along with its parent session.
     for (const request of this.attaching) if (request.parent === sessionId) this.attaching.delete(request);
-    for (const abandon of this.unanswered.get(sessionId) ?? []) abandon();
-    this.unanswered.delete(sessionId);
+    for (const command of this.pending)
+      if (command.session === sessionId && (command.wrapped || !WINDOW_COMMANDS.has(command.method))) command.abandon();
     for (const [child, session] of this.native) {
       if (session.parent === sessionId) this.releaseNative(child);
     }
@@ -785,6 +819,8 @@ export class TabTransport implements ChromeTransport {
         if (details === undefined) return undefined;
         return { ...params, message: encodeMessage({ ...inner, params: details }) };
       }
+      const command = this.pendingCommand(child, inner.id);
+      if (command?.wrapped === true) command.finish(inner.error !== undefined);
     }
     return params;
   }
@@ -802,56 +838,119 @@ export class TabTransport implements ChromeTransport {
       this.emit(session.browser, 'Target.detachedFromTarget', { sessionId, targetId: session.targetId });
   }
 
+  private pendingCommand(session: string, id: unknown): PendingCommand | undefined {
+    for (const command of this.pending) if (command.session === session && command.id === id) return command;
+    return undefined;
+  }
+
+  private owns(client: Client, session: unknown): session is string {
+    return typeof session === 'string' && (client.browsers.has(session) || this.owners.get(session)?.client === client);
+  }
+
+  private reserve(
+    client: Client,
+    commands: [CommandId, ...CommandId[]],
+    bytes: number,
+    abandoned: () => void,
+  ): PendingCommand {
+    const progress = PROGRESS_COMMANDS.has(commands.at(-1)?.method ?? '');
+    if (
+      client.pending + commands.length > this.commandLimits.perClient + (progress ? 4 : 0) ||
+      this.pending.size + commands.length > this.commandLimits.total + (progress ? 8 : 0) ||
+      this.inFlightBytes + bytes > this.commandLimits.bytes + (progress ? PROGRESS_BYTES : 0)
+    )
+      throw new ProtocolError(-32000, 'Too many outstanding browser commands.');
+
+    if (commands.some(({ session, id }) => this.pendingCommand(session, id) !== undefined))
+      throw new ProtocolError(-32602, 'This session already has a command with that ID.');
+    this.inFlightBytes += bytes;
+    client.pending += commands.length;
+    let remaining = commands.length;
+    const entries: PendingCommand[] = [];
+    const track = (command: CommandId): PendingCommand => {
+      const index = entries.length;
+      const entry: PendingCommand = {
+        ...command,
+        wrapped: index !== 0,
+        finish: (failed) => {
+          if (!this.pending.delete(entry)) return false;
+          client.pending--;
+          if (--remaining === 0) this.inFlightBytes -= bytes;
+          if (failed) for (const nested of entries.slice(index + 1)) nested.finish(false);
+          return true;
+        },
+        abandon: () => {
+          if (entry.finish(true) && !entry.wrapped) abandoned();
+        },
+      };
+      entries.push(entry);
+      this.pending.add(entry);
+      return entry;
+    };
+    const first = track(commands[0]);
+    for (const nested of commands.slice(1)) track(nested);
+    return first;
+  }
+
   private receive(client: Client, text: string): void {
     if (!this.clients.has(client)) throw new Error('The Chrome session is closed.');
     const bytes = Buffer.byteLength(text);
     if (bytes > MAX_CDP_MESSAGE_BYTES) throw new Error('Chrome message is too large.');
-    if (this.inFlightBytes + bytes > 2 * MAX_CDP_MESSAGE_BYTES)
+    if (this.inFlightBytes + bytes > this.commandLimits.bytes + PROGRESS_BYTES)
       throw new Error('Too many outstanding browser commands.');
     const request: unknown = JSON.parse(text);
-    const id = record(request) ? request.id : undefined;
-    const method = record(request) ? request.method : undefined;
-    if (!record(request) || !Number.isInteger(id) || typeof method !== 'string') {
+    if (
+      !record(request) ||
+      typeof request.id !== 'number' ||
+      !Number.isSafeInteger(request.id) ||
+      typeof request.method !== 'string'
+    )
       throw new Error('Invalid Chrome command.');
-    }
+    const { id, method } = request;
     const session = request.sessionId ?? client.root;
     const address = session === client.root ? {} : { sessionId: session };
     const params = record(request.params) ? request.params : {};
     const failed = (message: string, code = -32000): Message => ({ id, error: { code, message }, ...address });
-    let awaiting: Set<() => void> | undefined;
-    if (typeof session === 'string' && this.owners.get(session)?.client === client) {
-      awaiting = this.unanswered.get(session) ?? new Set();
-      this.unanswered.set(session, awaiting);
+    let pending: PendingCommand | undefined;
+    const finish = (failed: boolean): boolean =>
+      pending === undefined || (pending.finish(failed) && this.owns(client, session));
+    const reject = (error: unknown): void => {
+      if (finish(true))
+        this.send(
+          client,
+          failed(
+            error instanceof Error ? error.message : String(error),
+            error instanceof ProtocolError ? error.code : undefined,
+          ),
+        );
+    };
+    try {
+      if (!this.owns(client, session)) throw unknownSession();
+      if (this.pendingCommand(session, id)?.wrapped === false) {
+        this.end(client);
+        return;
+      }
+      const commands: [CommandId, ...CommandId[]] = [{ session, id, method }];
+      const nested =
+        method === 'Target.sendMessageToTarget' && !client.browsers.has(session)
+          ? this.screened(method, params, session, commands)
+          : undefined;
+      pending = this.reserve(client, commands, bytes, () => {
+        this.send(client, failed('The session closed before the command finished.'));
+      });
+      const work =
+        nested === undefined ? this.command(client, session, method, params) : this.link.send(method, nested, session);
+      void work.then((result) => {
+        if (finish(false))
+          this.send(client, { id, result: result ?? {}, ...address }, failed('The reply is too large.'));
+      }, reject);
+    } catch (error) {
+      reject(error);
     }
-    let answered = false;
-    const reply = (answer: Message): void => {
-      if (answered) return;
-      answered = true;
-      awaiting?.delete(abandon);
-      this.inFlightBytes -= bytes;
-      this.send(client, answer, failed('The reply is too large.'));
-    };
-    const abandon = (): void => {
-      reply(failed('The session closed before the command finished.'));
-    };
-    awaiting?.add(abandon);
-    this.inFlightBytes += bytes;
-    this.command(client, session, method, params).then(
-      (result) => {
-        reply({ id, result: result ?? {}, ...address });
-      },
-      (error: unknown) => {
-        const code = error instanceof ProtocolError ? error.code : undefined;
-        reply(failed(error instanceof Error ? error.message : String(error), code));
-      },
-    );
   }
 
-  private async command(client: Client, session: unknown, method: string, params: Message): Promise<unknown> {
-    const browser = typeof session === 'string' ? client.browsers.get(session) : undefined;
-    if (typeof session !== 'string' || (browser === undefined && this.owners.get(session)?.client !== client)) {
-      throw unknownSession();
-    }
+  private async command(client: Client, session: string, method: string, params: Message): Promise<unknown> {
+    const browser = client.browsers.get(session);
     switch (method) {
       case 'Browser.getVersion':
         return this.link.send(method);
@@ -894,7 +993,7 @@ export class TabTransport implements ChromeTransport {
     return this.link.send(method, screened, session);
   }
 
-  private screened(method: string, params: Message, parent: string): Message {
+  private screened(method: string, params: Message, parent: string, commands?: CommandId[]): Message {
     if (method === 'Input.dispatchKeyEvent') return editingKey(params);
     if (
       method === 'Input.dispatchMouseEvent' &&
@@ -908,13 +1007,14 @@ export class TabTransport implements ChromeTransport {
     if (method === 'Fetch.enable' && documentsOnly(params)) return DOCUMENT_REQUESTS;
     if (method === 'Fetch.continueRequest') return { requestId: params.requestId };
 
-    if (method === 'Target.sendMessageToTarget') {
+    if (method === 'Target.sendMessageToTarget' && commands !== undefined) {
       const command = wrapped(params.message);
       const child = params.sessionId;
       if (typeof child !== 'string' || this.owners.get(child)?.parent !== parent || command.sessionId !== undefined) {
         throw unknownSession();
       }
-      const inner = this.screened(command.method, record(command.params) ? command.params : {}, child);
+      commands.push({ session: child, id: command.id, method: command.method });
+      const inner = this.screened(command.method, record(command.params) ? command.params : {}, child, commands);
       return { sessionId: child, message: JSON.stringify({ id: command.id, method: command.method, params: inner }) };
     }
     if (method === 'Target.detachFromTarget') {

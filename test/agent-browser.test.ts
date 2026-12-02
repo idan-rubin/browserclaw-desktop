@@ -24,7 +24,7 @@ const OPEN: AgentBrowserState = { running: true, control: 'agent', agentConnecte
 const TAKEN: AgentBrowserState = { running: true, control: 'user', agentConnected: false };
 const CLOSED: AgentBrowserState = { running: false };
 
-async function fixture(t: TestContext, userData?: string): Promise<Fixture> {
+async function fixture(t: TestContext, userData?: string, finishSignIn = () => Promise.resolve()): Promise<Fixture> {
   const dir = mkdtempSync(join(tmpdir(), 'browserclaw-agent-'));
   const upstream = await fakeChrome();
   const states: AgentBrowserState[] = [];
@@ -48,7 +48,7 @@ async function fixture(t: TestContext, userData?: string): Promise<Fixture> {
       beginPrivateSignIn: () => undefined,
       finishPrivateSignIn: () => {
         handedOver++;
-        return Promise.resolve();
+        return finishSignIn();
       },
       exited,
       stop: () => {
@@ -156,6 +156,34 @@ void test('keeps control and the signed-in page with the person if new credentia
   rmSync(file, { recursive: true });
   await browser.handBack();
   assert.equal((await request(old.endpoint, '/json/version', connection().authorized)).status, 200);
+});
+
+void test('repeated handback clicks cannot approve a newly selected page', async (t) => {
+  const selectionChanged = new AbortController();
+  let page = 'first';
+  const approved: string[] = [];
+  const { browser } = await fixture(t, undefined, () => {
+    approved.push(page);
+    if (page !== 'first') return Promise.resolve();
+    return new Promise<void>((_resolve, reject) => {
+      selectionChanged.signal.addEventListener('abort', () => {
+        reject(new Error('The selected page changed.'));
+      });
+    });
+  });
+  const opening = browser.start();
+  await assert.rejects(browser.handBack(), /finish opening or closing/);
+  await opening;
+  const first = browser.handBack();
+  const second = browser.handBack();
+  page = 'second';
+  selectionChanged.abort();
+  await Promise.all([assert.rejects(first, /page changed/), assert.rejects(second, /page changed/)]);
+  assert.deepEqual(approved, ['first']);
+  assert.deepEqual(browser.state(), TAKEN);
+  await browser.handBack();
+  assert.deepEqual(approved, ['first', 'second']);
+  assert.deepEqual(browser.state(), OPEN);
 });
 
 void test('waiting for control ends when the browser is handed back, closed, or the wait runs out', async (t) => {

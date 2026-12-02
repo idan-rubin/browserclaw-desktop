@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { replaceSignInCookies, signInCookies } from '../src/main/browser/sign-in-cookies';
+import type { TestContext } from 'node:test';
+import { finishCookieHandback, signInCookies } from '../src/main/browser/sign-in-cookies';
 
 type Approved = Awaited<ReturnType<typeof signInCookies>>;
 type Cookie = Approved['cookies'][number];
@@ -26,6 +31,14 @@ const installed = {
 const signedIn: Cookie = { ...installed, session: true, expires: -1 };
 const expired = { ...installed, value: '', expires: 1 };
 
+function journal(t: TestContext): string {
+  const folder = mkdtempSync(join(tmpdir(), 'keela-sign-in-'));
+  t.after(() => {
+    rmSync(folder, { recursive: true, force: true });
+  });
+  return join(folder, 'recovery.json');
+}
+
 // The staging debugger is attached to a blank document. Supplying a URL to Network.getCookies
 // selects its unpartitioned cookies but does not change the debugger's top-level partition key.
 function inspector(
@@ -35,10 +48,10 @@ function inspector(
   frame = { url: address, domainAndRegistry: 'example.test' },
 ) {
   const writes: Write[] = [];
+  let cookies = before;
   return {
     writes,
     sendCommand(method: string, options?: { urls?: string[]; cookies?: Write[] }): Promise<unknown> {
-      const cookies = writes.length === 0 ? before : after;
       if (method === 'Page.getFrameTree') return Promise.resolve({ frameTree: { frame } });
       if (method === 'Network.getCookies') {
         assert.deepEqual(options?.urls, [frame.url]);
@@ -51,13 +64,33 @@ function inspector(
       if (method === 'Network.getAllCookies') return Promise.resolve({ cookies });
       assert.equal(method, 'Network.setCookies');
       assert.ok(options?.cookies);
+      if (writes.length === 0) cookies = after;
+      else
+        for (const deletion of options.cookies) {
+          assert.equal(deletion.expires, 1);
+          cookies = cookies.filter(
+            (cookie) =>
+              cookie.domain !== deletion.domain ||
+              cookie.name !== deletion.name ||
+              cookie.path !== deletion.path ||
+              cookie.partitionKey !== deletion.partitionKey,
+          );
+        }
       writes.push(...options.cookies);
       return Promise.resolve({});
     },
   };
 }
 
-void test('expires the stale parent-domain and matching partition cookies and installs the selected cookie host-only', async () => {
+const replace = (t: TestContext, agent: ReturnType<typeof inspector>, address: string, approved: Approved) =>
+  finishCookieHandback(
+    { inspector: agent, flush: () => Promise.resolve() },
+    journal(t),
+    { address, approved },
+    () => undefined,
+  );
+
+void test('expires the stale parent-domain and matching partition cookies and installs the selected cookie host-only', async (t) => {
   const parent = { ...signedIn, domain: '.example.test', value: 'previous' };
   const topPartition = { ...signedIn, partitionKey: top, value: 'old-partition' };
   const retained = [
@@ -69,7 +102,7 @@ void test('expires the stale parent-domain and matching partition cookies and in
     { ...signedIn, partitionKey: top, path: '/app/inbox-old', value: 'other-path' },
   ];
   const agent = inspector([parent, topPartition, ...retained], [signedIn, ...retained], true);
-  await replaceSignInCookies(agent, address, approved({ ...signedIn, domain: '.example.test' }));
+  await replace(t, agent, address, approved({ ...signedIn, domain: '.example.test' }));
   assert.deepEqual(agent.writes, [
     { ...expired, domain: '.example.test' },
     { ...expired, partitionKey: top },
@@ -77,10 +110,10 @@ void test('expires the stale parent-domain and matching partition cookies and in
   ]);
 });
 
-void test('handing back a signed-out page clears its previous session and preserves unrelated partitions', async () => {
+void test('handing back a signed-out page clears its previous session and preserves unrelated partitions', async (t) => {
   const retained = { ...signedIn, partitionKey: other };
   const agent = inspector([signedIn, retained], [retained], true);
-  await replaceSignInCookies(agent, address, approved());
+  await replace(t, agent, address, approved());
   assert.deepEqual(agent.writes, [expired]);
 });
 
@@ -98,7 +131,7 @@ void test('rejects source cookies that would collapse into the same host-only id
   );
 });
 
-void test('uses the exact site reported by Chromium for a tenant on a private public suffix', async () => {
+void test('uses the exact site reported by Chromium for a tenant on a private public suffix', async (t) => {
   const frame = { url: 'https://work.tenant.github.io/app/inbox', domainAndRegistry: 'tenant.github.io' };
   const tenant = { topLevelSite: 'https://tenant.github.io', hasCrossSiteAncestor: false };
   const suffix = { topLevelSite: 'https://github.io', hasCrossSiteAncestor: false };
@@ -107,7 +140,7 @@ void test('uses the exact site reported by Chromium for a tenant on a private pu
   const selection = await signInCookies(inspector([], [], false, frame), frame.url);
   assert.deepEqual(selection, { cookies: [], topLevelSite: tenant.topLevelSite });
   const agent = inspector([tenantCookie, distinct], [distinct], true, frame);
-  await replaceSignInCookies(agent, frame.url, selection);
+  await replace(t, agent, frame.url, selection);
   assert.deepEqual(
     agent.writes.map((cookie) => cookie.partitionKey),
     [tenant],
@@ -122,7 +155,7 @@ void test('uses the hostname without its port when Chromium reports an empty reg
   }
 });
 
-void test('rejects handback and expires what was installed when the final cookies differ', async () => {
+void test('rejects handback and expires the affected host-only copies when the final cookies differ', async (t) => {
   const persistent = { ...signedIn, session: false, expires: 1_880_000_000 };
   const second = { ...signedIn, name: 'language', value: 'en' };
   for (const [selected, actual] of [
@@ -138,10 +171,202 @@ void test('rejects handback and expires what was installed when the final cookie
     ],
   ] satisfies [Cookie[], Cookie[]][]) {
     const agent = inspector([], actual, true);
-    await assert.rejects(replaceSignInCookies(agent, address, approved(...selected)), /could not match/i);
+    await assert.rejects(replace(t, agent, address, approved(...selected)), /could not match/i);
     assert.deepEqual(
       agent.writes.slice(selected.length).map(({ name, value, expires }) => ({ name, value, expires })),
-      actual.map(({ name }) => ({ name, value: '', expires: 1 })),
+      actual
+        .filter(
+          (cookie) =>
+            cookie.domain === host &&
+            cookie.partitionKey === undefined &&
+            selected.some(
+              (source) => source.name === cookie.name && source.path === cookie.path && source.value === cookie.value,
+            ),
+        )
+        .map(({ name }) => ({ name, value: '', expires: 1 })),
     );
   }
+});
+
+void test('recovers an interrupted write before a blank handback after restart', async (t) => {
+  const file = journal(t);
+  const retained = [
+    { ...signedIn, domain: '.example.test' },
+    { ...signedIn, domain: 'other.example.test' },
+    { ...signedIn, path: '/unrelated' },
+    { ...signedIn, name: 'other-account' },
+    { ...signedIn, partitionKey: top },
+  ];
+  let jar = [...retained];
+  let unavailable = false;
+  let keepCookie = true;
+  let flushFails = true;
+  let opened = 0;
+  const open = (): void => {
+    opened++;
+  };
+  const store = () => ({
+    inspector: {
+      sendCommand(method: string, options?: { cookies?: Write[] }): Promise<unknown> {
+        if (unavailable) return Promise.reject(new Error('Debugger unavailable.'));
+        if (method === 'Network.getCookies') return Promise.resolve({ cookies: [] });
+        if (method === 'Network.getAllCookies') return Promise.resolve({ cookies: jar });
+        assert.equal(method, 'Network.setCookies');
+        assert.ok(options?.cookies);
+        if (options.cookies.some((cookie) => cookie.value === signedIn.value)) {
+          assert.ok(existsSync(file));
+          jar.push(signedIn);
+          unavailable = true;
+          return Promise.resolve({});
+        }
+        assert.deepEqual(options.cookies, [expired]);
+        if (!keepCookie) jar = [...retained];
+        return Promise.resolve({});
+      },
+    },
+    flush: () => (flushFails ? Promise.reject(new Error('Cookie store unavailable.')) : Promise.resolve()),
+  });
+  await assert.rejects(
+    finishCookieHandback(store(), file, { address, approved: approved(signedIn) }, open),
+    /Debugger unavailable/,
+  );
+  const saved = readFileSync(file, 'utf8');
+  assert.match(saved, /^\["[0-9a-f]{64}"\]$/u);
+  assert.equal(opened, 0);
+  unavailable = false;
+  await assert.rejects(finishCookieHandback(store(), file, undefined, open), /Cookie store unavailable/);
+  assert.ok(existsSync(file));
+  flushFails = false;
+  await assert.rejects(finishCookieHandback(store(), file, undefined, open), /could not be removed/);
+  assert.ok(existsSync(file));
+  assert.equal(opened, 0);
+  keepCookie = false;
+  await finishCookieHandback(store(), file, undefined, open);
+  assert.deepEqual(jar, retained);
+  assert.equal(existsSync(file), false);
+  assert.equal(opened, 1);
+});
+
+void test('keeps the marker through agent window creation and cleans up if the window closes', async (t) => {
+  const file = journal(t);
+  const agent = inspector([], [signedIn], true);
+  await assert.rejects(
+    finishCookieHandback(
+      { inspector: agent, flush: () => Promise.resolve() },
+      file,
+      { address, approved: approved(signedIn) },
+      () => {
+        assert.ok(existsSync(file));
+        throw new Error('Window closed.');
+      },
+    ),
+    /Window closed/,
+  );
+  assert.deepEqual(agent.writes, [installed, expired]);
+  assert.equal(existsSync(file), false);
+});
+
+void test('preserves the prior agent login after an interruption before the first cookie write', async (t) => {
+  for (const previous of [{ ...signedIn, value: 'previous-account' }, signedIn]) {
+    const file = journal(t);
+    const store = inspector([previous], [previous], true);
+    const read = store.sendCommand.bind(store);
+    let interrupted = false;
+    store.sendCommand = (method, options) => {
+      if (method === 'Network.setCookies') {
+        assert.ok(existsSync(file));
+        interrupted = true;
+      }
+      return interrupted ? Promise.reject(new Error('Interrupted before write.')) : read(method, options);
+    };
+    await assert.rejects(
+      finishCookieHandback(
+        { inspector: store, flush: () => Promise.resolve() },
+        file,
+        { address, approved: approved(signedIn) },
+        () => assert.fail('The agent must stay disconnected.'),
+      ),
+      /Interrupted before write/,
+    );
+    assert.equal(store.writes.length, 0);
+    assert.ok(existsSync(file));
+    const restarted = inspector([previous], [previous], true);
+    await finishCookieHandback(
+      { inspector: restarted, flush: () => Promise.resolve() },
+      file,
+      undefined,
+      () => undefined,
+    );
+    assert.deepEqual(restarted.writes, []);
+    assert.equal(existsSync(file), false);
+  }
+});
+
+void test('keeps the cleanup debugger live and the prepared tab inert if committing the handback fails', async (t) => {
+  const file = journal(t);
+  const agent = inspector([], [signedIn], true);
+  const unlink = fs.unlinkSync;
+  let prepared = false;
+  let navigated = false;
+  let refuse = true;
+  t.mock.method(fs, 'unlinkSync', (path: fs.PathLike) => {
+    if (path === file && prepared && refuse) {
+      refuse = false;
+      throw new Error('Marker still present.');
+    }
+    unlink(path);
+  });
+  const commit = finishCookieHandback(
+    { inspector: agent, flush: () => Promise.resolve() },
+    file,
+    { address, approved: approved(signedIn) },
+    () => {
+      prepared = true;
+      return () => {
+        navigated = true;
+      };
+    },
+  );
+  await assert.rejects(
+    commit.then((navigate) => {
+      navigate();
+    }),
+    /Marker still present/,
+  );
+  assert.equal(prepared, true);
+  assert.equal(navigated, false);
+  assert.deepEqual(agent.writes, [installed, expired]);
+  assert.equal(existsSync(file), false);
+});
+
+void test('leaves the previous account alone when the initial cookie read fails', async (t) => {
+  const file = journal(t);
+  const store = {
+    inspector: {
+      sendCommand(method: string): Promise<unknown> {
+        assert.equal(method, 'Network.getCookies');
+        return Promise.reject(new Error('Read unavailable.'));
+      },
+    },
+    flush: () => Promise.resolve(),
+  };
+  await assert.rejects(
+    finishCookieHandback(store, file, { address, approved: approved(signedIn) }, () =>
+      assert.fail('No handback was possible.'),
+    ),
+    /Read unavailable/,
+  );
+  assert.equal(existsSync(file), false);
+});
+
+void test('keeps agent access locked when the recovery marker cannot be read', async (t) => {
+  const file = journal(t);
+  writeFileSync(file, '[]');
+  await assert.rejects(
+    finishCookieHandback({ inspector: inspector([]), flush: () => Promise.resolve() }, file, undefined, () =>
+      assert.fail('An unverified profile must stay locked.'),
+    ),
+    /could not be recovered/,
+  );
+  assert.ok(existsSync(file));
 });

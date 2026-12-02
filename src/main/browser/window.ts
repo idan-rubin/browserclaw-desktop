@@ -1,4 +1,4 @@
-import { BaseWindow, clipboard, Menu, nativeTheme, session, WebContentsView } from 'electron';
+import { app, BaseWindow, clipboard, Menu, nativeTheme, session, WebContentsView } from 'electron';
 import type {
   BrowserWindowConstructorOptions,
   ContextMenuParams,
@@ -16,7 +16,7 @@ import type { SavedWindow } from '../session-store';
 import { shareable } from '../shared-page';
 import { isOwnPage, ownPage } from './own-pages';
 import { IconRequests, pageIcon } from './favicon';
-import { replaceSignInCookies, signInCookies } from './sign-in-cookies';
+import { finishCookieHandback, signInCookies } from './sign-in-cookies';
 
 const PRELOADS = join(__dirname, '..', '..', 'preload');
 const TOOLBAR_PAGE = 'renderer/browser/index.html';
@@ -204,85 +204,87 @@ export class KeelaWindow {
     if (tab.failed !== undefined)
       throw new Error('The selected page did not load. Reload it or go to another page, then hand it back again.');
     const address = contents.getURL();
-    // A newly created empty page can still be committing its initial about:blank.
-    // Giving the agent its own empty tab in that case transfers no private data.
-    if ((address === '' || address === 'about:blank') && (tab.pending === undefined || tab.pending === 'about:blank')) {
-      this.privateSignIn = false;
-      this.replaceTabs();
-      return;
-    }
-    const url = URL.parse(address);
-    if (url === null || !isWeb(address) || url.username !== '' || url.password !== '') throw new Error(unstable);
-    const selection = tab.shown;
-    const frame = contents.mainFrame;
-    let navigated = false;
-    const navigation = (event: { isMainFrame: boolean }): void => {
-      if (event.isMainFrame) navigated = true;
-    };
-    const verifySelection = (): void => {
-      if (
-        this.gone ||
-        navigated ||
-        this.active !== tab ||
-        tab.shown !== selection ||
-        tab.pending !== undefined ||
-        tab.failed !== undefined ||
-        contents.isDestroyed() ||
-        contents.isLoadingMainFrame() ||
-        frame.detached ||
-        contents.mainFrame !== frame ||
-        contents.getURL() !== address ||
-        frame.url !== address
-      )
-        throw new Error(unstable);
-    };
-    contents.on('did-start-navigation', navigation);
-    let cookies: Awaited<ReturnType<typeof signInCookies>>;
-    try {
-      verifySelection();
-      contents.debugger.attach('1.3');
+    const blank =
+      (address === '' || address === 'about:blank') && (tab.pending === undefined || tab.pending === 'about:blank');
+    let selected: { address: string; approved: Awaited<ReturnType<typeof signInCookies>> } | undefined;
+    if (!blank) {
+      const url = URL.parse(address);
+      if (url === null || !isWeb(address) || url.username !== '' || url.password !== '') throw new Error(unstable);
+      const selection = tab.shown;
+      const frame = contents.mainFrame;
+      let navigated = false;
+      const navigation = (event: { isMainFrame: boolean }): void => {
+        if (event.isMainFrame) navigated = true;
+      };
+      const verifySelection = (): void => {
+        if (
+          this.gone ||
+          navigated ||
+          this.active !== tab ||
+          tab.shown !== selection ||
+          tab.pending !== undefined ||
+          tab.failed !== undefined ||
+          contents.isDestroyed() ||
+          contents.isLoadingMainFrame() ||
+          frame.detached ||
+          contents.mainFrame !== frame ||
+          contents.getURL() !== address ||
+          frame.url !== address
+        )
+          throw new Error(unstable);
+      };
+      contents.on('did-start-navigation', navigation);
       try {
-        cookies = await signInCookies(contents.debugger, address);
+        verifySelection();
+        contents.debugger.attach('1.3');
+        try {
+          selected = { address, approved: await signInCookies(contents.debugger, address) };
+        } finally {
+          if (!contents.isDestroyed() && contents.debugger.isAttached()) contents.debugger.detach();
+        }
+        verifySelection();
       } finally {
-        if (!contents.isDestroyed() && contents.debugger.isAttached()) contents.debugger.detach();
+        contents.off('did-start-navigation', navigation);
       }
-      verifySelection();
-    } finally {
-      contents.off('did-start-navigation', navigation);
     }
 
-    // Retire the approved document synchronously. Its scripts and other tabs can no longer change the selection
-    // while the browser installs the approved cookies. The gateway stays locked until this method completes.
     this.window.setEnabled(false);
+    let staging: WebContents | undefined;
+    let destination: Tab;
     try {
       this.replaceTabs();
-      const staging = this.webView(undefined, AGENT_PARTITION).webContents;
-      try {
-        staging.debugger.attach('1.3');
-        await replaceSignInCookies(staging.debugger, address, cookies);
-      } finally {
-        if (!staging.isDestroyed()) staging.close();
-      }
-      if (this.gone) throw new Error('The agent window closed.');
-      this.privateSignIn = false;
-      this.replaceTabs(address);
+      staging = this.webView(undefined, AGENT_PARTITION).webContents;
+      const store = staging.session.cookies;
+      staging.debugger.attach('1.3');
+      destination = await finishCookieHandback(
+        { inspector: staging.debugger, flush: () => store.flushStore() },
+        join(app.getPath('userData'), 'agent-sign-in-recovery.json'),
+        selected,
+        () => {
+          if (this.gone) throw new Error('The agent window closed.');
+          this.privateSignIn = false;
+          return this.replaceTabs();
+        },
+      );
     } catch (error) {
       if (!this.gone) {
         this.privateSignIn = true;
-        this.replaceTabs(address);
+        this.replaceTabs(selected?.address);
       }
       throw error;
     } finally {
+      if (staging !== undefined && !staging.isDestroyed()) staging.close();
       if (!this.gone) this.window.setEnabled(true);
     }
+    if (selected !== undefined && !destination.view.webContents.isDestroyed()) this.load(destination, selected.address);
   }
 
-  private replaceTabs(address?: string): void {
+  private replaceTabs(address?: string): Tab {
     this.closeFind(false);
     this.active = undefined;
     for (const tab of this.tabs.splice(0)) this.discard(tab);
     this.reopenable.length = 0;
-    this.newTab(address, { keepFocus: true });
+    return this.createTab(address, { keepFocus: true });
   }
 
   onTabOpened(listener: (targetId: string, openedByPage: WebContents | undefined) => void): void {

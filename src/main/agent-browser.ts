@@ -26,6 +26,7 @@ export class AgentBrowser {
   private readonly connectionFile: string;
   private readonly waiting = new Set<() => void>();
   private running: Running | undefined;
+  private handback: Promise<void> | undefined;
   private changes = 0;
   private lifecycle = Promise.resolve();
   private announced = JSON.stringify(this.state());
@@ -76,17 +77,24 @@ export class AgentBrowser {
     this.announce();
   }
 
-  handBack(): Promise<void> {
-    return this.change(async () => {
-      const running = this.required();
-      if (running.control === 'agent') return;
-      const endpoint = running.gateway.nextEndpoint();
-      writePrivateFile(this.connectionFile, JSON.stringify(endpoint));
-      await running.chrome.finishPrivateSignIn();
+  async handBack(): Promise<void> {
+    if (this.handback !== undefined) return this.handback;
+    if (this.changes > 0)
+      throw new Error('Wait for the agent browser to finish opening or closing, then hand it back.');
+    const running = this.required();
+    if (running.control === 'agent') return;
+    const endpoint = running.gateway.nextEndpoint();
+    writePrivateFile(this.connectionFile, JSON.stringify(endpoint));
+    const transfer = running.chrome.finishPrivateSignIn();
+    this.handback = this.change(async () => {
+      await transfer;
       running.gateway.unlock(endpoint);
       running.control = 'agent';
       this.announce();
+    }).finally(() => {
+      this.handback = undefined;
     });
+    return this.handback;
   }
 
   // Resolves once the agent may act again, the browser has closed, or the wait has run out.
