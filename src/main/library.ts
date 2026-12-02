@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { writePrivateFile } from './private-file';
 import { displayAddress, redactUrlText } from '../shared/address';
 import { isStoredIcon } from '../shared/favicon';
@@ -80,7 +81,7 @@ export function visits(value: unknown, limit: number): Visit[] {
 
 export class Library {
   private readonly saved: Saved;
-  private iconsChanged = false;
+  private dirty = false;
   private readonly listeners = new Set<() => void>();
 
   constructor(private readonly file: string) {
@@ -116,6 +117,13 @@ export class Library {
     const entry = visit(page);
     if (entry === undefined) return;
     const bookmark = this.saved.bookmarks.find((candidate) => candidate.url === entry.url);
+    if (
+      isDeepStrictEqual(this.saved.history[0], entry) &&
+      (bookmark === undefined || isDeepStrictEqual(bookmark, { ...bookmark, ...entry }))
+    ) {
+      this.flush();
+      return;
+    }
     if (bookmark !== undefined) Object.assign(bookmark, entry);
     this.saved.history = [entry, ...this.saved.history.filter((past) => past.url !== entry.url)].slice(0, MAX_HISTORY);
     this.changed();
@@ -128,12 +136,12 @@ export class Library {
       if (entry === undefined || entry.favicon === favicon) continue;
       if (favicon === undefined) delete entry.favicon;
       else entry.favicon = favicon;
-      this.iconsChanged = true;
+      this.dirty = true;
     }
   }
 
-  flushIcons(): void {
-    if (this.iconsChanged) this.persist();
+  flush(): void {
+    if (this.dirty) this.persist();
   }
 
   toggleBookmark(page: Visit): boolean {
@@ -152,6 +160,7 @@ export class Library {
   }
 
   private changed(): boolean {
+    this.dirty = true;
     const persisted = this.persist();
     for (const listener of this.listeners) listener();
     return persisted;
@@ -163,7 +172,7 @@ export class Library {
     } catch {
       return false;
     }
-    this.iconsChanged = false;
+    this.dirty = false;
     return true;
   }
 }

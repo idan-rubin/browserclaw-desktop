@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -40,6 +40,9 @@ void test('starts empty and returns the windows it saved', (t) => {
     { tabs: [{ url: 'file:///tmp/notes.html', title: 'Notes' }], active: 0 },
   ];
   store.save(windows);
+  utimesSync(file, 1, 1);
+  store.save(structuredClone(windows));
+  assert.equal(statSync(file).mtimeMs, 1000);
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(new SessionStore(file).load(), windows);
 });
@@ -99,6 +102,9 @@ void test('keeps at most twenty windows and survives an unwritable file', (t) =>
   const blocked = new SessionStore(join(blocker, 'session.json'));
   blocked.save(many);
   assert.deepEqual(blocked.load(), []);
+  rmSync(blocker);
+  blocked.save(many);
+  assert.equal(blocked.load().length, 20);
 });
 
 void test('session writes and legacy restores keep every tab without its URL credentials', (t) => {

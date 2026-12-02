@@ -1,7 +1,12 @@
 import type { Session } from 'electron';
-import { isIconMime, isStoredIcon, MAX_ICON_BYTES } from '../../shared/favicon';
+import { isIconMime, isStoredIcon, MAX_ICON_BYTES, MAX_ICON_CHARS } from '../../shared/favicon';
 
 const MAX_ATTEMPTS = 4;
+const MAX_CANDIDATES = 32;
+
+function candidates(icons: readonly string[]): string[] {
+  return icons.slice(0, MAX_CANDIDATES).filter((icon) => icon.length <= MAX_ICON_CHARS);
+}
 
 export async function pageIcon(
   browsing: Pick<Session, 'fetch'>,
@@ -12,7 +17,7 @@ export async function pageIcon(
   const origin = URL.parse(page);
   if (!origin || !['https:', 'http:'].includes(origin.protocol)) return undefined;
   let attempts = 0;
-  for (const icon of new Set([...icons, new URL('/favicon.ico', origin).href])) {
+  for (const icon of new Set([...candidates(icons), new URL('/favicon.ico', origin).href])) {
     if (isStoredIcon(icon)) return icon;
     const url = URL.parse(icon);
     if (url?.origin !== origin.origin || url.username !== '' || url.password !== '') continue;
@@ -65,13 +70,14 @@ export class IconRequests {
 
   announce(icons: string[]): void {
     if (icons.length === 0) return;
+    const selected = candidates(icons);
     if (this.current !== undefined) {
-      this.later = icons;
+      this.later = selected;
       return;
     }
     const current = new AbortController();
     this.current = current;
-    void this.request(icons, current.signal)
+    void this.request(selected, current.signal)
       .catch(() => undefined)
       .finally(() => {
         if (this.current !== current) return;

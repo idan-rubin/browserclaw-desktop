@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { IconRequests, pageIcon } from '../src/main/browser/favicon';
-import { MAX_ICON_BYTES, isStoredIcon } from '../src/shared/favicon';
+import { MAX_ICON_BYTES, MAX_ICON_CHARS, isStoredIcon } from '../src/shared/favicon';
 
 void test('tries each icon of the page’s own site in turn and leaves other sites, oversized and unsupported ones out', async () => {
   const signal = new AbortController().signal;
@@ -72,6 +72,33 @@ function iconFetches() {
   const settled = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
   return { requests, started, settled };
 }
+
+void test('bounds favicon candidates before parsing or queuing them', async () => {
+  const page = 'https://site.example/';
+  const icons = [
+    page + 'x'.repeat(MAX_ICON_CHARS),
+    ...Array<string>(40).fill('https://other.example/icon'),
+    'data:image/png;base64,AQID',
+  ];
+  const { requests, started, settled } = iconFetches();
+  requests.announce(icons);
+  requests.announce(icons);
+  started[0]?.finish();
+  await settled();
+  assert.equal(started.length, 2);
+  for (const request of started) {
+    assert.equal(request.icons.length, 31);
+    assert.ok(request.icons.every((icon) => icon === 'https://other.example/icon'));
+    request.finish();
+  }
+  const fetched: string[] = [];
+  const fetch = (url: string) => {
+    fetched.push(url);
+    return Promise.resolve(new Response(null, { status: 404 }));
+  };
+  assert.equal(await pageIcon({ fetch }, page, icons, new AbortController().signal), undefined);
+  assert.deepEqual(fetched, [page + 'favicon.ico']);
+});
 
 void test('fetches a changed page icon after the request in progress, newest only', async () => {
   const { requests, started, settled } = iconFetches();

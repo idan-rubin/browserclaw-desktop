@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -40,6 +40,19 @@ void test('keeps at most 500 visits', (t) => {
   }
   assert.equal(library.history().length, 500);
   assert.equal(library.history()[0]?.url, 'https://example.org/501');
+});
+
+void test('reloading the latest visit writes only changed records', (t) => {
+  const file = join(folder(t), 'library.json');
+  const library = new Library(file);
+  const page = { url: 'https://example.org/', title: 'Page' };
+  library.visited(page);
+  utimesSync(file, 1, 1);
+  library.visited({ ...page });
+  assert.equal(statSync(file).mtimeMs, 1000);
+  library.toggleBookmark({ ...page, title: 'Previous title' });
+  library.visited(page);
+  assert.deepEqual(new Library(file).bookmarks(), [page]);
 });
 
 void test('bookmarks a page, renames it on a later visit and removes it', (t) => {
@@ -211,8 +224,8 @@ void test('changing icons in a populated library defers disk writes and keeps hi
     library.history().map((page) => page.url),
     history.map((page) => page.url),
   );
-  library.flushIcons();
+  library.flush();
   assert.deepEqual(new Library(file).bookmarks(), [{ ...target, favicon: 'data:image/png;base64,BAUG' }]);
   assert.deepEqual(new Library(file).history().at(-1), library.bookmarks()[0]);
-  library.flushIcons();
+  library.flush();
 });

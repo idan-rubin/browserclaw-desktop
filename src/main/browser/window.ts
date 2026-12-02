@@ -85,6 +85,7 @@ export class BrowserclawWindow {
   private privateSignIn = false;
   private sequence = 0;
   private shows = 0;
+  private historyVersion = 0;
   private announcing = false;
   private gone = false;
   private toolbarReady = false;
@@ -610,7 +611,8 @@ export class BrowserclawWindow {
     if (url !== undefined) this.newTab(url);
   }
 
-  forgetClosedTabs(): void {
+  clearHistory(): void {
+    this.historyVersion++;
     this.reopenable.length = 0;
   }
 
@@ -721,6 +723,8 @@ export class BrowserclawWindow {
 
   private watch(tab: Tab): void {
     const contents = tab.view.webContents;
+    let navigationVersion = this.historyVersion;
+    let documentVersion = navigationVersion;
     const update = (): void => {
       this.changed();
     };
@@ -736,6 +740,7 @@ export class BrowserclawWindow {
     });
     contents.on('did-start-navigation', (event) => {
       if (!event.isMainFrame || event.isSameDocument || event.url.startsWith(ERROR_URL)) return;
+      navigationVersion = this.historyVersion;
       const requested = tab.pending ?? event.url;
       tab.omitFromRecords = displayAddress(requested) !== requested || displayAddress(event.url) !== event.url;
     });
@@ -744,10 +749,11 @@ export class BrowserclawWindow {
     contents.on('did-navigate-in-page', update);
     contents.on('did-stop-loading', () => {
       tab.pending = undefined;
-      this.remember(tab);
+      if (documentVersion === this.historyVersion) this.remember(tab);
       update();
     });
     contents.on('did-navigate', (_event, url) => {
+      documentVersion = navigationVersion;
       icons.cancel();
       tab.pending = undefined;
       tab.asleep = undefined;

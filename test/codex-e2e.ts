@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { ElectronApplication, Page } from 'playwright-core';
 import type { BrowserclawApi } from '../src/shared/api';
 import { callBrowserclawTool } from './codex-model';
+import { eventually } from './eventually';
 import { checkExtensionPermissions } from './extension-policy-e2e';
 import { checkDamagedExtensionStartup } from './extension-startup-e2e';
 import {
@@ -86,6 +87,11 @@ function fixture(redirectDestination: string) {
     } else if (req.url === '/icons') {
       res.writeHead(200, { 'content-type': 'text/html' });
       res.end('<!doctype html><title>Icons</title><link rel="icon" href="/icon.png">');
+    } else if (req.url === '/history-pending') {
+      events.emit('history-loading');
+      void once(events, 'finish-history').then(() =>
+        res.writeHead(200, { 'content-type': 'text/html' }).end('<title>Pending visit</title>'),
+      );
     } else if (req.url === '/icon.png') {
       res.writeHead(200, { 'content-type': 'image/png' }).end(Buffer.from(ICON, 'base64'));
     } else if (req.url === '/login') {
@@ -381,8 +387,22 @@ async function main(): Promise<void> {
       'data:image/png;base64,' + ICON,
     );
     await bar.locator('.tab[aria-selected="true"] .close').click();
+    const pendingVisit = base + '/history-pending';
+    await bar.locator('#new-tab').click();
+    await address.fill(pendingVisit);
+    await Promise.all([
+      once(site.events, 'history-loading', { signal: AbortSignal.timeout(5000) }),
+      address.press('Enter'),
+    ]);
     const cleared = await app.evaluate(({ Menu, webContents }) => {
       const menu = Menu.getApplicationMenu();
+      const history = menu?.items.find((item) => item.label === 'History')?.submenu;
+      const recent = history?.items.find((item) => item.label === 'Recently Visited')?.submenu;
+      if (
+        recent?.items.some((item) => item.label === 'Icons') !== true ||
+        history?.items.some((item) => item.label === 'Icons') === true
+      )
+        throw new Error('Visited pages must be grouped separately from history commands.');
       const clear = menu?.getMenuItemById('clear-history')?.click as (() => void) | undefined;
       const reopen = menu?.getMenuItemById('reopen-closed-tab')?.click as (() => void) | undefined;
       if (clear === undefined || reopen === undefined) throw new Error('Missing history menu actions.');
@@ -392,6 +412,24 @@ async function main(): Promise<void> {
       return before === webContents.getAllWebContents().length;
     });
     assert.ok(cleared, 'Clearing history must forget previously closed tabs.');
+    site.events.emit('finish-history');
+    const completedVisit = await pageAt(app, '/history-pending');
+    await completedVisit.waitForLoadState();
+    await bar.waitForFunction(
+      (url) =>
+        document.querySelector<HTMLInputElement>('#address')?.value === url &&
+        !document.body.classList.contains('loading'),
+      pendingVisit,
+    );
+    const savedHistory = () =>
+      (JSON.parse(readFileSync(join(browserclawData, 'library.json'), 'utf8')) as { history: { url: string }[] })
+        .history;
+    assert.deepEqual(savedHistory(), []);
+    await completedVisit.goto(base + '/icons');
+    await eventually(
+      () => savedHistory().some((visit) => visit.url === base + '/icons'),
+      'a new visit enters history after clearing',
+    );
     const failedAddress = base.replace('http:', 'https:') + '/requires-tls';
     const privateAddress = new URL(failedAddress);
     privateAddress.username = 'fixture-user';

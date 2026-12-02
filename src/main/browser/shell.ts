@@ -213,12 +213,16 @@ export class BrowserShell {
     if (this.frozen) return;
     clearTimeout(this.saving);
     this.save();
-    this.library.flushIcons();
+    this.library.flush();
     this.frozen = true;
   }
 
   open(options: { agent?: boolean; address?: string; saved?: SavedWindow } = {}): BrowserclawWindow {
     if (!this.readyForWindows) throw new Error('browserclaw is still loading your extensions.');
+    const agent = options.agent === true;
+    const touched = (): void => {
+      if (!agent) this.touched();
+    };
     const window = new BrowserclawWindow(
       {
         library: this.library,
@@ -227,9 +231,7 @@ export class BrowserShell {
         focused: (focused) => {
           this.front = focused;
         },
-        touched: () => {
-          this.touched();
-        },
+        touched,
         closing: (closing) => {
           const mine = [...this.windows].filter((candidate) => !candidate.agent);
           if (process.platform !== 'darwin' && mine.length === 1 && mine[0] === closing) this.freeze();
@@ -252,17 +254,17 @@ export class BrowserShell {
           this.agent?.handBack();
         },
       },
-      options.agent === true,
+      agent,
     );
     this.windows.add(window);
     this.front = window;
     void window.closed.then(() => {
       this.windows.delete(window);
       if (this.front === window) this.front = [...this.windows].at(-1);
-      this.touched();
+      touched();
     });
     const { saved } = options;
-    if (saved === undefined) window.newTab(options.address, { keepFocus: options.agent === true });
+    if (saved === undefined) window.newTab(options.address, { keepFocus: agent });
     else {
       if (saved.bounds !== undefined && onScreen(saved.bounds)) window.window.setBounds(saved.bounds);
       window.restore(saved);
@@ -300,7 +302,7 @@ export class BrowserShell {
   }
 
   clearHistory(): void {
-    for (const window of this.windows) window.forgetClosedTabs();
+    for (const window of this.windows) window.clearHistory();
     if (!this.library.clearHistory())
       dialog.showErrorBox(
         'Could not clear saved history',

@@ -286,7 +286,7 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
           }),
         },
         { type: 'separator' },
-        ...pages(shell.library.history(HISTORY_SHOWN), 'No History'),
+        { label: 'Recently Visited', submenu: pages(shell.library.history(HISTORY_SHOWN), 'No History') },
         { type: 'separator' },
         {
           id: 'clear-history',
@@ -308,7 +308,10 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
           }),
         },
         { type: 'separator' },
-        ...pages(shell.library.bookmarks().slice(0, BOOKMARKS_SHOWN), 'No Bookmarks'),
+        {
+          label: 'Saved Bookmarks',
+          submenu: pages(shell.library.bookmarks().slice(0, BOOKMARKS_SHOWN), 'No Bookmarks'),
+        },
       ],
     },
     {
