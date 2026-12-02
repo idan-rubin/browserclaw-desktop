@@ -21,11 +21,24 @@ void test('opens what looks like an address', () => {
   assert.equal(resolveAddress('https://bad host/private'), undefined);
 });
 
-void test('uses plain http for loopback and https for other numbered hosts', () => {
+void test('uses plain http for this computer and the local network, and https for other numbered hosts', () => {
   assert.equal(resolveAddress('localhost'), 'http://localhost/');
   assert.equal(resolveAddress('localhost:5173/app'), 'http://localhost:5173/app');
   assert.equal(resolveAddress('127.0.0.1:8080'), 'http://127.0.0.1:8080/');
   assert.equal(resolveAddress('[::1]:9000/x'), 'http://[::1]:9000/x');
+  for (const router of [
+    '192.168.0.1',
+    '10.0.0.5:8123',
+    '172.16.4.2/admin',
+    '169.254.1.1',
+    '[fd12:3456::1]',
+    '[fe80::1]',
+  ]) {
+    assert.match(resolveAddress(router) ?? '', /^http:\/\//, router);
+  }
+  for (const nearby of ['172.32.0.1', '11.0.0.1', '192.169.0.1']) {
+    assert.match(resolveAddress(nearby) ?? '', /^https:\/\//, nearby);
+  }
   assert.equal(resolveAddress('192.0.2.1/status'), 'https://192.0.2.1/status');
   assert.equal(resolveAddress('[2001:db8::1]/status'), 'https://[2001:db8::1]/status');
 });

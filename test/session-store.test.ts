@@ -101,7 +101,7 @@ void test('keeps at most twenty windows and survives an unwritable file', (t) =>
   assert.deepEqual(blocked.load(), []);
 });
 
-void test('session writes and legacy restores exclude credential-bearing tabs and keep the active safe tab', (t) => {
+void test('session writes and legacy restores keep every tab without its URL credentials', (t) => {
   const file = join(folder(t), 'session.json');
   const first = { url: 'https://example.test/public', title: 'Public' };
   const active = { url: 'https://example.test/work', title: 'Work' };
@@ -112,13 +112,15 @@ void test('session writes and legacy restores exclude credential-bearing tabs an
   };
   assert.equal(restorable(credentialed.url), false);
   assert.equal(restorable('https://user@example.test/'), false);
+  const account = { url: 'https://example.test/account', title: 'https://example.test/account' };
+  const admin = { url: credentialTitle.url, title: 'Account https://example.test/' };
   const store = new SessionStore(file);
   writeFileSync(file, JSON.stringify([{ tabs: [first, credentialed, active, credentialTitle], active: 2 }]));
-  const cleaned = [{ tabs: [first, active], active: 1 }];
+  const cleaned = [{ tabs: [first, account, active, admin], active: 2 }];
   assert.deepEqual(store.load(), cleaned);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), cleaned);
   store.save([{ tabs: [credentialed, first, active, credentialTitle], active: 2 }]);
-  assert.deepEqual(store.load(), cleaned);
+  assert.deepEqual(store.load(), [{ tabs: [account, first, active, admin], active: 2 }]);
   assert.ok(!readFileSync(file, 'utf8').includes('fixture-secret'));
   writeFileSync(
     file,
@@ -127,6 +129,9 @@ void test('session writes and legacy restores exclude credential-bearing tabs an
       { tabs: [credentialTitle], active: 'invalid' },
     ]),
   );
-  assert.deepEqual(store.load(), []);
+  assert.deepEqual(store.load(), [
+    { tabs: [account], active: 0 },
+    { tabs: [admin], active: 0 },
+  ]);
   assert.ok(!readFileSync(file, 'utf8').includes('fixture-secret'));
 });

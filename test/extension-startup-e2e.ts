@@ -14,7 +14,6 @@ interface Shown {
   windows: number;
 }
 
-// One damaged extension must not keep keela from opening, and keela must not open without it unasked.
 export async function checkDamagedExtensionStartup(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), 'browserclaw-extension-startup-'));
   const userData = join(temp, 'keela data');
@@ -33,7 +32,7 @@ export async function checkDamagedExtensionStartup(): Promise<void> {
     assert.equal(prompt().windows, 0, 'Declining must exit without having opened a personal window.');
     rmSync(report);
 
-    app = await launchKeela(userData, { KEELA_TEST_PROMPT_ANSWER: 'Open Without It' });
+    app = await launchKeela(userData, { KEELA_TEST_PROMPT_ANSWER: 'Open Anyway' });
     await toolbar(app);
     const asked = prompt();
     assert.equal(asked.windows, 0);
@@ -41,10 +40,10 @@ export async function checkDamagedExtensionStartup(): Promise<void> {
     assert.equal(
       asked.detail,
       `${damaged}: Its saved manifest could not be read.\n\n` +
-        'keela can open without it. Pages will load without its protection and features.',
+        'keela can open anyway. Pages will load without what could not start.',
     );
     assert.deepEqual(asked.blocked, Array(2).fill('keela is still loading your extensions.'));
-    assert.deepEqual(asked.buttons, ['Open Without It', 'Restart', 'Show Extensions Folder and Quit', 'Quit']);
+    assert.deepEqual(asked.buttons, ['Open Anyway', 'Restart', 'Show Extensions Folder and Quit', 'Quit']);
   } finally {
     await app?.close().catch(() => undefined);
     rmSync(temp, { recursive: true, force: true, maxRetries: 10 });

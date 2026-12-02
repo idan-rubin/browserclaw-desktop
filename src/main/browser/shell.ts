@@ -1,9 +1,9 @@
 import { app, dialog, screen, session, systemPreferences } from 'electron';
 import type { Session, WebContents } from 'electron';
-import { basename, join } from 'node:path';
 import { isAgentAddress } from '../../shared/address';
 import { waitForPopupGuard } from '../popup-guard';
 import type { AgentBrowserState, WindowCommand } from '../../shared/api';
+import { saveDownloads } from '../downloads';
 import { hiddenReaderOn } from '../hidden-readers';
 import type { Library } from '../library';
 import { permissionOrigin, question, requested } from '../permissions';
@@ -69,18 +69,8 @@ function command(value: unknown): WindowCommand | undefined {
   return value as WindowCommand;
 }
 
-function saveDownloads(browsing: Session): void {
-  browsing.on('will-download', (event, item, contents) => {
-    if (!canRequestSystemAccess(contents)) {
-      event.preventDefault();
-      return;
-    }
-    const name = basename(item.getFilename());
-    item.setSaveDialogOptions({ defaultPath: join(app.getPath('downloads'), name) });
-    item.once('done', (_done, state) => {
-      if (state === 'completed') app.dock?.downloadFinished(item.getSavePath());
-    });
-  });
+function downloadFinished(path: string): void {
+  app.dock?.downloadFinished(path);
 }
 
 async function systemAllows(devices: readonly Device[]): Promise<boolean> {
@@ -120,7 +110,13 @@ export class BrowserShell {
           .slice(0, TILES_SHOWN)
           .map(({ url, title, favicon }) => ({ url, title, favicon })),
     });
-    saveDownloads(browsing);
+    saveDownloads(browsing, {
+      folder: () => app.getPath('downloads'),
+      clicked: 'save',
+      unclicked: 'ask',
+      allowed: canRequestSystemAccess,
+      finished: downloadFinished,
+    });
     this.guard(browsing, permissions);
     if (!localFilesAllowed)
       browsing.protocol.handle(
@@ -147,8 +143,12 @@ export class BrowserShell {
         },
       );
     });
-    agent.on('will-download', (event) => {
-      event.preventDefault();
+    saveDownloads(agent, {
+      folder: () => app.getPath('downloads'),
+      clicked: 'ask',
+      unclicked: 'refuse',
+      allowed: canRequestSystemAccess,
+      finished: downloadFinished,
     });
     const signIn = session.fromPartition(SIGN_IN_PARTITION);
     signIn.protocol.handle('file', () => new Response(null, { status: 403 }));
@@ -195,7 +195,6 @@ export class BrowserShell {
     });
   }
 
-  // Resolves with the installed extensions that are not running, so the person decides whether to browse without them.
   start(): Promise<string[]> {
     return startedWithin(this.extensions.start(), 60_000);
   }

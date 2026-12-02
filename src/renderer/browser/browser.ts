@@ -1,3 +1,4 @@
+import { resolveAddress } from '../../shared/address.js';
 import type { TabState, WindowApi, WindowState } from '../../shared/api';
 
 declare global {
@@ -50,7 +51,6 @@ const DRAG_THRESHOLD = 6;
 const drawn = new Map<number, HTMLElement>();
 let shown: WindowState | undefined;
 let editing = false;
-// What the person had typed when the address field lost focus, and the page it was typed over.
 let draft: { text: string; over: string } | undefined;
 let dragging = false;
 
@@ -243,6 +243,7 @@ act(handBack, () => {
 });
 
 address.addEventListener('input', () => {
+  address.removeAttribute('aria-invalid');
   editing = true;
   document.body.classList.remove('secure');
 });
@@ -255,8 +256,8 @@ address.addEventListener('focus', () => {
   draft = undefined;
   address.select();
 });
-// Out of focus the field only ever names the page on screen. Unfinished typing returns with the focus.
 address.addEventListener('blur', () => {
+  address.removeAttribute('aria-invalid');
   const over = shown?.address ?? '';
   if (editing && address.value !== over) draft = { text: address.value, over };
   editing = false;
@@ -274,6 +275,10 @@ form.addEventListener('submit', (event) => {
   event.preventDefault();
   const text = address.value.trim();
   if (text === '') return;
+  if (resolveAddress(text) === undefined) {
+    address.setAttribute('aria-invalid', 'true');
+    return;
+  }
   editing = false;
   address.blur();
   api.run({ type: 'navigate', text });

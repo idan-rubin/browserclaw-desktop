@@ -163,7 +163,6 @@ interface Grant {
   optional?: boolean;
   restrictions?: string;
   label: string;
-  // The label's words before and after the permission, when other permissions can share them.
   wording?: [string, string];
 }
 
@@ -333,8 +332,6 @@ function grants(manifest: unknown): Grant[] {
   return result;
 }
 
-// The summary names every feature in full. The lines after it give the exact patterns it shortens and the
-// conditions it leaves out, with the patterns that share a wording on one line.
 export function installAccessDetails(manifest: unknown): string {
   const { text, features } = summary(manifest);
   const lines = new Map<string, { before: string; after: string; permissions: Set<string> }>();
@@ -400,10 +397,18 @@ export function asksForMore(approved: unknown, offered: unknown): boolean {
   }
 }
 
-export function extensionLabel(name: string): string {
+export function extensionName(name: string): string {
   const plain = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
   const short = /^.{0,72}/u.exec(plain)?.[0] ?? '';
-  return JSON.stringify(short + (short.length < plain.length ? '…' : ''));
+  return short + (short.length < plain.length ? '…' : '');
+}
+
+export const extensionLabel = (name: string): string => JSON.stringify(extensionName(name));
+
+export function menuOwnerNames(extensions: Iterable<{ id: string; name: string }>): Map<string, string> {
+  const named = [...extensions].map(({ id, name }) => ({ id, name: extensionName(name) || id }));
+  const shared = (name: string): boolean => named.filter((other) => other.name === name).length > 1;
+  return new Map(named.map(({ id, name }) => [id, shared(name) ? `${name} (${id})` : name]));
 }
 
 export function messageName(text: unknown): string | undefined {

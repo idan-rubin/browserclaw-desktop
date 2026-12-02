@@ -207,7 +207,6 @@ async function agentToolbar(application: ElectronApplication): Promise<Page> {
   assert.fail('The agent window must offer to hand the browser back.');
 }
 
-// A native error box cannot be read from a test. This keeps what keela would have shown.
 async function recordErrorBoxes(application: ElectronApplication): Promise<() => Promise<string[][]>> {
   await application.evaluate(({ dialog }) => {
     const shown: string[][] = [];
@@ -403,7 +402,6 @@ async function main(): Promise<void> {
       const unreachable = await listen(stopped);
       await close(stopped);
       await tab.goto(unreachable).catch(() => undefined);
-      // Chromium answers the navigation before it reports the failed load.
       await eventually(
         () =>
           keela.evaluate(({ session, webContents }) => {
@@ -543,6 +541,14 @@ async function main(): Promise<void> {
       if (tab === undefined) throw new Error('Expected the private sign-in tab.');
       await tab.loadURL(url);
     }, base + '/sign-in');
+    await (
+      await agentToolbar(keela)
+    ).waitForFunction(
+      (url) =>
+        !document.body.classList.contains('loading') &&
+        document.querySelector<HTMLInputElement>('#address')?.value === url,
+      base + '/sign-in',
+    );
     await window.locator('#hand-back').click();
     await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
     assert.equal(

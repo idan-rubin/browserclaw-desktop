@@ -37,7 +37,6 @@ const editorHtml = `<!doctype html><title>My editor</title><label>Draft <textare
   });
 </script>`;
 
-// A one-pixel PNG, so the toolbar can draw the icon it stored.
 function pixel(red: number): Buffer {
   const chunk = (type: string, data: Buffer): Buffer => {
     const body = Buffer.concat([Buffer.from(type), data]);
@@ -55,7 +54,6 @@ function pixel(red: number): Buffer {
   ]);
 }
 
-// Push notifications are checked in a service worker, where Chromium names no page.
 const WORKER = `self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('message', (event) => event.ports[0].postMessage(Notification.permission));`;
 
@@ -219,7 +217,6 @@ async function main(): Promise<void> {
   const site = fixture((await listen(destination)) + '/final-report');
   const base = await listen(site.server);
   assert.equal((await fetch(base + '/report', { redirect: 'manual' })).status, 303);
-  // The person allowed this site to notify them in an earlier session.
   writeFileSync(join(keelaData, 'permissions.json'), JSON.stringify({ [base]: { notifications: true } }));
   let app: ElectronApplication | undefined;
   try {

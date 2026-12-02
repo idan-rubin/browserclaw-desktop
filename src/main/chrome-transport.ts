@@ -11,3 +11,4 @@ export interface ChromeTransport {
 }
 
 export const MAX_CDP_MESSAGE_BYTES = 16 * 1024 * 1024;
+export const MAX_CDP_REPLY_BYTES = 100 * 1024 * 1024;

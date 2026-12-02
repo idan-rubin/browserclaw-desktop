@@ -6,6 +6,7 @@ import {
   describeIncrease,
   extensionLabel,
   installAccessDetails,
+  menuOwnerNames,
   message,
   messageName,
 } from '../src/main/extension-access';
@@ -309,6 +310,19 @@ void test('keeps extension names on their own line in the native confirmation', 
   assert.equal(extensionLabel('Old\u202ename\nnew'), '"Old name new"');
   assert.equal(extensionLabel('a'.repeat(80)), '"' + 'a'.repeat(72) + '…"');
   assert.equal(extensionLabel(''), '""');
+});
+
+void test('names each extension in the page menu, with its ID only when another extension has the same name', () => {
+  const owners = menuOwnerNames([
+    { id: 'a'.repeat(32), name: 'Grammarly' },
+    { id: 'b'.repeat(32), name: 'Reader' },
+    { id: 'c'.repeat(32), name: 'Reader\u202e' },
+    { id: 'd'.repeat(32), name: '\n' },
+  ]);
+  assert.deepEqual(
+    [...owners.values()],
+    ['Grammarly', `Reader (${'b'.repeat(32)})`, `Reader (${'c'.repeat(32)})`, 'd'.repeat(32)],
+  );
 });
 
 void test('explains permissions with reach beyond the requested host at install and update', () => {

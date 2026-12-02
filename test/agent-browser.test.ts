@@ -15,6 +15,7 @@ interface Fixture {
   file: string;
   states: AgentBrowserState[];
   launches: { stopped: boolean; quit: () => void }[];
+  handedOver: () => number;
   failNextLaunch: (error: Error) => void;
   connection: () => { endpoint: string; token: string; authorized: Record<string, string> };
 }
@@ -28,6 +29,7 @@ async function fixture(t: TestContext, userData?: string): Promise<Fixture> {
   const upstream = await fakeChrome();
   const states: AgentBrowserState[] = [];
   const launches: Fixture['launches'] = [];
+  let handedOver = 0;
   let failure: Error | undefined;
   const launch = (): Promise<AgentChrome> => {
     if (failure !== undefined) {
@@ -44,7 +46,10 @@ async function fixture(t: TestContext, userData?: string): Promise<Fixture> {
     return Promise.resolve({
       transport: upstream.transport,
       beginPrivateSignIn: () => undefined,
-      finishPrivateSignIn: () => Promise.resolve(),
+      finishPrivateSignIn: () => {
+        handedOver++;
+        return Promise.resolve();
+      },
       exited,
       stop: () => {
         launched.stopped = true;
@@ -65,6 +70,7 @@ async function fixture(t: TestContext, userData?: string): Promise<Fixture> {
     file,
     states,
     launches,
+    handedOver: () => handedOver,
     failNextLaunch: (error) => {
       failure = error;
     },
@@ -135,8 +141,8 @@ void test('taking control stops the agent until the browser is handed back', asy
   assert.deepEqual(states, [TAKEN, OPEN, { ...OPEN, agentConnected: true }, TAKEN, OPEN]);
 });
 
-void test('keeps control with the person if new credentials cannot be published', async (t) => {
-  const { browser, file, connection } = await fixture(t);
+void test('keeps control and the signed-in page with the person if new credentials cannot be published', async (t) => {
+  const { browser, file, connection, handedOver } = await fixture(t);
   await browser.start();
   await browser.handBack();
   const old = connection();
@@ -145,6 +151,7 @@ void test('keeps control with the person if new credentials cannot be published'
   mkdirSync(file);
   await assert.rejects(browser.handBack());
   assert.deepEqual(browser.state(), TAKEN);
+  assert.equal(handedOver(), 1);
   assert.notEqual((await request(old.endpoint, '/json/version', old.authorized)).status, 200);
   rmSync(file, { recursive: true });
   await browser.handBack();

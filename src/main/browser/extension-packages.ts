@@ -97,7 +97,30 @@ async function restrictManifest(path: string): Promise<void> {
   if (changed) writePrivateFile(file, JSON.stringify(manifest));
 }
 
-export async function loadStoreExtension(browsing: Session, id: string, path: string): Promise<Extension> {
+export const WORKER_STOPPED = 'Its background service did not start. Its page features are running.';
+
+export interface LoadedExtension {
+  extension: Extension;
+  workerStarted: boolean;
+}
+
+async function startWorker(browsing: Session, extension: Extension): Promise<boolean> {
+  const until = Date.now() + 10_000;
+  for (;;) {
+    try {
+      await browsing.serviceWorkers.startWorkerForScope(`chrome-extension://${extension.id}/`);
+      return true;
+    } catch (error) {
+      if (Date.now() >= until) {
+        console.warn(`keela could not start the background service of ${extension.name}.`, error);
+        return false;
+      }
+      await delay(100);
+    }
+  }
+}
+
+export async function loadStoreExtension(browsing: Session, id: string, path: string): Promise<LoadedExtension> {
   let notify: (() => void) | undefined;
   const ready = new Promise<void>((resolve) => {
     notify = resolve;
@@ -123,20 +146,8 @@ export async function loadStoreExtension(browsing: Session, id: string, path: st
         }, 15_000);
       }),
     ]);
-    if ((loaded.manifest as { background?: { service_worker?: unknown } }).background?.service_worker !== undefined) {
-      // Registering a new worker in Chromium can finish after extension-ready.
-      const until = Date.now() + 10_000;
-      for (;;) {
-        try {
-          await browsing.serviceWorkers.startWorkerForScope(`chrome-extension://${id}/`);
-          break;
-        } catch (error) {
-          if (Date.now() >= until) throw error;
-          await delay(100);
-        }
-      }
-    }
-    return loaded;
+    const worker = (loaded.manifest as { background?: { service_worker?: unknown } }).background?.service_worker;
+    return { extension: loaded, workerStarted: worker === undefined || (await startWorker(browsing, loaded)) };
   } catch (error) {
     if (extensions.getExtension(id)?.path === path) extensions.removeExtension(id);
     throw error;
@@ -157,7 +168,6 @@ export class ExtensionPackages {
     this.staging = join(userData, 'ExtensionStaging');
   }
 
-  // An extension that cannot start is skipped and named in the result, so the others and the browser still start.
   async loadInstalled(browsing: Session): Promise<string[]> {
     await mkdir(this.installed, { recursive: true, mode: 0o700 });
     const latest = new Map<string, Found>();
@@ -173,7 +183,6 @@ export class ExtensionPackages {
           if (prior === undefined || isNewer(found.version, prior.version)) latest.set(found.id, found);
         }
       } catch (error) {
-        // An older copy kept elsewhere must not start in place of a damaged installation.
         damaged.add(entry.name);
         skip(entry.name, error);
       }
@@ -181,7 +190,8 @@ export class ExtensionPackages {
     for (const [id, { path, manifest }] of latest) {
       if (damaged.has(id)) continue;
       try {
-        await loadStoreExtension(browsing, id, path);
+        const { workerStarted } = await loadStoreExtension(browsing, id, path);
+        if (!workerStarted) skip((await displayName(path, manifest)) || id, new Error(WORKER_STOPPED));
       } catch (error) {
         skip((await displayName(path, manifest)) || id, error);
       }
@@ -198,7 +208,6 @@ export class ExtensionPackages {
     const root = join(this.installed, entry.name);
     const children = await readdir(root, { withFileTypes: true });
     const files = new Set(children.filter((child) => child.isFile()).map((child) => child.name));
-    // Older installations can place a keyed manifest directly in the folder, or one level below.
     const candidates = children.some((child) => child.name === 'manifest.json')
       ? [root]
       : children.filter((child) => child.isDirectory()).map((child) => join(root, child.name));
@@ -324,7 +333,7 @@ export class ExtensionPackages {
   }
 
   async activate(browsing: Session, id: string, home: string): Promise<Extension> {
-    const loaded = await loadStoreExtension(browsing, id, home);
+    const { extension: loaded } = await loadStoreExtension(browsing, id, home);
     try {
       await unlink(join(dirname(home), pendingName(home)));
     } catch (error) {

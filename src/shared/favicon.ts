@@ -3,6 +3,7 @@ const MIME = new Set([
   'image/jpeg',
   'image/gif',
   'image/webp',
+  'image/svg+xml',
   'image/x-icon',
   'image/vnd.microsoft.icon',
 ]);

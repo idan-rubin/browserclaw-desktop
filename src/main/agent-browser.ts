@@ -80,15 +80,10 @@ export class AgentBrowser {
     return this.change(async () => {
       const running = this.required();
       if (running.control === 'agent') return;
+      const endpoint = running.gateway.nextEndpoint();
+      writePrivateFile(this.connectionFile, JSON.stringify(endpoint));
       await running.chrome.finishPrivateSignIn();
-      try {
-        running.gateway.unlock((endpoint) => {
-          writePrivateFile(this.connectionFile, JSON.stringify(endpoint));
-        });
-      } catch (error) {
-        running.chrome.beginPrivateSignIn();
-        throw error;
-      }
+      running.gateway.unlock(endpoint);
       running.control = 'agent';
       this.announce();
     });

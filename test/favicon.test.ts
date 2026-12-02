@@ -27,25 +27,53 @@ void test('loads a page icon in the source partition and keeps the image for off
   assert.ok(isStoredIcon(stored));
 });
 
-void test('leaves external, oversized and unsupported icons out of browser UI', async () => {
+void test('tries each usable icon in turn and leaves private, oversized and unsupported ones out', async () => {
   const signal = new AbortController().signal;
   const page = 'https://site.example/';
-  const offline = {
-    fetch: () => {
-      throw new Error('Unexpected request');
+  const requested: string[] = [];
+  const replies = new Map<string, [string, number]>([
+    ['https://site.example/too-big.png', ['image/png', MAX_ICON_BYTES + 1]],
+    ['https://site.example/page.html', ['text/html', 3]],
+    ['https://cdn.example.net/icon.svg', ['image/svg+xml', 3]],
+  ]);
+  const browsing = {
+    fetch: (address: string) => {
+      requested.push(address);
+      if (address.endsWith('/moved.png')) return Promise.reject(new Error('Fixture redirect.'));
+      const [type, size] = replies.get(address) ?? ['image/png', 0];
+      const status = size === 0 ? 404 : 200;
+      return Promise.resolve(new Response(new Uint8Array(size), { status, headers: { 'content-type': type } }));
     },
   };
-  assert.equal(await pageIcon(offline, page, ['https://elsewhere.example/icon'], signal), undefined);
-  assert.equal(await pageIcon(offline, page, ['data:image/png;base64,AQID'], signal), 'data:image/png;base64,AQID');
-  for (const [mime, size] of [
-    ['text/html', 3],
-    ['image/png', MAX_ICON_BYTES + 1],
-  ] as const) {
-    const browsing = {
-      fetch: () => Promise.resolve(new Response(new Uint8Array(size), { headers: { 'content-type': mime } })),
-    };
-    assert.equal(await pageIcon(browsing, page, [page + 'icon'], signal), undefined);
-  }
+  const icons = [
+    'http://cdn.example.net/plain.png',
+    'https://192.168.0.1/icon.png',
+    'https://router.local/icon.png',
+    'https://fixture-user@site.example/icon.png',
+    'https://site.example/moved.png',
+    'https://site.example/too-big.png',
+    'https://site.example/page.html',
+    'https://cdn.example.net/icon.svg',
+  ];
+  assert.equal(await pageIcon(browsing, page, icons, signal), 'data:image/svg+xml;base64,AAAA');
+  assert.deepEqual(requested, [
+    'https://site.example/moved.png',
+    'https://site.example/too-big.png',
+    'https://site.example/page.html',
+    'https://cdn.example.net/icon.svg',
+  ]);
+  requested.length = 0;
+  assert.equal(await pageIcon(browsing, page, ['https://site.example/page.html'], signal), undefined);
+  assert.deepEqual(requested, ['https://site.example/page.html', 'https://site.example/favicon.ico']);
+  requested.length = 0;
+  const many = Array.from({ length: 6 }, (_, index) => `https://site.example/${String(index)}.png`);
+  assert.equal(await pageIcon(browsing, page, many, signal), undefined);
+  assert.equal(requested.length, 4);
+  requested.length = 0;
+  assert.equal(await pageIcon(browsing, page, many, AbortSignal.abort()), undefined);
+  assert.deepEqual(requested, []);
+  assert.equal(await pageIcon(browsing, page, ['data:image/png;base64,AQID'], signal), 'data:image/png;base64,AQID');
+  assert.equal(await pageIcon(browsing, 'file:///tmp/page.html', many, signal), undefined);
   assert.equal(isStoredIcon('https://site.example/legacy-icon'), false);
 });
 

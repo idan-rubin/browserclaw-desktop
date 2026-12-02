@@ -1,6 +1,9 @@
 import type { Session } from 'electron';
 import { isIconMime, isStoredIcon, MAX_ICON_BYTES } from '../../shared/favicon';
 
+const MAX_ATTEMPTS = 4;
+const PUBLIC_NAME = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?!local$)[a-z]{2,}$/i;
+
 // Fetch while the site is open using its partition. Restoring a tab or showing
 // a bookmark later must never make another request to the icon's publisher.
 export async function pageIcon(
@@ -10,13 +13,30 @@ export async function pageIcon(
   signal: AbortSignal,
 ): Promise<string | undefined> {
   const origin = URL.parse(page);
-  if (!origin || !['https:', 'http:'].includes(origin.protocol)) return;
-  const icon = icons.find((value) => {
-    if (isStoredIcon(value)) return true;
-    const url = URL.parse(value);
-    return url?.origin === origin.origin && url.protocol === origin.protocol && !url.username && !url.password;
-  });
-  if (icon === undefined || isStoredIcon(icon)) return icon;
+  if (!origin || !['https:', 'http:'].includes(origin.protocol)) return undefined;
+  let attempts = 0;
+  for (const icon of new Set([...icons, new URL('/favicon.ico', origin).href])) {
+    if (isStoredIcon(icon)) return icon;
+    const url = URL.parse(icon);
+    if (url === null || !fetchable(url, origin)) continue;
+    if (signal.aborted || attempts === MAX_ATTEMPTS) return undefined;
+    attempts++;
+    const fetched = await fetchIcon(browsing, url.href, signal).catch(() => undefined);
+    if (fetched !== undefined) return fetched;
+  }
+  return undefined;
+}
+
+function fetchable(icon: URL, page: URL): boolean {
+  if (icon.username !== '' || icon.password !== '') return false;
+  return icon.origin === page.origin || (icon.protocol === 'https:' && PUBLIC_NAME.test(icon.hostname));
+}
+
+async function fetchIcon(
+  browsing: Pick<Session, 'fetch'>,
+  icon: string,
+  signal: AbortSignal,
+): Promise<string | undefined> {
   const reply = await browsing.fetch(icon, {
     credentials: 'omit',
     redirect: 'error',
@@ -46,8 +66,6 @@ export async function pageIcon(
   return undefined;
 }
 
-// Fetches a page's icon one request at a time. Icons announced during a request are fetched once it ends,
-// so a page that changes its icon, or whose first request failed, still ends up with the newest one.
 export class IconRequests {
   private current: AbortController | undefined;
   private later: string[] | undefined;
@@ -73,7 +91,6 @@ export class IconRequests {
       });
   }
 
-  // The page navigated away or closed.
   cancel(): void {
     this.current?.abort();
     this.current = undefined;

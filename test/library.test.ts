@@ -129,36 +129,46 @@ void test('keeps working when the file cannot be written', (t) => {
   assert.deepEqual(library.history(), []);
 });
 
-void test('URL credentials, including legacy titles and icon metadata, stay out of browsing records', (t) => {
+void test('browsing records keep each page and drop the URL credentials, including in legacy files', (t) => {
   const file = join(folder(t), 'library.json');
   const safe = { url: 'https://example.test/public', title: 'Public' };
   const privateVisit = { url: 'https://fixture-user:fixture-secret@example.test/private', title: 'fixture-secret' };
-  const titleOnly = { url: safe.url, title: 'Opened https://fixture-user:fixture-secret@example.test/private' };
-  const iconOnly = { ...safe, favicon: 'https://fixture-user:fixture-secret@example.test/icon.png' };
+  const privatePage = { url: 'https://example.test/private', title: 'https://example.test/private' };
+  const titleOnly = {
+    url: 'https://example.test/opened',
+    title: 'Opened https://fixture-user:fixture-secret@example.test/x',
+  };
+  const iconOnly = {
+    url: 'https://example.test/icon',
+    title: 'Icon',
+    favicon: 'https://fixture-user@example.test/i.png',
+  };
+  const history = [
+    safe,
+    { url: titleOnly.url, title: 'Opened https://example.test/x' },
+    { url: iconOnly.url, title: 'Icon' },
+  ];
   writeFileSync(
     file,
-    JSON.stringify({ bookmarks: [privateVisit, safe], history: [safe, titleOnly, iconOnly], schema: 1 }),
+    JSON.stringify({ bookmarks: [privateVisit, safe, privatePage], history: [safe, titleOnly, iconOnly], schema: 1 }),
   );
   const library = new Library(file);
+  assert.deepEqual(library.bookmarks(), [privatePage, safe]);
+  assert.deepEqual(library.history(), history);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { bookmarks: [privatePage, safe], history, schema: 1 });
+  assert.ok(!readFileSync(file, 'utf8').includes('fixture-'));
+  assert.ok(library.isBookmarked(privateVisit.url));
+  assert.equal(library.toggleBookmark(privateVisit), false);
   assert.deepEqual(library.bookmarks(), [safe]);
-  assert.deepEqual(library.history(), [safe]);
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { bookmarks: [safe], history: [safe], schema: 1 });
-  for (const item of [
-    privateVisit,
-    titleOnly,
-    iconOnly,
-    { url: 'https://fixture-user@example.test/', title: 'Account' },
-  ]) {
-    library.visited(item);
-    assert.equal(library.toggleBookmark(item), false);
-  }
-  assert.deepEqual(library.history(), [safe]);
-  assert.deepEqual(library.bookmarks(), [safe]);
-  assert.equal(library.isBookmarked(privateVisit.url), false);
+  library.visited({ url: 'https://fixture-user@example.test/account', title: 'fixture-user' });
+  assert.deepEqual(library.history()[0], {
+    url: 'https://example.test/account',
+    title: 'https://example.test/account',
+  });
 });
 
 void test(
-  'an unwritable legacy file still excludes credential-bearing entries in memory',
+  'an unwritable legacy file still keeps URL credentials out of memory',
   { skip: process.platform === 'win32' || process.getuid?.() === 0 },
   (t) => {
     const dir = folder(t);
@@ -170,7 +180,9 @@ void test(
     const warn = t.mock.method(console, 'warn', () => undefined);
     chmodSync(dir, 0o500);
     try {
-      assert.deepEqual(new Library(file).bookmarks(), []);
+      assert.deepEqual(new Library(file).bookmarks(), [
+        { url: 'https://example.test/', title: 'https://example.test/' },
+      ]);
       assert.equal(warn.mock.callCount(), 1);
     } finally {
       chmodSync(dir, 0o700);

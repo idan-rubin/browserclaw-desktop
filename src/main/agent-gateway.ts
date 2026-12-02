@@ -3,14 +3,13 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
-import { MAX_CDP_MESSAGE_BYTES } from './chrome-transport';
+import { MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
 import type { ChromeSession, ChromeTransport } from './chrome-transport';
 
 const BROWSER_PATH = '/devtools/browser/keela';
 const PAGE_PATH = /^\/devtools\/page\/([\w-]+)$/;
 const MAX_DISCOVERY_BYTES = 1024 * 1024;
-// Room for one full-size reply behind another before the reader counts as stalled.
-const MAX_UNSENT_BYTES = 2 * MAX_CDP_MESSAGE_BYTES;
+const MAX_UNSENT_BYTES = 2 * MAX_CDP_REPLY_BYTES;
 
 export const USER_HAS_CONTROL = 'The person took control of the browser. Wait until they hand it back.';
 
@@ -77,12 +76,12 @@ export class AgentGateway {
     this.host = '127.0.0.1:' + String(address.port);
     this.server = server;
     this.locked = false;
-    const endpoint = this.newEndpoint();
+    const endpoint = this.nextEndpoint();
     this.authorization = Buffer.from('Bearer ' + endpoint.token);
     return endpoint;
   }
 
-  private newEndpoint(): AgentEndpoint {
+  nextEndpoint(): AgentEndpoint {
     return { endpoint: 'http://' + this.host, token: randomBytes(32).toString('hex') };
   }
 
@@ -105,10 +104,8 @@ export class AgentGateway {
     this.drop();
   }
 
-  unlock(publish: (endpoint: AgentEndpoint) => void): void {
+  unlock(endpoint: AgentEndpoint): void {
     if (!this.locked) return;
-    const endpoint = this.newEndpoint();
-    publish(endpoint);
     this.authorization = Buffer.from('Bearer ' + endpoint.token);
     this.locked = false;
   }

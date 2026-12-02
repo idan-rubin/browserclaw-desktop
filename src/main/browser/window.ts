@@ -201,7 +201,6 @@ export class KeelaWindow {
       contents.session !== session.fromPartition(SIGN_IN_PARTITION)
     )
       throw new Error(unstable);
-    // No amount of waiting finishes a load that failed.
     if (tab.failed !== undefined)
       throw new Error('The selected page did not load. Reload it or go to another page, then hand it back again.');
     const address = contents.getURL();

@@ -77,7 +77,6 @@ function described(extension: Extension): object {
   };
 }
 
-// Resolves with the installed extensions that could not start.
 export async function serveWebStore(
   browsing: Session,
   packages: ExtensionPackages,
@@ -103,7 +102,9 @@ export async function serveWebStore(
         return 'user_cancelled';
       const home = await packages.adopt(id, staged);
       const extension = await packages.activate(browsing, id, home).catch(async (error: unknown) => {
-        await packages.discard(home);
+        await packages.discard(home).catch((discarding: unknown) => {
+          console.warn('keela could not clear an extension that failed to install.', discarding);
+        });
         throw error;
       });
       if (!frame.isDestroyed()) frame.send('chrome.management.onInstalled', described(extension));

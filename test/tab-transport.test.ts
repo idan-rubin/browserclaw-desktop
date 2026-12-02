@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MAX_CDP_MESSAGE_BYTES } from '../src/main/chrome-transport';
+import { MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from '../src/main/chrome-transport';
 import type { ChromeSession } from '../src/main/chrome-transport';
 import { TabTransport } from '../src/main/tab-transport';
 import type { PageGuard } from '../src/main/tab-transport';
@@ -516,10 +516,21 @@ void test('closing a queued-only page client releases its byte budget for the ot
   assert.equal(ran('Page.enable').length, 129);
 });
 
+void test('delivers results larger than an agent command may be, such as a full-page screenshot', async () => {
+  const { transport, replies, emit } = chrome();
+  const agent = await client(transport, 'TAB1');
+  const screenshot = 'a'.repeat(MAX_CDP_MESSAGE_BYTES + 1024);
+  replies.set('Page.captureScreenshot', () => ({ data: screenshot }));
+  assert.equal(((await agent.call('Page.captureScreenshot')).result as Message).data, screenshot);
+  emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: screenshot }] }, 'S1');
+  assert.equal(agent.ended(), false);
+  assert.equal(agent.events('Runtime.consoleAPICalled').length, 1);
+});
+
 void test('fails only the command whose result is too large to send', async () => {
   const { transport, replies } = chrome();
   const agent = await client(transport, 'TAB1');
-  replies.set('Page.captureScreenshot', () => ({ data: 'a'.repeat(MAX_CDP_MESSAGE_BYTES) }));
+  replies.set('Page.captureScreenshot', () => ({ data: 'a'.repeat(MAX_CDP_REPLY_BYTES) }));
   assert.deepEqual((await agent.call('Page.captureScreenshot')).error, {
     code: -32000,
     message: 'The reply is too large.',
@@ -567,7 +578,7 @@ void test('disconnects only the receiving client when a browser event exceeds it
   const { transport, emit } = chrome();
   const agent = await client(transport, 'TAB1');
   const other = await client(transport, 'TAB2');
-  emit('Page.loadEventFired', { notice: 'a'.repeat(MAX_CDP_MESSAGE_BYTES) }, 'S1');
+  emit('Page.loadEventFired', { notice: 'a'.repeat(MAX_CDP_REPLY_BYTES) }, 'S1');
   assert.equal(agent.ended(), true);
   assert.equal(other.ended(), false);
   assert.equal((await other.call('Page.enable')).error, undefined);

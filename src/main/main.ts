@@ -12,7 +12,7 @@ import { localFilesAreIsolated } from './browser/local-files';
 import { Library } from './library';
 import { Permissions } from './permissions';
 import { SessionStore } from './session-store';
-import { startChoice, unstartedPrompt } from './unstarted-extensions';
+import { startChoice, unloadedPrompt, unstartedPrompt } from './unstarted-extensions';
 
 if (process.env.BROWSERCLAW_KEELA_TEST === '1') {
   const dir = process.env.BROWSERCLAW_KEELA_USER_DATA;
@@ -68,30 +68,17 @@ if (!app.requestSingleInstanceLock()) {
       new SessionStore(join(userData, 'session.json')),
       app.isPackaged || (await localFilesAreIsolated(process.execPath).catch(() => false)),
     );
-    try {
-      const unstarted = await browser.start();
-      if (unstarted.length > 0) {
-        const choice = startChoice((await dialog.showMessageBox(unstartedPrompt(unstarted))).response);
-        if (choice !== 'open') {
-          if (choice === 'restart') app.relaunch();
-          if (choice === 'show-folder') desktop.showItemInFolder(join(userData, 'Extensions'));
-          app.quit();
-          return;
-        }
+    const prompt = await browser
+      .start()
+      .then((unstarted) => (unstarted.length > 0 ? unstartedPrompt(unstarted) : undefined), unloadedPrompt);
+    if (prompt !== undefined) {
+      const choice = startChoice((await dialog.showMessageBox(prompt)).response);
+      if (choice !== 'open') {
+        if (choice === 'restart') app.relaunch();
+        if (choice === 'show-folder') desktop.showItemInFolder(join(userData, 'Extensions'));
+        app.quit();
+        return;
       }
-    } catch (error) {
-      const { response } = await dialog.showMessageBox({
-        type: 'error',
-        message: 'keela could not load your installed extensions.',
-        detail: `Your saved tabs will reopen after your extensions load.\n\n${error instanceof Error ? error.message : String(error)}`,
-        buttons: ['Quit', 'Restart', 'Show Extensions Folder and Quit'],
-        defaultId: 0,
-        cancelId: 0,
-      });
-      if (response === 1) app.relaunch();
-      if (response === 2) desktop.showItemInFolder(join(userData, 'Extensions'));
-      app.quit();
-      return;
     }
     app.on('before-quit', () => {
       browser.freeze();

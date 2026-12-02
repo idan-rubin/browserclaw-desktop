@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Session } from 'electron';
-import { ExtensionPackages } from '../src/main/browser/extension-packages';
+import { ExtensionPackages, WORKER_STOPPED } from '../src/main/browser/extension-packages';
 import { ExtensionUpdates } from '../src/main/browser/extension-updates';
 
 void test('startup awaits the latest installed extension and its worker, and reports a damaged installation', async () => {
@@ -75,7 +75,6 @@ void test('startup awaits the latest installed extension and its worker, and rep
     await new ExtensionPackages(root).loadInstalled(session);
     assert.deepEqual(sources, [join(location, '1.10_0'), join(location, '1.10_0')]);
     assert.deepEqual((await readdir(location)).sort(), ['1.10_0', '1.2_0']);
-    // A damaged installation is reported and skipped. Its older version does not start in its place.
     for (const damage of ['{}', '{']) {
       await writeFile(join(location, '1.10_0', 'manifest.json'), damage);
       assert.deepEqual(await packages.loadInstalled(session), [`${id}: Its saved manifest could not be read.`]);
@@ -89,6 +88,60 @@ void test('startup awaits the latest installed extension and its worker, and rep
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+void test('an extension whose background service does not start stays loaded and is reported', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'keela-extension-worker-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const packages = new ExtensionPackages(root);
+  const key = Buffer.from('background service fixture');
+  const id = createHash('sha256')
+    .update(key)
+    .digest('hex')
+    .slice(0, 32)
+    .replace(/[a-f0-9]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
+  const manifest = {
+    key: key.toString('base64'),
+    name: 'Reader',
+    version: '1',
+    background: { service_worker: 'a.js' },
+  };
+  const path = join(packages.installed, id, '1_0');
+  await mkdir(path, { recursive: true });
+  await writeFile(join(path, 'manifest.json'), JSON.stringify(manifest));
+  const reader = { id, name: 'Reader', path, manifest };
+  const removed: string[] = [];
+  const extensions = new EventEmitter();
+  const session = {
+    extensions: Object.assign(extensions, {
+      getExtension: () => reader,
+      removeExtension: (removedId: string) => removed.push(removedId),
+      loadExtension: () => {
+        queueMicrotask(() => {
+          extensions.emit('extension-ready', {}, reader);
+        });
+        return Promise.resolve(reader);
+      },
+    }),
+    serviceWorkers: { startWorkerForScope: () => Promise.reject(new Error('Fixture worker error.')) },
+  } as unknown as Session;
+  const warn = t.mock.method(console, 'warn', () => undefined);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const loading = packages.loadInstalled(session);
+  const settled = loading.then(
+    () => true,
+    () => true,
+  );
+  const nextTurn = (): Promise<boolean> =>
+    new Promise((resolve) => {
+      setImmediate(() => {
+        resolve(false);
+      });
+    });
+  while (!(await Promise.race([settled, nextTurn()]))) t.mock.timers.tick(100);
+  assert.deepEqual(await loading, [`Reader: ${WORKER_STOPPED}`]);
+  assert.deepEqual(removed, []);
+  assert.equal(warn.mock.callCount(), 1);
 });
 
 void test('an extension that cannot start is named and does not keep the others from starting', async () => {
@@ -127,7 +180,6 @@ void test('an extension that cannot start is named and does not keep the others 
   try {
     await install(join(broken.id, '1_0'), { key: broken.key, version: '1', name: 'Ad Shield' });
     await install(join(working.id, '1_0'), { key: working.key, version: '1', name: 'Reader' });
-    // The current installation of this extension is damaged, and an older copy remains from before.
     await install(join(legacy.id, '2_0'), { key: working.key, version: '2' });
     await install(join('older', '1'), { key: legacy.key, version: '1' });
     await writeFile(join(packages.installed, 'a'.repeat(32)), 'not a folder');
@@ -153,6 +205,7 @@ void test('an update that fails to load restores the previously installed versio
   const root = await mkdtemp(join(tmpdir(), 'keela-extension-rollback-'));
   const packages = new ExtensionPackages(root);
   const current = { id, path: join(packages.installed, id, '1_0'), version: '1', manifest: { version: '1' } };
+  let reloads = true;
   const staged = { id, path: join(root, 'staging', '2_0'), name: 'Reader', manifest: { version: '2' } };
   let loaded: typeof current | undefined = current;
   const events = new EventEmitter();
@@ -162,7 +215,7 @@ void test('an update that fails to load restores the previously installed versio
       loaded = undefined;
     },
     loadExtension: (path: string) => {
-      if (path !== current.path) return Promise.reject(new Error('Fixture load error.'));
+      if (path !== current.path || !reloads) return Promise.reject(new Error('Fixture load error.'));
       loaded = current;
       queueMicrotask(() => {
         events.emit('extension-ready', {}, current);
@@ -187,9 +240,18 @@ void test('an update that fails to load restores the previously installed versio
     assert.deepEqual(await readdir(join(packages.installed, id)), ['1_0']);
     await mkdir(staged.path, { recursive: true });
     await writeFile(join(staged.path, 'manifest.json'), JSON.stringify(staged.manifest));
+    const warn = t.mock.method(console, 'warn', () => undefined);
     t.mock.method(packages, 'discard', () => Promise.reject(new Error('Fixture filesystem error.')));
-    await assert.rejects(updates.update(id), /Fixture filesystem error/);
+    await assert.rejects(updates.update(id), { message: 'Fixture load error.' });
     assert.equal(loaded, current);
+    assert.equal(warn.mock.callCount(), 1);
+    reloads = false;
+    await mkdir(staged.path, { recursive: true });
+    await writeFile(join(staged.path, 'manifest.json'), JSON.stringify(staged.manifest));
+    await assert.rejects(updates.update(id), {
+      message: 'Fixture load error. The installed version could not be loaded again. Restart keela to load it.',
+    });
+    assert.equal(loaded, undefined);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

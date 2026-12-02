@@ -9,7 +9,13 @@ import type {
   WebFrameMain,
 } from 'electron';
 import { ElectronChromeExtensions } from 'electron-chrome-extensions';
-import { describeIncrease, extensionLabel, installAccessDetails } from '../extension-access';
+import {
+  describeIncrease,
+  extensionLabel,
+  extensionName,
+  installAccessDetails,
+  menuOwnerNames,
+} from '../extension-access';
 import { EXTENSION_ID, ExtensionPackages } from './extension-packages';
 import { protectMenuRendering } from './extension-menus';
 import type { Staged } from './extension-packages';
@@ -162,13 +168,12 @@ export class Extensions {
 
   menuItems(contents: WebContents, params: ContextMenuParams): Electron.MenuItem[] {
     const items = this.api.getContextMenuItems(contents, params);
+    const owners = menuOwnerNames(this.loaded.values());
     return items.filter((item) => {
       const grouped = item.id.startsWith('group');
-      const owner = grouped ? item.id.slice('group'.length) : item.id.split('/')[0];
-      const extension = this.loaded.get(owner ?? '');
-      if (extension === undefined) return false;
-      const identity = `${extensionLabel(extension.name)} (${extension.id})`;
-      item.label = grouped ? identity : `${identity} — ${extensionLabel(item.label)}`;
+      const owner = owners.get((grouped ? item.id.slice('group'.length) : item.id.split('/')[0]) ?? '');
+      if (owner === undefined) return false;
+      item.label = grouped ? owner : `${owner} — ${extensionName(item.label)}`;
       return true;
     });
   }

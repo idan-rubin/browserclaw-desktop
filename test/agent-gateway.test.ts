@@ -31,11 +31,8 @@ async function fixture(t: TestContext): Promise<Fixture> {
 }
 
 function restore(gateway: AgentGateway): AgentEndpoint {
-  let fresh: AgentEndpoint | undefined;
-  gateway.unlock((credentials) => {
-    fresh = credentials;
-  });
-  assert.ok(fresh);
+  const fresh = gateway.nextEndpoint();
+  gateway.unlock(fresh);
   return fresh;
 }
 
@@ -203,7 +200,7 @@ void test('a socket requires the token, a supported path and a valid handshake',
 
 void test('taking control drops every session and handback grants only the newly published token', async (t) => {
   const { chrome, gateway, endpoint, token, authorized } = await fixture(t);
-  gateway.unlock(() => assert.fail('Already handed back.'));
+  gateway.unlock(gateway.nextEndpoint());
   const clients = await Promise.all([
     connect(endpoint, BROWSER_PATH, token),
     connect(endpoint, '/devtools/page/PAGE1', token),
@@ -221,11 +218,9 @@ void test('taking control drops every session and handback grants only the newly
   await refusedSocket.closed;
   assert.equal((await request(endpoint, '/json/version', {})).status, 403);
 
-  assert.throws(() => {
-    gateway.unlock(() => {
-      throw new Error('File unavailable.');
-    });
-  }, /File unavailable/);
+  const unpublished = gateway.nextEndpoint();
+  const early = { authorization: 'Bearer ' + unpublished.token };
+  assert.equal((await request(endpoint, '/json/version', early)).status, 403);
   assert.notEqual((await request(endpoint, '/json/version', authorized)).status, 200);
   const fresh = restore(gateway);
   assert.equal(fresh.endpoint, endpoint);

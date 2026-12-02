@@ -1,5 +1,5 @@
 import { isAgentAddress } from '../shared/address';
-import { MAX_CDP_MESSAGE_BYTES } from './chrome-transport';
+import { MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
 import type { ChromeSession, ChromeTransport } from './chrome-transport';
 
 type Message = Record<string, unknown>;
@@ -103,7 +103,6 @@ const BROWSER_TARGET = {
 const MAX_BROWSER_SESSIONS = 8;
 const MAX_CLIENT_DEBUGGERS = 128;
 const MAX_DEBUGGERS = 256;
-// A client starts every open tab at once, so commands past the running limits wait their turn.
 const MAX_CLIENT_COMMANDS = 64;
 const MAX_COMMANDS = 128;
 const MAX_WAITING_COMMANDS = 1024;
@@ -235,13 +234,13 @@ function networkDetails(value: unknown): unknown {
 
 function encodeMessage(message: Message): string {
   // Check while walking the reply to avoid constructing an arbitrarily large JSON string.
-  let remaining = MAX_CDP_MESSAGE_BYTES;
+  let remaining = MAX_CDP_REPLY_BYTES;
   const json = JSON.stringify(message, (key: string, value: unknown) => {
     remaining -= key.length + (typeof value === 'string' ? value.length : 1) + 1;
     if (remaining < 0) throw new Error('Chrome message is too large.');
     return value;
   });
-  if (Buffer.byteLength(json) > MAX_CDP_MESSAGE_BYTES) throw new Error('Chrome message is too large.');
+  if (Buffer.byteLength(json) > MAX_CDP_REPLY_BYTES) throw new Error('Chrome message is too large.');
   return json;
 }
 
@@ -269,7 +268,6 @@ const EDIT_KEYS: Record<string, number> = {
   PageUp: 33,
   PageDown: 34,
 };
-// US layout. Each symbol key is listed with its shifted character.
 const SYMBOL_KEYS = new Map<string, number>([
   ...')!@#$%^&*('.split('').map((key, digit) => [key, 48 + digit] as const),
   ...Object.entries({
@@ -286,7 +284,6 @@ const SYMBOL_KEYS = new Map<string, number>([
     '\'"': 222,
   }).flatMap(([keys, code]) => keys.split('').map((key) => [key, code] as const)),
 ]);
-// These describe the physical key and the characters it types. None can supply a native edit command.
 const KEY_DETAILS: Record<string, (value: unknown) => boolean> = {
   code: (value) => typeof value === 'string' && /^[A-Za-z0-9]{1,32}$/.test(value),
   location: (value) => value === 0 || value === 1 || value === 2 || value === 3,
@@ -357,7 +354,6 @@ export class TabTransport implements ChromeTransport {
   private readonly decisions = new Map<string, Decision>();
   private inFlight = 0;
   private inFlightBytes = 0;
-  // Chromium never answers a command once its session has gone. Each entry abandons one such command.
   private readonly unanswered = new Map<string, Set<() => void>>();
   private sequence = 0;
   private failure: Error | undefined;
@@ -577,7 +573,6 @@ export class TabTransport implements ChromeTransport {
     try {
       client.message(encodeMessage(message));
     } catch {
-      // A result that is too large fails its own command. An event the client cannot receive ends it.
       if (oversized === undefined) this.end(client);
       else this.send(client, oversized);
     }
@@ -775,7 +770,6 @@ export class TabTransport implements ChromeTransport {
       try {
         this.trackNative(child, owner.client, parent);
       } catch {
-        // A page with more frames than the client may debug keeps working without the extra ones.
         this.detachNative(child, parent);
         return undefined;
       }
@@ -799,7 +793,7 @@ export class TabTransport implements ChromeTransport {
     } else if (method === 'Target.receivedMessageFromTarget') {
       const childOwner = this.owners.get(child);
       if (childOwner?.parent !== parent || typeof params.message !== 'string') return undefined;
-      if (params.message.length > MAX_CDP_MESSAGE_BYTES) throw new Error('Chrome message is too large.');
+      if (params.message.length > MAX_CDP_REPLY_BYTES) throw new Error('Chrome message is too large.');
       const inner = JSON.parse(params.message) as Message;
       if (typeof inner.method === 'string') {
         const details = this.eventDetails(child, childOwner, inner.method, inner.params);
@@ -850,7 +844,6 @@ export class TabTransport implements ChromeTransport {
       const awaiting = this.awaiting(client, session);
       let answered = false;
       const reply = (answer: Message): void => {
-        // Chromium can still answer after the session's commands were abandoned.
         if (answered) return;
         answered = true;
         awaiting?.delete(abandon);
