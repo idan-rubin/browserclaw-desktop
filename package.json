@@ -26,7 +26,7 @@
     "test:codex": "tsx test/codex-e2e.ts",
     "test:agent": "tsx test/agent-e2e.ts",
     "dist:mac": "electron-builder --mac --publish never --config electron-builder.adhoc.yml",
-    "dist:mac:release": "electron-builder --mac --publish never -c.forceCodeSigning=true",
+    "dist:mac:release": "npm run build && electron-builder --mac --publish never -c.forceCodeSigning=true -c.extraMetadata.updateChannel=release && tsx scripts/verify-mac-build.ts release/mac-arm64/browserclaw.app",
     "dist:dir": "electron-builder --dir --publish never --config electron-builder.adhoc.yml",
     "dist:test": "electron-builder --dir --publish never --config electron-builder.test.yml"
   },

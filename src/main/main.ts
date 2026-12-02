@@ -1,4 +1,5 @@
 import { app, autoUpdater, dialog, Menu } from 'electron';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { registerAgentBrowser } from './agent-browser-ipc';
@@ -93,38 +94,37 @@ if (!app.requestSingleInstanceLock()) {
         app.exit(0);
       });
     });
-    if (app.isPackaged && process.platform === 'darwin' && process.env.BROWSERCLAW_TEST !== '1') {
-      startUpdates(autoUpdater, {
-        platform: process.platform,
-        arch: process.arch,
-        version: app.getVersion(),
-        restart: async () => {
-          const { response } = await dialog.showMessageBox({
-            type: 'info',
-            message: `A new version of ${APP_NAME} is ready`,
-            detail:
-              'Restart to finish updating. Your windows and tabs reopen. If you choose Later, it updates the next time you open it.',
-            buttons: ['Restart', 'Later'],
-            defaultId: 0,
-            cancelId: 1,
-          });
-          return response === 0;
-        },
-        beforeRestart: () => {
-          browser.freeze();
-        },
-      });
-    }
 
-    let started = false;
-    void browser.extensions.start().then(() => {
-      started = true;
-      if (!browser.restore() && waiting.length === 0) browser.open();
-      for (const link of waiting.splice(0)) browser.openLink(link);
+    await browser.extensions.start();
+    if (!browser.restore() && waiting.length === 0) browser.open();
+    for (const link of waiting.splice(0)) browser.openLink(link);
+    app.on('activate', () => {
+      if (browser.count() === 0) browser.open();
     });
 
-    app.on('activate', () => {
-      if (started && browser.count() === 0) browser.open();
+    if (!app.isPackaged || process.platform !== 'darwin' || process.env.BROWSERCLAW_TEST === '1') return;
+    const packageFile = join(app.getAppPath(), 'package.json');
+    const manifest = JSON.parse(readFileSync(packageFile, 'utf8')) as Record<string, unknown>;
+    if (manifest.updateChannel !== 'release') return;
+    startUpdates(autoUpdater, {
+      platform: process.platform,
+      arch: process.arch,
+      version: app.getVersion(),
+      restart: async () => {
+        const { response } = await dialog.showMessageBox({
+          type: 'info',
+          message: `A new version of ${APP_NAME} is ready`,
+          detail:
+            'Your personal web and local-file tabs will reopen. Restarting ends active agent sessions and page sharing. Choose Later to update the next time you open the app.',
+          buttons: ['Restart', 'Later'],
+          defaultId: 0,
+          cancelId: 1,
+        });
+        return response === 0;
+      },
+      beforeRestart: () => {
+        browser.freeze();
+      },
     });
   });
 }

@@ -28,14 +28,14 @@ The app is built on Electron, so the browser inside the app is Chromium. Agents 
 Early. What works today:
 
 - **Browse.** Tabs you can drag into a new order, an address bar that also searches, back, forward and reload, find in page, bookmarks, history, reopening a closed tab, zoom, full screen, downloads to your Downloads folder, and the File, Edit, View, History, Bookmarks, Tab and Window menus with their usual shortcuts.
-- **Pick up where you left off.** browserclaw reopens your windows and tabs after a restart. A tab loads again when you switch to it.
+- **Pick up where you left off.** After a restart, browserclaw restores saved web and local-file tabs in your personal windows. A tab loads again when you switch to it. Finish any work in the agent window before restarting. Restarting closes that window, disconnects Codex and stops page sharing.
 - **Extensions.** Install extensions from the Chrome Web Store. browserclaw downloads the extension, tells you which sites and browser features it asks for, and adds it only if you agree. Its button goes in the toolbar, and the **Extensions** menu lists it, where you can open its options or remove it. Updates install on their own unless they ask for more than the version you have. Those wait under **Update…** in that menu, where browserclaw tells you what the new version adds.
 - **Site permissions.** When a site wants your camera, microphone, location or to send notifications, browserclaw asks you and remembers the answer for that site.
 - **Links from other apps.** browserclaw opens links and HTML files that other apps send it, and the packaged app offers **Make browserclaw the Default Browser…** in its app menu.
 - **Agents that act.** Codex attaches through the browserclaw library to the app's agent window, so it can click and type as well as read. A tab that a page opens there stays blank until the library has checked its address against the agent's navigation rules, and a refused address is never requested.
 - **Take control and resume.** Disconnect Codex while you use the agent window. When you hand it back, Codex makes a new connection and reads the page you left open.
 - **Read a shared page.** Share one page you are signed in to in browserclaw with a local Codex CLI session. browserclaw loads it out of sight each time Codex asks and returns its title and visible text. Codex uses its own model access, and browserclaw asks for no API key.
-- **Updates.** The released app checks for a new release when it opens and every four hours, downloads it in the background and asks to restart. If you choose **Later**, it updates the next time you open it.
+- **Updates.** Official macOS releases check for updates at startup and every four hours until an update is ready to install. Once it downloads, choose **Restart** to install it now or **Later** to keep working and install it the next time you open the app.
 
 Not built yet:
 
@@ -43,7 +43,7 @@ Not built yet:
 - **Every extension.** Electron lacks some of the extension features Chrome has, so an extension that depends on them can fail. Installed extensions run in personal browsing windows. Manifest V3 extensions can use Chromium’s scripting API. The legacy `tabs.insertCSS` API is disabled because the extension bridge cannot bind it to the authorized document. Cookie access requires a host grant that covers every port on that host.
 - **Location on a packaged Mac build.** browserclaw asks per site and passes an allowed request to macOS. Getting a position back has not been checked on a packaged build.
 - **More agents.** Claude Code and Cursor.
-- **Releases.** Auto-update, Intel Macs and Windows.
+- **Releases.** Intel Macs and Windows.
 
 ## Try it
 
@@ -146,7 +146,7 @@ APPLE_API_KEY_ID=XXXXXXXXXX
 APPLE_API_ISSUER=00000000-0000-0000-0000-000000000000
 ```
 
-To release a version, set `version` in `package.json`, run `dist:mac:release`, and publish a GitHub release tagged `v<version>` with both the dmg and the zip attached. The released app finds updates through [update.electronjs.org](https://github.com/electron/update.electronjs.org), which reads this repository's releases and serves the zip. Builds signed ad hoc cannot install updates.
+To release a version, set `version` in `package.json` and run `npm run dist:mac:release`. The command builds the app before packaging it. Publish a GitHub release tagged `v<version>` with both the DMG and the ZIP attached. Official releases download the ZIP through [update.electronjs.org](https://github.com/electron/update.electronjs.org).
 
 All packaged builds disable Electron’s Node.js mode and ignore `NODE_OPTIONS`. The Node inspector is disabled in `dist:mac`, `dist:dir` and `dist:mac:release`. Only `dist:test` enables it. CI keeps its `release/e2e/mac-arm64/browserclaw.app` out of user downloads.
 

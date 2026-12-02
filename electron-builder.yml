@@ -41,6 +41,7 @@ mac:
       role: Viewer
       rank: Alternate
   extendInfo:
+    ElectronSquirrelPreventDowngrades: true
     NSCameraUsageDescription: A website you opened in browserclaw wants to use the camera.
     NSMicrophoneUsageDescription: A website you opened in browserclaw wants to use the microphone.
     NSLocationUsageDescription: A website you opened in browserclaw wants to know your location.
