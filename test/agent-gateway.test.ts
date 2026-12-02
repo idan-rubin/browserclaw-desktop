@@ -135,16 +135,42 @@ void test('discovery reports a gateway error when Chrome cannot answer', async (
 
 void test('discovery refuses malformed target lists and oversized replies', async (t) => {
   const { chrome, endpoint, authorized } = await fixture(t);
-  for (const reply of [
-    {},
-    { targetInfos: [null] },
-    { targetInfos: [{ type: 'page' }] },
-    { targetInfos: [{ targetId: 'PAGE1', title: 't'.repeat(1024 * 1024) }] },
-  ]) {
+  for (const reply of [{}, { targetInfos: [null] }, { targetInfos: [{ type: 'page' }] }]) {
     const query = t.mock.method(chrome.transport, 'query', () => Promise.resolve(reply));
     assert.equal((await request(endpoint, '/json/list', authorized)).status, 502);
     query.mock.restore();
   }
+  t.mock.method(chrome.transport, 'query', () => Promise.resolve({ product: 't'.repeat(1024 * 1024) }));
+  assert.equal((await request(endpoint, '/json/version', authorized)).status, 502);
+});
+
+void test('discovery bounds each page title and preserves complete URLs for healthy tabs', async (t) => {
+  const { chrome, endpoint, authorized } = await fixture(t);
+  const pages = [
+    { targetId: 'A', url: 'https://example.org', title: 'large'.repeat(1000) },
+    { targetId: 'B', url: 'https://example.org/' + 'x'.repeat(16_384) },
+    { targetId: 'C', url: 'https://example.org/next', title: 'Next' },
+  ];
+  t.mock.method(chrome.transport, 'query', () => Promise.resolve({ targetInfos: pages }));
+  const { status, body } = await request(endpoint, '/json/list', authorized);
+  assert.equal(status, 200);
+  const found = JSON.parse(body) as { id: string; title: string; url: string }[];
+  assert.deepEqual(
+    found.map((target) => target.id),
+    ['A', 'C'],
+  );
+  assert.equal(found[0]?.title.length, 512);
+  assert.equal(found[1]?.url, 'https://example.org/next');
+  pages.push(
+    ...Array.from({ length: 75 }, (_, i) => ({
+      targetId: String(i),
+      url: 'https://example.org/' + 'x'.repeat(16_000),
+    })),
+  );
+  const crowded = await request(endpoint, '/json/list', authorized);
+  assert.equal(crowded.status, 200);
+  assert.ok(Buffer.byteLength(crowded.body) <= 1024 * 1024);
+  assert.ok((JSON.parse(crowded.body) as unknown[]).length > 2);
 });
 
 void test('a target that closed before attachment returns a gateway error', async (t) => {

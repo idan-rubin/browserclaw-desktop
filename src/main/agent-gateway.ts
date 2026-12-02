@@ -5,7 +5,7 @@ import type { Server } from 'node:https';
 import type { Duplex } from 'node:stream';
 import { generate } from 'selfsigned';
 import { WebSocket, WebSocketServer } from 'ws';
-import { MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
+import { discoveryTarget, MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
 import type { ChromeSession, ChromeTransport } from './chrome-transport';
 
 const BROWSER_PATH = '/devtools/browser/browserclaw';
@@ -199,16 +199,23 @@ export class AgentGateway {
   private async targets(): Promise<Record<string, unknown>[]> {
     const { targetInfos } = await this.chrome.query('Target.getTargets');
     if (!Array.isArray(targetInfos)) throw new Error('Chrome did not return its targets.');
-    return targetInfos.map((target: unknown) => {
+    let remaining = MAX_DISCOVERY_BYTES - 2;
+    return targetInfos.flatMap((target: unknown) => {
       if (!isRecord(target) || typeof target.targetId !== 'string')
         throw new Error('Chrome returned an invalid target.');
-      return {
+      const summary = discoveryTarget(target);
+      if (summary === undefined) return [];
+      const item = {
         id: target.targetId,
         type: target.type,
-        title: target.title,
+        title: summary.title,
         url: target.url,
         webSocketDebuggerUrl: 'wss://' + this.host + '/devtools/page/' + target.targetId,
       };
+      const bytes = Buffer.byteLength(JSON.stringify(item)) + 1;
+      if (bytes > remaining) return [];
+      remaining -= bytes;
+      return [item];
     });
   }
 

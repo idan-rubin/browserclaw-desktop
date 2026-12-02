@@ -243,7 +243,19 @@ void test('recovers an initial native attach failure before reporting existing t
   assert.deepEqual(agent.messages.slice(0, 2), agent.events('Target.attachedToTarget'));
 });
 
-void test('reports persistent native attach failure for an existing tab and preserves other sessions', async () => {
+void test('reports a debugger error when no existing tab can attach', async () => {
+  const { transport, replies } = chrome();
+  const agent = await client(transport);
+  replies.set('Target.attachToTarget', () => {
+    throw new Error('Debugger unavailable');
+  });
+  assert.deepEqual((await agent.call('Target.setAutoAttach', { autoAttach: true, flatten: true })).error, {
+    code: -32000,
+    message: 'Debugger unavailable',
+  });
+});
+
+void test('keeps initial attachment usable while an existing tab is unavailable', async () => {
   const { transport, replies, ran } = chrome();
   const agent = await client(transport);
   replies.set('Target.attachToTarget', (params) => {
@@ -251,10 +263,8 @@ void test('reports persistent native attach failure for an existing tab and pres
     return { sessionId: 'first' };
   });
   const enabled = { autoAttach: true, flatten: true };
-  assert.deepEqual((await agent.call('Target.setAutoAttach', enabled)).error, {
-    code: -32000,
-    message: 'Debugger unavailable',
-  });
+  assert.deepEqual((await agent.call('Target.setAutoAttach', enabled)).result, {});
+  assert.equal((await agent.call('Page.enable', {}, 'first')).error, undefined);
   assert.deepEqual(attached(agent), ['first']);
   assert.equal(ran('Target.attachToTarget').length, 3);
   replies.delete('Target.attachToTarget');
@@ -537,6 +547,16 @@ void test('delivers results larger than a command may be and ends only what exce
   emit('Target.attachedToTarget', frameSession('CHILD'), 'S2');
   emit('Target.receivedMessageFromTarget', { sessionId: 'CHILD', message: '{' }, 'S2');
   assert.equal(other.ended(), true);
+});
+
+void test('an oversized event detaches its tab and leaves other tabs connected', async () => {
+  const { transport, emit } = chrome();
+  const agent = await client(transport);
+  await agent.call('Target.setAutoAttach', { autoAttach: true, flatten: true });
+  emit('Runtime.consoleAPICalled', { message: 'x'.repeat(MAX_CDP_REPLY_BYTES) }, 'S1');
+  assert.equal(agent.ended(), false);
+  assert.deepEqual(agent.events('Target.detachedFromTarget')[0]?.params, { sessionId: 'S1', targetId: 'TAB1' });
+  assert.equal((await agent.call('Runtime.enable', {}, 'S2')).error, undefined);
 });
 
 void test('answers the commands Chrome abandons when a session closes', async () => {

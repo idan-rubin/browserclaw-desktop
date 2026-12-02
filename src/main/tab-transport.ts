@@ -1,5 +1,5 @@
 import { isAgentAddress } from '../shared/address';
-import { MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
+import { discoveryTarget, MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
 import type { ChromeSession, ChromeTransport } from './chrome-transport';
 
 type Message = Record<string, unknown>;
@@ -391,8 +391,15 @@ export class TabTransport implements ChromeTransport {
       try {
         this.event(method, params, sessionId);
       } catch {
-        const client = this.owners.get(sessionId)?.client;
-        if (client !== undefined) this.end(client);
+        const owner = this.owners.get(sessionId);
+        if (owner !== undefined) {
+          const tab = this.tabSessions.get(owner.tab);
+          if (tab?.browser === undefined) this.end(owner.client);
+          else {
+            this.detach(owner.tab);
+            this.emit(tab.browser, 'Target.detachedFromTarget', { sessionId: owner.tab, targetId: tab.targetId });
+          }
+        }
       }
     });
     tabs.onOpened((targetId, openedByPage) => {
@@ -572,16 +579,17 @@ export class TabTransport implements ChromeTransport {
     const infos = record(reply) && Array.isArray(reply.targetInfos) ? reply.targetInfos : [];
     const known = new Map<string, Message>();
     for (const info of infos) if (record(info) && typeof info.targetId === 'string') known.set(info.targetId, info);
-    return this.tabs.list().flatMap((targetId) => {
-      const info = known.get(targetId);
-      return info === undefined ? [] : [info];
-    });
+    return this.tabs
+      .list()
+      .map((targetId) => discoveryTarget(known.get(targetId)))
+      .filter((info) => info !== undefined);
   }
 
   private async targetInfo(targetId: string): Promise<Message> {
     const reply = await this.link.send('Target.getTargetInfo', { targetId });
-    if (!record(reply) || !record(reply.targetInfo)) throw new Error('Chrome did not describe the tab.');
-    return reply.targetInfo;
+    const info = record(reply) && record(reply.targetInfo) ? discoveryTarget(reply.targetInfo) : undefined;
+    if (info === undefined) throw new Error('Chrome did not describe the tab.');
+    return info;
   }
 
   private end(client: Client): void {
@@ -658,7 +666,10 @@ export class TabTransport implements ChromeTransport {
         !this.tabs.list().includes(targetId)
       )
         return;
-      if (!retry || error instanceof ProtocolError) throw error;
+      if (!retry || error instanceof ProtocolError) {
+        if (browser.pausesNewTabs && this.popups.has(targetId)) this.tabs.close(targetId);
+        throw error;
+      }
       await this.attachExisting(browser, targetId, false);
     }
   }
@@ -794,8 +805,8 @@ export class TabTransport implements ChromeTransport {
     if (owner === undefined) return;
     const { client } = owner;
     const details = this.eventDetails(sessionId, owner, method, params);
-    if (details !== undefined)
-      this.send(client, { method, params: details, ...(sessionId === client.root ? {} : { sessionId }) });
+    if (details !== undefined && this.clients.has(client))
+      client.message(encodeMessage({ method, params: details, ...(sessionId === client.root ? {} : { sessionId }) }));
   }
 
   private eventDetails(parent: string, owner: SessionOwner, method: string, params: unknown): unknown {
@@ -1072,7 +1083,12 @@ export class TabTransport implements ChromeTransport {
         browser.autoAttach = params.autoAttach === true;
         browser.pausesNewTabs = browser.autoAttach && params.waitForDebuggerOnStart === true;
         if (browser.autoAttach) {
-          await Promise.all(this.tabs.list().map((targetId) => this.attachExisting(browser, targetId)));
+          const results = await Promise.allSettled(
+            this.tabs.list().map((targetId) => this.attachExisting(browser, targetId)),
+          );
+          const first = results[0];
+          if (first?.status === 'rejected' && results.every((result) => result.status === 'rejected'))
+            throw first.reason;
         } else {
           this.release(browser, false);
         }
