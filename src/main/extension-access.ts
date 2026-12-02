@@ -1,14 +1,25 @@
 const SITE_PATTERN = /^(?:\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)\//i;
 const PORT = /:(?:\*|\d+)$/;
 const MESSAGE_NAME = /^__MSG_(\w+)__$/;
-const SITES_SHOWN = 6;
 const EVERY_SITE = '*';
+const MAX_REVIEW_TEXT = 16_384;
+const MAX_GRANT_DATA = 256 * 1024;
+const MAX_RESOURCE_CHECKS = 65_536;
+
+function tooLarge(): never {
+  throw new Error('The requested extension permissions are too large to review. The extension cannot be approved.');
+}
+
+function reviewText(text: string): string {
+  return text.length <= MAX_REVIEW_TEXT ? text : tooLarge();
+}
 const ACCESS_KEYS = new Set([
   'permissions',
   'optional_permissions',
   'host_permissions',
   'optional_host_permissions',
   'content_scripts',
+  'web_accessible_resources',
 ]);
 const PLAIN_KEYS = new Set([
   'action',
@@ -18,7 +29,6 @@ const PLAIN_KEYS = new Set([
   'content_security_policy',
   'cross_origin_embedder_policy',
   'cross_origin_opener_policy',
-  'declarative_net_request',
   'default_locale',
   'description',
   'differential_fingerprint',
@@ -39,7 +49,6 @@ const PLAIN_KEYS = new Set([
   'update_url',
   'version',
   'version_name',
-  'web_accessible_resources',
 ]);
 
 type Fields = Record<string, unknown>;
@@ -97,21 +106,33 @@ function access(manifest: unknown): Access {
 function listed(sites: string[]): string {
   const broad = sites.filter((name) => name.includes('*'));
   const exact = sites.filter((name) => !name.includes('*'));
-  const shown = [...broad, ...exact.slice(0, SITES_SHOWN)].join(', ');
-  return exact.length > SITES_SHOWN ? `${shown} and ${String(exact.length - SITES_SHOWN)} more` : shown;
+  return [...broad, ...exact].join(', ');
 }
 
-export function describeAccess(manifest: unknown): string {
-  const { sites, features } = access(manifest);
-  const reach = sites.has(EVERY_SITE)
-    ? ['It can read and change your data on all websites.']
-    : sites.size > 0
-      ? [`It can read and change your data on: ${listed([...sites])}.`]
-      : [];
-  if (features.size === 0) {
-    return reach[0] ?? 'It asks for no access to websites or browser features.';
-  }
-  return [...reach, `It ${reach.length > 0 ? 'also ' : ''}asks for: ${[...features].join(', ')}.`].join('\n');
+const FEATURE_DETAILS = new Map<string, string>([
+  ['tabs', 'Tab access reveals full addresses, titles, and icon URLs across all personal web tabs.'],
+  [
+    'webNavigation',
+    'Navigation access reveals page and embedded-frame addresses as you browse across all personal web tabs.',
+  ],
+  ['activeTab', 'Clicking the extension temporarily gives it access to the current site in that personal tab.'],
+  [
+    'cookies',
+    'Cookie access can read and change cookies, including sign-in cookies, on sites the extension can access.',
+  ],
+  [
+    'contextMenus',
+    'Choosing its context menu item can share the page address, selected text, and selected link on any personal web tab.',
+  ],
+  [
+    'nativeMessaging',
+    'browserclaw disables native messaging. Features that depend on a separate desktop program may be unavailable.',
+  ],
+  ['scripting', 'Scripting can run code on sites the extension can access.'],
+]);
+
+function featureDetails(permissions: Iterable<string>): string[] {
+  return [...new Set(permissions)].flatMap((name) => FEATURE_DETAILS.get(name) ?? []);
 }
 
 interface Grant {
@@ -120,6 +141,91 @@ interface Grant {
   optional?: boolean;
   restrictions?: string;
   label: string;
+  wording?: [string, string];
+}
+
+const worded = (before: string, permission: string, after = ''): Pick<Grant, 'permission' | 'label' | 'wording'> => ({
+  permission,
+  label: before + permission + after,
+  wording: [before, after],
+});
+
+interface ResourceGroup {
+  files: Set<string>;
+  recipients: Set<string>;
+  dynamic: boolean;
+}
+
+function resourceGroups(manifest: unknown): ResourceGroup[] {
+  const declarations = fields(manifest).web_accessible_resources;
+  const groups: ResourceGroup[] = [];
+  for (const entry of Array.isArray(declarations) ? declarations : []) {
+    const data = fields(entry);
+    const files = new Set(strings(data.resources));
+    const recipients = new Set([
+      ...strings(data.matches).map((site) => 'website ' + site),
+      ...strings(data.extension_ids).map((id) => 'extension ' + id),
+    ]);
+    if (files.size > 0 && recipients.size > 0)
+      groups.push({ files, recipients, dynamic: data.use_dynamic_url === true });
+  }
+  return groups;
+}
+
+function resourceLabel(group: ResourceGroup): string {
+  const files = [...group.files].join(', ');
+  const recipients = [...group.recipients].join(', ');
+  return `expose ${files} to ${recipients} at a ${group.dynamic ? 'temporary' : 'stable'} address`;
+}
+
+function addedResources(approved: unknown, offered: unknown): ResourceGroup[] {
+  const key = (group: ResourceGroup): string =>
+    JSON.stringify([group.dynamic, [...group.files].sort(), [...group.recipients].sort()]);
+  const unchanged = new Set<string>();
+  const stable = new Map<string, Set<string>[]>();
+  const dynamic = new Map<string, Set<string>[]>();
+  for (const group of resourceGroups(approved)) {
+    unchanged.add(key(group));
+    const index = group.dynamic ? dynamic : stable;
+    for (const recipient of group.recipients) {
+      const sets = index.get(recipient) ?? [];
+      sets.push(group.files);
+      index.set(recipient, sets);
+    }
+  }
+  let remaining = MAX_RESOURCE_CHECKS;
+  return resourceGroups(offered).filter((group) => {
+    if (unchanged.has(key(group))) return false;
+    const index = group.dynamic ? dynamic : stable;
+    const full = new Map<Set<string>, boolean>();
+    const files = [...group.files];
+    for (const recipient of group.recipients) {
+      const sets = index.get(recipient);
+      if (sets === undefined || sets.length > remaining) return true;
+      remaining -= sets.length;
+      let covered = false;
+      for (const set of sets) {
+        if (!full.has(set)) {
+          if (files.length > remaining) return true;
+          remaining -= files.length;
+          full.set(
+            set,
+            files.every((file) => set.has(file)),
+          );
+        }
+        if (full.get(set) === true) {
+          covered = true;
+          break;
+        }
+      }
+      if (covered) continue;
+      const checks = files.length * sets.length;
+      if (checks > remaining) return true;
+      remaining -= checks;
+      if (!files.every((file) => sets.some((set) => set.has(file)))) return true;
+    }
+    return false;
+  });
 }
 
 // The short hostnames in the install summary are display labels. Update approval
@@ -127,20 +233,25 @@ interface Grant {
 function grants(manifest: unknown): Grant[] {
   const data = fields(manifest);
   const result: Grant[] = [];
+  let size = 0;
+  const add = (grant: Grant): void => {
+    size += grant.label.length + (grant.restrictions?.length ?? 0) + 1;
+    if (size > MAX_GRANT_DATA) tooLarge();
+    result.push(grant);
+  };
   for (const optional of [false, true]) {
     const prefix = optional ? 'optional_' : '';
     const hosts = strings(data[prefix + 'host_permissions']);
     for (const permission of strings(data[prefix + 'permissions'])) {
+      if (permission === 'nativeMessaging') continue;
       if (permission === '<all_urls>' || SITE_PATTERN.test(permission)) hosts.push(permission);
-      else
-        result.push({ kind: 'feature', permission, optional, label: optional ? `optional ${permission}` : permission });
+      else add({ kind: 'feature', optional, ...worded(optional ? 'optional ' : '', permission) });
     }
     for (const permission of hosts) {
-      result.push({
+      add({
         kind: 'host',
-        permission,
         optional,
-        label: `${optional ? 'optional' : 'required'} site access to ${permission}`,
+        ...worded(`${optional ? 'optional' : 'required'} site access to `, permission),
       });
     }
   }
@@ -158,11 +269,10 @@ function grants(manifest: unknown): Grant[] {
         ? 'all matching pages with default frame settings'
         : rules.map(([key, value]) => `${String(key)} = ${JSON.stringify(value)}`).join(', ');
     for (const permission of strings(matches)) {
-      result.push({
+      add({
         kind: stylesOnly ? 'style' : 'script',
-        permission,
         restrictions,
-        label: `${stylesOnly ? 'stylesheets' : 'content scripts'} on ${permission} (${scope})`,
+        ...worded(`${stylesOnly ? 'stylesheets' : 'content scripts'} on `, permission, ` (${scope})`),
       });
     }
   }
@@ -172,14 +282,14 @@ function grants(manifest: unknown): Grant[] {
       const { matches, ids, ...settings } = fields(value);
       const restrictions = JSON.stringify(settings);
       for (const permission of strings(matches)) {
-        result.push({ kind: 'connection', permission, restrictions, label: `messages from websites at ${permission}` });
+        add({ kind: 'connection', restrictions, ...worded('messages from websites at ', permission) });
       }
       for (const permission of strings(ids)) {
-        result.push({ kind: 'extension-sender', permission, label: `messages from extension ${permission}` });
+        add({ kind: 'extension-sender', ...worded('messages from the extension ', permission) });
       }
     } else {
       const restrictions = key === 'devtools_page' ? '' : JSON.stringify(value);
-      result.push({
+      add({
         kind: 'manifest',
         permission: key,
         restrictions,
@@ -189,32 +299,91 @@ function grants(manifest: unknown): Grant[] {
   }
   // Omitting externally_connectable restores Chrome's default of accepting messages from all extensions.
   if (data.externally_connectable == null) {
-    result.push({ kind: 'extension-sender', permission: '*', label: 'messages from all extensions' });
+    add({ kind: 'extension-sender', permission: '*', label: 'messages from all extensions' });
   }
   return result;
 }
 
-function covers(approved: Grant, offered: Grant): boolean {
-  if (
-    approved.kind !== offered.kind ||
-    (approved.optional === true && offered.optional !== true) ||
-    approved.restrictions !== offered.restrictions
-  )
-    return false;
-  if (approved.permission === offered.permission) return true;
-  if (approved.kind === 'extension-sender') return approved.permission === '*';
-  // Otherwise require approval unless the older pattern unambiguously covers it.
-  return approved.permission === '<all_urls>' && /^(?:https?|wss?|ftp|file|\*):\/\//i.test(offered.permission);
+export function installAccessDetails(manifest: unknown): string {
+  const { sites, features } = access(manifest);
+  const lines = sites.has(EVERY_SITE)
+    ? ['It can read and change your data on all websites.']
+    : sites.size > 0
+      ? [`It can read and change your data on: ${listed([...sites])}.`]
+      : [];
+  for (const group of resourceGroups(manifest)) features.add(resourceLabel(group));
+  if (features.size > 0) lines.push(`It ${lines.length > 0 ? 'also ' : ''}asks for: ${[...features].join(', ')}.`);
+  lines.push(...featureDetails(features), 'It can open, navigate, and close personal tabs and windows.');
+  const exact = new Map<string, { before: string; after: string; permissions: Set<string> }>();
+  for (const { label, permission, wording } of grants(manifest)) {
+    if (features.has(label)) continue;
+    const [before, after] = wording ?? [label, ''];
+    const line = exact.get(before + '\n' + after) ?? { before, after, permissions: new Set<string>() };
+    if (wording !== undefined) line.permissions.add(permission);
+    exact.set(before + '\n' + after, line);
+  }
+  for (const { before, after, permissions } of exact.values()) lines.push(before + [...permissions].join(', ') + after);
+  return reviewText(lines.join('\n'));
+}
+
+function addedGrants(approved: unknown, offered: unknown): Grant[] {
+  const held = new Map<string, { required: Set<string>; optional: Set<string> }>();
+  const scope = (grant: Grant): string => grant.kind + '/' + (grant.restrictions ?? '');
+  let prior: Grant[];
+  try {
+    prior = grants(approved);
+  } catch {
+    return grants(offered);
+  }
+  for (const grant of prior) {
+    const key = scope(grant);
+    const entries = held.get(key) ?? { required: new Set<string>(), optional: new Set<string>() };
+    (grant.optional === true ? entries.optional : entries.required).add(grant.permission);
+    held.set(key, entries);
+  }
+  return grants(offered).filter((grant) => {
+    const entries = held.get(scope(grant));
+    if (entries === undefined) return true;
+    const has = (name: string): boolean =>
+      entries.required.has(name) || (grant.optional === true && entries.optional.has(name));
+    if (has(grant.permission)) return false;
+    if (grant.kind === 'extension-sender') return !has('*');
+    return !has('<all_urls>') || !/^(?:https?|wss?|ftp|file|\*):\/\//i.test(grant.permission);
+  });
 }
 
 export function describeIncrease(approved: unknown, offered: unknown): string {
-  const had = grants(approved);
-  const added = grants(offered).filter((grant) => !had.some((prior) => covers(prior, grant)));
-  const labels = [...new Set(added.map((grant) => grant.label))];
-  return labels.length > 0 ? `It would also ask for: ${labels.join(', ')}.` : '';
+  const added = addedGrants(approved, offered);
+  const labels = new Set([
+    ...addedResources(approved, offered).map(resourceLabel),
+    ...added.map((grant) => grant.label),
+  ]);
+  if (labels.size === 0) return '';
+  const details = featureDetails(added.filter((grant) => grant.kind === 'feature').map((grant) => grant.permission));
+  return reviewText([`It would also ask for: ${[...labels].join(', ')}.`, ...details].join('\n'));
 }
 
-export const asksForMore = (approved: unknown, offered: unknown): boolean => describeIncrease(approved, offered) !== '';
+export function asksForMore(approved: unknown, offered: unknown): boolean {
+  try {
+    return addedGrants(approved, offered).length > 0 || addedResources(approved, offered).length > 0;
+  } catch {
+    return true;
+  }
+}
+
+export function extensionName(name: string): string {
+  const plain = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
+  const short = /^.{0,72}/u.exec(plain)?.[0] ?? '';
+  return short + (short.length < plain.length ? '…' : '');
+}
+
+export const extensionLabel = (name: string): string => JSON.stringify(extensionName(name));
+
+export function menuOwnerNames(extensions: Iterable<{ id: string; name: string }>): Map<string, string> {
+  const named = [...extensions].map(({ id, name }) => ({ id, name: extensionName(name) || id }));
+  const shared = (name: string): boolean => named.filter((other) => other.name === name).length > 1;
+  return new Map(named.map(({ id, name }) => [id, shared(name) ? `${name} (${id})` : name]));
+}
 
 export function messageName(text: unknown): string | undefined {
   return typeof text === 'string' ? MESSAGE_NAME.exec(text)?.[1] : undefined;

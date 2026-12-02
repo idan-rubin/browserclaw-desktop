@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
@@ -18,8 +18,8 @@ export class CodexBridge {
   private server: Server | undefined;
   private lifecycle = Promise.resolve();
 
-  constructor(userData: string) {
-    this.discoveryFile = join(userData, 'codex-bridge.json');
+  constructor(userData: string, capability: 'page' | 'agent' = 'agent') {
+    this.discoveryFile = join(userData, capability === 'page' ? 'codex-page-bridge.json' : 'codex-bridge.json');
   }
 
   route(path: string, route: BridgeRoute): void {
@@ -54,9 +54,8 @@ export class CodexBridge {
   private async open(): Promise<void> {
     if (this.server !== undefined) return;
     const token = randomBytes(32).toString('hex');
-    const authorization = Buffer.from('Bearer ' + token);
     const server = createServer({ maxHeaderSize: 4096, headersTimeout: 5000, requestTimeout: 5000 }, (req, res) => {
-      void this.serve(req, res, server, authorization);
+      void this.serve(req, res, server, token);
     });
     server.maxConnections = 16;
     const longest = Math.max(0, ...[...this.routes.values()].map((route) => route.timeoutMs));
@@ -96,11 +95,11 @@ export class CodexBridge {
     }
   }
 
-  private async serve(req: IncomingMessage, res: ServerResponse, server: Server, authorization: Buffer): Promise<void> {
+  private async serve(req: IncomingMessage, res: ServerResponse, server: Server, token: string): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Connection', 'close');
     const address = server.address();
-    const supplied = Buffer.from(req.headers.authorization ?? '');
+    const nonce = req.headers['x-browserclaw-challenge'];
     if (
       this.server !== server ||
       address === null ||
@@ -108,13 +107,22 @@ export class CodexBridge {
       req.headers.host !== '127.0.0.1:' + String(address.port) ||
       req.headers.origin !== undefined ||
       req.headers['sec-fetch-site'] !== undefined ||
-      supplied.length !== authorization.length ||
-      !timingSafeEqual(supplied, authorization)
+      typeof nonce !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(nonce)
     ) {
       res.writeHead(403).end();
       return;
     }
-    const route = req.method === 'GET' && req.url !== undefined ? this.routes.get(req.url) : undefined;
+    const path = req.url ?? '';
+    const supplied = Buffer.from(req.headers.authorization ?? '');
+    const authorization = Buffer.from(
+      'Browserclaw ' + createHmac('sha256', token).update(`request\0${nonce}${path}`).digest('hex'),
+    );
+    if (supplied.length !== authorization.length || !timingSafeEqual(supplied, authorization)) {
+      res.writeHead(403).end();
+      return;
+    }
+    const route = req.method === 'GET' ? this.routes.get(path) : undefined;
     if (route === undefined) {
       res.writeHead(404).end();
       return;
@@ -134,7 +142,11 @@ export class CodexBridge {
       const reply = await route.handle(abandoned.signal);
       if (this.server !== server || answered()) return;
       if (reply === undefined) res.writeHead(404).end();
-      else res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(reply));
+      else {
+        const body = JSON.stringify(reply);
+        const proof = createHmac('sha256', token).update(`response\0${nonce}${path}\0${body}`).digest('hex');
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-Browserclaw-Proof': proof }).end(body);
+      }
     } catch {
       if (!answered()) res.writeHead(409).end();
     } finally {

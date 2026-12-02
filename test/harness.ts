@@ -30,14 +30,17 @@ export function close(server: Server): Promise<void> {
   );
 }
 
-// Launches browserclaw from source, or the packaged app named by BROWSERCLAW_EXECUTABLE.
-export function launchBrowserclaw(userData: string, env: Record<string, string> = {}): Promise<ElectronApplication> {
+export function launchOptions(userData: string, env: Record<string, string> = {}) {
   const packaged = process.env.BROWSERCLAW_EXECUTABLE ?? '';
-  return electron.launch({
+  const source =
+    env.BROWSERCLAW_TEST_PROMPT_ANSWER === undefined
+      ? [root]
+      : ['-r', join(root, 'dist', 'tools', 'test', 'startup-fixture.cjs'), root];
+  return {
     ...(packaged !== '' ? { executablePath: packaged } : {}),
     cwd: root,
     args: [
-      ...(packaged !== '' ? [] : [root]),
+      ...(packaged !== '' ? [] : source),
       ...(process.platform === 'linux' ? ['--no-sandbox', '--password-store=basic'] : []),
     ],
     env: {
@@ -48,7 +51,11 @@ export function launchBrowserclaw(userData: string, env: Record<string, string> 
       BROWSERCLAW_USER_DATA: userData,
       ...env,
     },
-  });
+  };
+}
+
+export function launchBrowserclaw(userData: string, env: Record<string, string> = {}): Promise<ElectronApplication> {
+  return electron.launch(launchOptions(userData, env));
 }
 
 export async function pageAt(app: ElectronApplication, path: string): Promise<Page> {

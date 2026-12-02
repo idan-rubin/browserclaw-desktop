@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { shareable, SharedPageReader, sharedPageRoute } from '../src/main/shared-page';
+import { previewText, shareable, SharedPageReader } from '../src/main/shared-page';
 import type { PageHost } from '../src/main/shared-page';
 
 void test('revoking during background tab creation closes only the new tab and skips navigation', async () => {
@@ -33,11 +33,15 @@ void test('revoking during background tab creation closes only the new tab and s
       return Promise.resolve();
     },
   }) as unknown as PageHost;
-  const reader = new SharedPageReader(() => Promise.resolve(browser));
-  await reader.enable('https://example.com/inbox');
+  const reader = new SharedPageReader((address) => {
+    assert.equal(address, 'https://example.com/inbox#today');
+    return Promise.resolve(browser);
+  });
+  await reader.enable('https://EXAMPLE.com:443/inbox#today');
   const read = reader.read();
   const stopped = reader.disable();
   assert.equal(reader.enabled, false);
+  assert.equal(disconnects, 1, 'Revocation must close the hidden host before an in-flight creation finishes.');
   events.emit('created');
   await assert.rejects(read);
   await stopped;
@@ -105,20 +109,14 @@ void test('stopping ends even when the page reader has stopped answering', { tim
   assert.equal(reader.enabled, false);
 });
 
-void test('serves nothing until a page is shared, then a bounded title and text', async () => {
-  let enabled = false;
-  const reader = {
-    get enabled() {
-      return enabled;
-    },
-    read: () => Promise.resolve({ title: 't'.repeat(600), text: 'x'.repeat(40_000) }),
-  } as unknown as SharedPageReader;
-  const route = sharedPageRoute(reader);
-  const never = new AbortController().signal;
-  assert.equal(await route.handle(never), undefined);
-  enabled = true;
-  assert.deepEqual(await route.handle(never), { title: 't'.repeat(512), text: 'x'.repeat(32_768) });
-  assert.ok(route.timeoutMs > 20_000 && route.timeoutMs < 30_000, 'The read must end before the helper gives up.');
+void test('the preview bounds both fields and makes nonprinting controls readable before sharing', () => {
+  assert.deepEqual(previewText({ title: 't'.repeat(600), text: 'x'.repeat(40_000) }), {
+    title: 't'.repeat(512),
+    text: 'x'.repeat(16_000),
+  });
+  assert.equal(previewText({ title: '', text: 'a\u202eb\nc' }).text, 'a\\u202eb\nc');
+  assert.equal(previewText({ title: 'A\ufe0f', text: 'B\u{e0100}' }).title, 'A\\ufe0f');
+  assert.equal(previewText({ title: '', text: 'B\u{e0100}' }).text, 'B\\udb40\\udd00');
 });
 
 interface Script {
@@ -209,9 +207,11 @@ void test('reads the text once it has stopped changing on an idle page', async (
   const took = await pass(10_000);
   assert.ok(took >= 1_000 && took < 2_000, `An idle page settles after a second, not ${String(took)} ms.`);
   assert.deepEqual(await reading, [page, page]);
-  assert.deepEqual(commands.slice(0, 6), [
+  assert.deepEqual(commands.slice(0, 8), [
     'Target.createTarget',
     'Target.attachToTarget',
+    'Network.enable',
+    'Network.setCacheDisabled',
     'Page.enable',
     'Page.setLifecycleEventsEnabled',
     'Emulation.setFocusEmulationEnabled',
@@ -261,6 +261,7 @@ void test('explains why a page could not be read, and always closes its tab', as
     [{ looks: [], navigation: { frameId: 'frame', errorText: 'net::ERR_FAILED' } }, /browserclaw could not open/],
     [{ looks: [], navigation: { frameId: 'frame', isDownload: true } }, /browserclaw could not open/],
     [{ looks: [], navigation: {} }, /browserclaw could not open/],
+    [{ looks: [], failing: 'Network.setCacheDisabled' }, /Network\.setCacheDisabled failed/],
     [{ looks: [], failing: 'Page.enable' }, /Page\.enable failed/],
   ];
   for (const [script, message] of failures) {
@@ -268,6 +269,7 @@ void test('explains why a page could not be read, and always closes its tab', as
     await pass(1_000);
     await assert.rejects(reading, message);
     assert.equal(commands.at(-1), 'Target.closeTarget');
+    if (script.failing === 'Network.setCacheDisabled') assert.ok(!commands.includes('Page.navigate'));
     t.mock.timers.reset();
   }
 });

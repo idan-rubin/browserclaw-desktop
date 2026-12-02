@@ -5,3 +5,7 @@ electronFuses:
   enableNodeCliInspectArguments: true
 mac:
   target: dir
+extraMetadata:
+  main: dist/tools/test/startup-fixture.cjs
+files:
+  - dist/tools/test/startup-fixture.cjs

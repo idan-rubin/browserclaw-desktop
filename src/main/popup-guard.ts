@@ -24,17 +24,17 @@ export function guardPopupRequests(contentsId: number, targetId: string): PageGu
   const waiting = new Map<string, (allowed: boolean) => void>();
   let notify: ((request: Record<string, unknown>) => void) | undefined;
   let started = false;
-  let previousRequest: { id: number; key: string } | undefined;
+  const previousHops = new Map<number, string>();
   let sequence = 0;
   guarded.set(contentsId, (request) => {
-    // CDP on the page and its frames supplies the real child-frame IDs. Until
-    // the main document has approval even an initial empty child may not navigate.
-    if (request.resourceType !== 'mainFrame') return Promise.resolve(started);
+    if ((!started && request.resourceType !== 'mainFrame') || waiting.size >= 128) return Promise.resolve(false);
     const listener = notify;
     if (listener === undefined) return Promise.resolve(false);
     const key = String(++sequence);
-    const redirectedRequestId = previousRequest?.id === request.id ? previousRequest.key : undefined;
-    previousRequest = { id: request.id, key };
+    const redirectedRequestId = previousHops.get(request.id);
+    previousHops.delete(request.id);
+    previousHops.set(request.id, key);
+    for (const id of previousHops.keys()) if (previousHops.size > 128) previousHops.delete(id);
     return new Promise<boolean>((resolve) => {
       waiting.set(key, resolve);
       listener({

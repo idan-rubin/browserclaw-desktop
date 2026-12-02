@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac, randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,17 +12,24 @@ import { request } from './fake-chrome';
 interface Discovery {
   endpoint: string;
   token: string;
-  authorized: Record<string, string>;
+  authorized: (path?: string) => Record<string, string>;
 }
 
 function discovery(file: string): Discovery {
   const value: unknown = JSON.parse(readFileSync(file, 'utf8'));
   assert.ok(typeof value === 'object' && value !== null && 'port' in value && typeof value.port === 'number');
   assert.ok('token' in value && typeof value.token === 'string');
+  const token = value.token;
   return {
     endpoint: `http://127.0.0.1:${String(value.port)}`,
     token: value.token,
-    authorized: { authorization: 'Bearer ' + value.token },
+    authorized: (path = '/read') => {
+      const nonce = randomBytes(32).toString('hex');
+      return {
+        authorization: 'Browserclaw ' + createHmac('sha256', token).update(`request\0${nonce}${path}`).digest('hex'),
+        'x-browserclaw-challenge': nonce,
+      };
+    },
   };
 }
 
@@ -56,16 +64,17 @@ void test('the connection restricts local access, rotates credentials, and revok
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.equal(await status(first.endpoint, {}), 403);
   assert.equal(await status(first.endpoint, { authorization: first.token }), 403);
-  assert.equal(await status(first.endpoint, { ...first.authorized, origin: 'https://example.org' }), 403);
-  assert.equal(await status(first.endpoint, { ...first.authorized, 'sec-fetch-site': 'cross-site' }), 403);
-  assert.equal(await status(first.endpoint, { ...first.authorized, host: 'example.org' }), 403);
-  assert.equal(await status(first.endpoint, first.authorized, '/read?tab=other'), 404);
-  assert.equal(await status(first.endpoint, first.authorized, '/elsewhere'), 404);
-  assert.equal((await request(first.endpoint, '/read', first.authorized, 'POST')).status, 404);
-  assert.equal(await status(first.endpoint, { ...first.authorized, 'content-length': '2' }), 400);
+  assert.equal(await status(first.endpoint, { ...first.authorized(), origin: 'https://example.org' }), 403);
+  assert.equal(await status(first.endpoint, { ...first.authorized(), 'sec-fetch-site': 'cross-site' }), 403);
+  assert.equal(await status(first.endpoint, { ...first.authorized(), host: 'example.org' }), 403);
+  assert.equal(await status(first.endpoint, first.authorized('/read?tab=other'), '/read?tab=other'), 404);
+  assert.equal(await status(first.endpoint, first.authorized('/elsewhere')), 403);
+  assert.equal(await status(first.endpoint, first.authorized('/elsewhere'), '/elsewhere'), 404);
+  assert.equal((await request(first.endpoint, '/read', first.authorized(), 'POST')).status, 404);
+  assert.equal(await status(first.endpoint, { ...first.authorized(), 'content-length': '2' }), 400);
 
   const reading = once(events, 'reading');
-  const pending = assert.rejects(status(first.endpoint, first.authorized));
+  const pending = assert.rejects(status(first.endpoint, first.authorized()));
   await reading;
   await Promise.all([bridge.release('first'), bridge.release('first')]);
   events.emit('release');
@@ -74,7 +83,7 @@ void test('the connection restricts local access, rotates credentials, and revok
   await bridge.hold('first');
   const second = discovery(file);
   assert.notEqual(second.token, first.token);
-  assert.equal(await status(second.endpoint, first.authorized), 403);
+  assert.equal(await status(second.endpoint, first.authorized()), 403);
 });
 
 void test('the connection keeps its credentials until every holder has released it', async (t) => {
@@ -83,12 +92,13 @@ void test('the connection keeps its credentials until every holder has released 
   await bridge.hold('first');
   const opened = discovery(file);
   await bridge.hold('second');
-  assert.deepEqual(discovery(file), opened);
+  assert.equal(discovery(file).token, opened.token);
+  assert.equal(discovery(file).endpoint, opened.endpoint);
   await bridge.release('first');
-  assert.deepEqual(await request(opened.endpoint, '/read', opened.authorized), { status: 200, body: '{"ok":true}' });
+  assert.deepEqual(await request(opened.endpoint, '/read', opened.authorized()), { status: 200, body: '{"ok":true}' });
   await bridge.release('second');
   assert.equal(existsSync(file), false);
-  await assert.rejects(status(opened.endpoint, opened.authorized), { code: 'ECONNREFUSED' });
+  await assert.rejects(status(opened.endpoint, opened.authorized()), { code: 'ECONNREFUSED' });
 });
 
 void test('a route answers with its reply, nothing to serve, a failure, or a timeout', async (t) => {
@@ -109,14 +119,14 @@ void test('a route answers with its reply, nothing to serve, a failure, or a tim
   });
   await bridge.hold('first');
   const { endpoint, authorized } = discovery(file);
-  assert.deepEqual(await request(endpoint, '/reply', authorized), {
+  assert.deepEqual(await request(endpoint, '/reply', authorized('/reply')), {
     status: 200,
     body: '{"title":"Report","count":2}',
   });
-  assert.equal(await status(endpoint, authorized, '/nothing'), 404);
-  assert.equal(await status(endpoint, authorized, '/failure'), 409);
+  assert.equal(await status(endpoint, authorized('/nothing'), '/nothing'), 404);
+  assert.equal(await status(endpoint, authorized('/failure'), '/failure'), 409);
   const gaveUp = once(abandoned, 'abandoned');
-  assert.equal(await status(endpoint, authorized, '/slow'), 504);
+  assert.equal(await status(endpoint, authorized('/slow'), '/slow'), 504);
   await gaveUp;
 });
 

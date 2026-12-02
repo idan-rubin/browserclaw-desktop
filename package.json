@@ -22,17 +22,20 @@
     "lint": "eslint --max-warnings 0 src test scripts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "pretest": "install-electron",
     "test": "c8 node --enable-source-maps --test dist/tools/test/*.test.js",
     "test:codex": "tsx test/codex-e2e.ts",
     "test:agent": "tsx test/agent-e2e.ts",
     "dist:mac": "electron-builder --mac --publish never --config electron-builder.adhoc.yml",
-    "dist:mac:release": "npm run build && electron-builder --mac --publish never -c.forceCodeSigning=true -c.extraMetadata.updateChannel=release && tsx scripts/verify-mac-build.ts release/mac-arm64/browserclaw.app",
+    "dist:mac:release": "npm run build && electron-builder --mac --publish never -c.forceCodeSigning=true -c.extraMetadata.updateChannel=release && xcrun stapler validate release/mac-arm64/browserclaw.app && tsx scripts/verify-mac-build.ts release/mac-arm64/browserclaw.app",
     "dist:dir": "electron-builder --dir --publish never --config electron-builder.adhoc.yml",
     "dist:test": "electron-builder --dir --publish never --config electron-builder.test.yml"
   },
   "dependencies": {
+    "adm-zip": "0.6.1",
     "electron-chrome-extensions": "4.10.0",
     "electron-chrome-web-store": "0.13.0",
+    "pbf": "4.0.2",
     "ws": "^8.23.1"
   },
   "devDependencies": {
@@ -56,6 +59,7 @@
   "overrides": {
     "minimatch@>=7.0.0 <11.0.1": "^11.0.1",
     "glob@>=9.0.0 <14.0.2": "^14.0.2",
+    "tar@>=7.0.0 <8.0.2": "^8.0.2",
     "electron-chrome-web-store": {
       "adm-zip": "^0.6.1"
     }

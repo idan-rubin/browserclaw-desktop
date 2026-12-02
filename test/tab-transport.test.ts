@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MAX_CDP_MESSAGE_BYTES } from '../src/main/chrome-transport';
+import { MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from '../src/main/chrome-transport';
 import type { ChromeSession } from '../src/main/chrome-transport';
 import { TabTransport } from '../src/main/tab-transport';
 import type { PageGuard } from '../src/main/tab-transport';
@@ -17,7 +17,7 @@ interface Sent {
 
 const page = (targetId: string): Message => ({ targetId, type: 'page', url: 'https://example.org/' + targetId });
 
-function chrome() {
+function chrome(limits?: { perClient: number; total: number; bytes: number }) {
   const sent: Sent[] = [];
   const replies = new Map<string, (params: Message | undefined) => unknown>();
   const tabs = ['TAB1', 'TAB2'];
@@ -38,6 +38,9 @@ function chrome() {
   };
   const transport = new TabTransport(
     {
+      close() {
+        detachDebugger();
+      },
       send(method, params, sessionId) {
         sent.push({ method, params, sessionId });
         const scripted = replies.get(method);
@@ -78,6 +81,7 @@ function chrome() {
       onOpened: (listener) => openListeners.push(listener),
       onClosed: (listener) => closeListeners.push(listener),
     },
+    limits,
   );
   return {
     transport,
@@ -217,6 +221,48 @@ void test('attaches a browser client to every agent tab before answering', async
   ]);
 });
 
+void test('recovers an initial native attach failure before reporting existing tabs ready', async () => {
+  const { transport, replies, ran } = chrome();
+  const agent = await client(transport);
+  let attempts = 0;
+  replies.set('Target.attachToTarget', (params) => {
+    if (params?.targetId === 'TAB1' && ++attempts === 1) throw new Error('Debugger is starting');
+    return { sessionId: 'session-' + String(params?.targetId) };
+  });
+  const enabled = { autoAttach: true, flatten: true };
+  const results = await Promise.all([
+    agent.call('Target.setAutoAttach', enabled),
+    agent.call('Target.setAutoAttach', enabled),
+  ]);
+  assert.deepEqual(
+    results.map((reply) => reply.result),
+    [{}, {}],
+  );
+  assert.deepEqual(attached(agent).sort(), ['session-TAB1', 'session-TAB2']);
+  assert.equal(ran('Target.attachToTarget').length, 3);
+  assert.deepEqual(agent.messages.slice(0, 2), agent.events('Target.attachedToTarget'));
+});
+
+void test('reports persistent native attach failure for an existing tab and preserves other sessions', async () => {
+  const { transport, replies, ran } = chrome();
+  const agent = await client(transport);
+  replies.set('Target.attachToTarget', (params) => {
+    if (params?.targetId === 'TAB2') throw new Error('Debugger unavailable');
+    return { sessionId: 'first' };
+  });
+  const enabled = { autoAttach: true, flatten: true };
+  assert.deepEqual((await agent.call('Target.setAutoAttach', enabled)).error, {
+    code: -32000,
+    message: 'Debugger unavailable',
+  });
+  assert.deepEqual(attached(agent), ['first']);
+  assert.equal(ran('Target.attachToTarget').length, 3);
+  replies.delete('Target.attachToTarget');
+  assert.deepEqual((await agent.call('Target.setAutoAttach', enabled)).result, {});
+  assert.deepEqual(attached(agent), ['first', 'S1']);
+  assert.equal(ran('Target.attachToTarget').length, 4);
+});
+
 void test('lets a client use the frames and workers of its tabs until they detach', async () => {
   const { transport, emit } = chrome();
   const agent = await client(transport);
@@ -341,6 +387,188 @@ void test('keeps the cookie jar of the shared profile away from the agent', asyn
   assert.deepEqual((await agent.call('Network.enable', {}, 'S1')).result, { ran: 'Network.enable' });
 });
 
+void test('forwards ordinary editing keys and select-all with canonical native codes and no other OS edit commands', async () => {
+  const { transport, sent } = chrome();
+  const agent = await client(transport, 'TAB1');
+  const physical = { code: 'NumpadEnter', location: 3, autoRepeat: true, isKeypad: true, text: '\r' };
+  const native = { windowsVirtualKeyCode: 45, nativeVirtualKeyCode: 45, commands: ['paste'] };
+  await agent.call('Input.dispatchKeyEvent', { key: 'Enter', type: 'rawKeyDown', ...physical, ...native });
+  assert.deepEqual(sent.at(-1)?.params, {
+    key: 'Enter',
+    type: 'rawKeyDown',
+    modifiers: 0,
+    windowsVirtualKeyCode: 13,
+    ...physical,
+  });
+  const codes = { A: 65, ' ': 32, Shift: 16, '/': 191, '?': 191, ')': 48, '!': 49, '(': 57, '\\': 220, '"': 222, é: 0 };
+  for (const [key, code] of Object.entries(codes)) {
+    await agent.call('Input.dispatchKeyEvent', { key, type: 'keyDown', modifiers: 8 });
+    assert.equal(sent.at(-1)?.params?.windowsVirtualKeyCode, code, key);
+  }
+  await agent.call('Input.dispatchKeyEvent', { key: 'Meta', type: 'keyDown', modifiers: 4 });
+  assert.equal(sent.at(-1)?.params?.windowsVirtualKeyCode, 91);
+  await agent.call('Input.dispatchKeyEvent', { key: 'a', type: 'keyDown', modifiers: 4, commands: ['paste'] });
+  assert.deepEqual(sent.at(-1)?.params?.commands, ['selectAll']);
+  for (const refused of [
+    { key: 'Insert', modifiers: 8 },
+    { key: 'Unidentified' },
+    { key: 'Delete', modifiers: 8 },
+    { key: 'c', modifiers: 4 },
+    { key: 'v', modifiers: 2 },
+    { key: 'Meta', modifiers: 2 },
+  ]) {
+    assert.notEqual((await agent.call('Input.dispatchKeyEvent', refused)).error, undefined);
+  }
+  assert.notEqual(
+    (await agent.call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'middle' })).error,
+    undefined,
+  );
+});
+
+const command = (id: number, method: string, more: Message = {}): string => JSON.stringify({ id, method, ...more });
+const ids = (agent: Client): unknown[] => agent.messages.map((message) => message.id);
+
+void test('shares the budget for outstanding command data between clients and frees it as commands finish', async () => {
+  const { transport, replies } = chrome({ perClient: 8, total: 16, bytes: 1024 });
+  const first = await client(transport, 'TAB1');
+  const second = await client(transport);
+  const finish: (() => void)[] = [];
+  replies.set('Page.enable', () => new Promise<void>((resolve) => finish.push(resolve)));
+  const large = (id: number): string => command(id, 'Page.enable', { params: { padding: 'a'.repeat(400) } });
+  first.session.send(large(3000));
+  first.session.send(large(3001));
+  assert.throws(() => {
+    second.session.send(' '.repeat(64 * 1024 + 256));
+  }, /outstanding/);
+  second.session.send(large(3002));
+  assert.match(String((second.messages.at(-1)?.error as Message).message), /outstanding/);
+  finish[0]?.();
+  await eventually(() => ids(first).includes(3000), 'the finished command frees its budget');
+  second.session.send(large(3003));
+  await eventually(() => ids(second).includes(3003), 'the freed budget accepts another large command');
+  assert.equal(second.ended(), false);
+});
+
+void test('limits small pending commands per client and across clients while allowing bounded progress', async () => {
+  const { transport, replies, emit, ran } = chrome({ perClient: 2, total: 3, bytes: 8192 });
+  const first = await client(transport, 'TAB1');
+  const second = await client(transport, 'TAB2');
+  replies.set('Page.enable', () => new Promise<void>(() => undefined));
+  for (const id of [10, 11]) first.session.send(command(id, 'Page.enable'));
+  assert.match(String(((await first.call('Page.enable')).error as Message).message), /outstanding/);
+  second.session.send(command(12, 'Page.enable'));
+  assert.match(String(((await second.call('Page.enable')).error as Message).message), /outstanding/);
+  assert.equal(ran('Page.enable').length, 3);
+  assert.notEqual((await first.call('Runtime.runIfWaitingForDebugger')).result, undefined);
+  replies.set('Page.handleJavaScriptDialog', () => new Promise<void>(() => undefined));
+  for (const id of [20, 21, 22, 23]) first.session.send(command(id, 'Page.handleJavaScriptDialog'));
+  assert.match(String(((await first.call('Page.handleJavaScriptDialog')).error as Message).message), /outstanding/);
+  emit('Target.detachedFromTarget', { sessionId: 'S1' });
+  assert.notEqual((await second.call('Runtime.enable')).result, undefined);
+});
+
+void test('holds nested bytes and IDs until the matching nested reply, rejection or detach', async () => {
+  const { transport, emit, replies } = chrome({ perClient: 8, total: 12, bytes: 1024 });
+  const agent = await client(transport, 'TAB1');
+  const wrap = (sessionId: string, inner: string): Message => ({ sessionId, message: inner });
+  const event = (method: string, params: Message): string => JSON.stringify({ method, params });
+  const received = 'Target.receivedMessageFromTarget';
+  const send = 'Target.sendMessageToTarget';
+  emit('Target.attachedToTarget', frameSession('CHILD'), 'S1');
+  emit(received, wrap('CHILD', event('Target.attachedToTarget', frameSession('FRAME'))), 'S1');
+  const leaf = wrap('FRAME', command(80, 'Page.enable'));
+  const outer = wrap('CHILD', command(70, send, { params: leaf }));
+  assert.notEqual((await agent.call(send, outer)).result, undefined);
+  const duplicate = await agent.call(send, leaf, 'CHILD');
+  assert.match(String((duplicate.error as Message).message), /already has/);
+  const answer = (id: number, error = false): string =>
+    JSON.stringify(error ? { id, error: { code: -32000 } } : { id, result: {} });
+  emit(received, wrap('CHILD', answer(70)), 'S1');
+  emit(received, wrap('CHILD', answer(80)), 'S1');
+  const padded = { padding: 'x'.repeat(900) };
+  assert.match(String(((await agent.call('Page.enable', padded)).error as Message).message), /outstanding/);
+  emit(received, wrap('CHILD', event(received, wrap('FRAME', answer(80)))), 'S1');
+  assert.notEqual((await agent.call('Page.enable', padded)).result, undefined);
+  assert.notEqual((await agent.call(send, outer)).result, undefined);
+  emit(received, wrap('CHILD', answer(70, true)), 'S1');
+  assert.notEqual((await agent.call(send, outer)).result, undefined);
+  emit('Target.detachedFromTarget', { sessionId: 'CHILD' }, 'S1');
+  assert.notEqual((await agent.call('Page.enable', padded)).result, undefined);
+  emit('Target.attachedToTarget', frameSession('OTHER'), 'S1');
+  replies.set(send, () => {
+    throw new Error('Chrome refused the envelope.');
+  });
+  assert.notEqual((await agent.call(send, wrap('OTHER', command(70, 'Page.enable')))).error, undefined);
+  replies.delete(send);
+  assert.notEqual((await agent.call(send, wrap('OTHER', command(70, 'Page.enable')))).result, undefined);
+});
+
+void test('a duplicate direct request cannot answer or replace a pending command', async () => {
+  const { transport, replies, ran } = chrome();
+  const first = await client(transport, 'TAB1');
+  const other = await client(transport, 'TAB2');
+  replies.set('Page.enable', () => new Promise<void>(() => undefined));
+  first.session.send(command(10, 'Page.enable'));
+  other.session.send(command(10, 'Page.enable'));
+  first.session.send(command(10, 'Page.enable'));
+  assert.equal(first.ended(), true);
+  assert.deepEqual(first.messages, []);
+  assert.equal(other.ended(), false);
+  assert.equal(ran('Page.enable').length, 2);
+});
+
+void test('delivers results larger than a command may be and ends only what exceeds the reply budget', async () => {
+  const { transport, replies, emit } = chrome();
+  const agent = await client(transport, 'TAB1');
+  const other = await client(transport, 'TAB2');
+  const screenshot = 'a'.repeat(MAX_CDP_MESSAGE_BYTES + 1024);
+  replies.set('Page.captureScreenshot', () => ({ data: screenshot }));
+  assert.equal(((await agent.call('Page.captureScreenshot')).result as Message).data, screenshot);
+  emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: screenshot }] }, 'S1');
+  assert.equal(agent.events('Runtime.consoleAPICalled').length, 1);
+  replies.set('Page.captureScreenshot', () => ({ data: 'a'.repeat(MAX_CDP_REPLY_BYTES) }));
+  assert.deepEqual((await agent.call('Page.captureScreenshot')).error, {
+    code: -32000,
+    message: 'The reply is too large.',
+  });
+  assert.equal(agent.ended(), false);
+  emit('Page.loadEventFired', { notice: 'a'.repeat(MAX_CDP_REPLY_BYTES) }, 'S1');
+  assert.deepEqual([agent.ended(), other.ended()], [true, false]);
+  emit('Target.attachedToTarget', frameSession('CHILD'), 'S2');
+  emit('Target.receivedMessageFromTarget', { sessionId: 'CHILD', message: '{' }, 'S2');
+  assert.equal(other.ended(), true);
+});
+
+void test('answers the commands Chrome abandons when a session closes', async () => {
+  const { transport, replies, emit } = chrome();
+  const agent = await client(transport);
+  await agent.call('Target.setAutoAttach', { autoAttach: true, flatten: true });
+  emit('Target.attachedToTarget', frameSession('FRAME'), 'S1');
+  const before = agent.messages.length;
+  let answerLate!: (reply: Message) => void;
+  replies.set(
+    'Runtime.evaluate',
+    () =>
+      new Promise<Message>((resolve) => {
+        answerLate = resolve;
+      }),
+  );
+  for (const id of [1000, 1001]) agent.session.send(command(id, 'Runtime.evaluate', { sessionId: 'FRAME' }));
+  emit('Target.detachedFromTarget', { sessionId: 'FRAME' }, 'S1');
+  assert.deepEqual(
+    agent.messages.slice(before, before + 2),
+    [1000, 1001].map((id) => ({
+      id,
+      error: { code: -32000, message: 'The session closed before the command finished.' },
+      sessionId: 'FRAME',
+    })),
+  );
+  const answered = agent.messages.length;
+  answerLate({ result: 'late' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(agent.messages.length, answered);
+});
+
 void test('screens commands and events on both flattened and nested sessions', async () => {
   const { transport, sent, emit } = chrome();
   const agent = await client(transport, 'TAB1');
@@ -391,6 +619,7 @@ void test('screens commands and events on both flattened and nested sessions', a
   const twice = '{"id":7,"method":"BAD","method":"Page.enable"}';
   await agent.call('Target.sendMessageToTarget', { sessionId: 'CHILD', message: twice });
   assert.deepEqual(sent.at(-1)?.params, wrap('CHILD', 'Page.enable'));
+  emit('Target.receivedMessageFromTarget', { sessionId: 'CHILD', message: '{"id":7,"result":{}}' }, 'S1');
   assert.deepEqual(
     (
       await agent.call(
@@ -540,17 +769,37 @@ void test('holds actual popup navigations and each redirect until the client dec
   gate.decide('bad', true);
   gate.decide('1', true);
   assert.equal(await initial, true);
-  assert.equal(await waitForPopupGuard({ ...request, resourceType: 'subFrame' }), true);
+  const embedded = waitForPopupGuard({ ...request, id: 2, resourceType: 'subFrame' });
+  gate.decide('2', true);
+  assert.equal(await embedded, true);
   const redirected = waitForPopupGuard({ ...request, url: 'https://elsewhere.example/' });
-  assert.equal(events[1]?.redirectedRequestId, '1');
-  gate.decide('2', false);
+  assert.equal(events[2]?.redirectedRequestId, '1');
+  gate.decide('3', false);
   assert.equal(await redirected, false);
   const waiting = waitForPopupGuard({ ...request, id: 9 });
-  assert.equal(events[2]?.redirectedRequestId, undefined);
+  assert.equal(events[3]?.redirectedRequestId, undefined);
   gate.close();
   assert.equal(await waiting, false);
   assert.equal(await waitForPopupGuard({ ...request, webContentsId: 99 }), true);
   assert.equal(await waitForPopupGuard({ id: 77, resourceType: 'mainFrame', url: 'about:blank', method: 'GET' }), true);
+});
+
+void test('bounds pending document approvals and retains redirect history across interleaved frames', async () => {
+  const guard = guardPopupRequests(105, 'POPUP');
+  const request = { webContentsId: 105, resourceType: 'mainFrame', method: 'GET', url: 'https://example.org/' };
+  const events: Message[] = [];
+  guard.onRequest((event) => events.push(event));
+  const held = Array.from({ length: 128 }, (_, id) => waitForPopupGuard({ ...request, id }));
+  assert.equal(await waitForPopupGuard({ ...request, id: 128 }), false);
+  for (const { requestId } of events) guard.decide(String(requestId), true);
+  assert.equal(
+    (await Promise.all(held)).every((decision) => decision),
+    true,
+  );
+  const next = waitForPopupGuard({ ...request, id: 129 });
+  guard.decide('129', true);
+  assert.equal(await next, true);
+  guard.close();
 });
 
 void test('describes the browser and its tabs to a browser session', async () => {
@@ -732,6 +981,208 @@ void test('gives a client further browser sessions of its own', async () => {
   );
 });
 
+void test('bounds virtual browser sessions and releases a detached browser subtree', async () => {
+  const { transport } = chrome();
+  const agent = await client(transport);
+  let parent: string | undefined;
+  let first = '';
+  for (let n = 1; n < 8; n++) {
+    const reply = await agent.call('Target.attachToBrowserTarget', {}, parent);
+    parent = String((reply.result as Message).sessionId);
+    if (n === 1) first = parent;
+  }
+  assert.notEqual((await agent.call('Target.attachToBrowserTarget')).error, undefined);
+  const tab = (await agent.call('Target.attachToTarget', { targetId: 'TAB1', flatten: true }, parent))
+    .result as Message;
+  await agent.call('Target.detachFromTarget', { sessionId: first });
+  assert.notEqual((await agent.call('Target.getTargets', {}, parent)).error, undefined);
+  assert.notEqual((await agent.call('Runtime.enable', {}, tab.sessionId)).error, undefined);
+  assert.notEqual((await agent.call('Target.attachToBrowserTarget')).result, undefined);
+});
+
+const frameSession = (sessionId: string): Message => ({
+  sessionId,
+  targetInfo: { type: 'iframe', url: 'https://example.org/' },
+});
+const tabAttach = { targetId: 'TAB2', flatten: true };
+
+void test('reserves native capacity before concurrent tab attaches and frees all descendants on a frame detach', async () => {
+  const { transport, replies, emit, ran } = chrome();
+  const agent = await client(transport, 'TAB1');
+  emit('Target.attachedToTarget', frameSession('frame'), 'S1');
+  for (let i = 0; i < 125; i++) emit('Target.attachedToTarget', frameSession('worker' + String(i)), 'frame');
+  let finish!: (reply: Message) => void;
+  replies.set(
+    'Target.attachToTarget',
+    () =>
+      new Promise<Message>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const attaching = agent.call('Target.attachToTarget', tabAttach);
+  const over = await agent.call('Target.attachToTarget', tabAttach);
+  assert.deepEqual(over.error, { code: -32000, message: 'Too many debugger sessions.' });
+  assert.equal(ran('Target.attachToTarget').length, 2);
+  emit('Target.attachedToTarget', frameSession('requested'), 'S1');
+  finish({ sessionId: 'requested' });
+  assert.deepEqual((await attaching).result, { sessionId: 'requested' });
+  emit('Target.detachedFromTarget', { sessionId: 'frame' }, 'S1');
+  assert.notEqual((await agent.call('Runtime.enable', {}, 'worker0')).error, undefined);
+  replies.delete('Target.attachToTarget');
+  assert.notEqual((await agent.call('Target.attachToTarget', tabAttach)).result, undefined);
+  assert.notEqual((await agent.call('Runtime.enable', {}, 'requested')).result, undefined);
+});
+
+void test('recovers native attach reservations when a parent detaches without a Chromium reply', async () => {
+  const { transport, emit, replies } = chrome();
+  const first = await client(transport, 'TAB1');
+  await client(transport, 'TAB2');
+  for (let i = 0; i < 126; i++) emit('Target.attachedToTarget', frameSession('a' + String(i)), 'S1');
+  for (let i = 0; i < 127; i++) emit('Target.attachedToTarget', frameSession('b' + String(i)), 'S2');
+  replies.set('Target.attachToTarget', () => new Promise(() => undefined));
+  const pending = first.call('Target.attachToTarget', tabAttach, 'a0');
+  assert.deepEqual((await first.call('Target.attachToTarget', tabAttach)).error, {
+    code: -32000,
+    message: 'Too many debugger sessions.',
+  });
+  emit('Target.detachedFromTarget', { sessionId: 'a0' }, 'S1');
+  assert.notEqual((await pending).error, undefined);
+  replies.delete('Target.attachToTarget');
+  assert.notEqual((await first.call('Target.attachToTarget', tabAttach)).result, undefined);
+  assert.notEqual((await first.call('Target.attachToTarget', tabAttach)).result, undefined);
+});
+
+void test('retries automatic attachment after capacity returns and retains successful associations', async () => {
+  const { transport, emit, ran } = chrome();
+  const agent = await client(transport);
+  await agent.call('Target.attachToTarget', { targetId: 'TAB1', flatten: true });
+  for (let i = 0; i < 127; i++) emit('Target.attachedToTarget', frameSession('f' + String(i)), 'S1');
+  const enabled = { autoAttach: true, flatten: true };
+  assert.deepEqual((await agent.call('Target.setAutoAttach', enabled)).error, {
+    code: -32000,
+    message: 'Too many debugger sessions.',
+  });
+  assert.equal(ran('Target.attachToTarget').length, 1);
+  for (let i = 0; i < 2; i++) emit('Target.detachedFromTarget', { sessionId: 'f' + String(i) }, 'S1');
+  await agent.call('Target.setAutoAttach', enabled);
+  assert.equal(ran('Target.attachToTarget').length, 3);
+  await agent.call('Target.setAutoAttach', enabled);
+  assert.equal(ran('Target.attachToTarget').length, 3);
+});
+
+void test('a retired automatic attach cannot erase the replacement for the same tab', async () => {
+  const { transport, replies, ran } = chrome();
+  const agent = await client(transport);
+  const enabled = { autoAttach: true, flatten: true };
+  const previous: ((response: Message) => void)[] = [];
+  replies.set('Target.attachToTarget', () => new Promise<Message>((resolve) => previous.push(resolve)));
+  const pending = agent.call('Target.setAutoAttach', enabled);
+  assert.equal(previous.length, 2);
+  await agent.call('Target.setAutoAttach', { autoAttach: false });
+  replies.delete('Target.attachToTarget');
+  await agent.call('Target.setAutoAttach', enabled);
+  for (const [index, finish] of previous.entries()) finish({ sessionId: 'retired' + String(index) });
+  await pending;
+  await agent.call('Target.setAutoAttach', enabled);
+  assert.deepEqual(attached(agent), ['S1', 'S2']);
+  assert.equal(ran('Target.attachToTarget').length, 4);
+  assert.equal(ran('Target.detachFromTarget').length, 2);
+});
+
+void test('holds shared debugger capacity until disconnected sessions finish detaching', async () => {
+  const { transport, emit, replies, ran } = chrome();
+  const first = await client(transport, 'TAB1');
+  const second = await client(transport, 'TAB2');
+  const waiting = await client(transport);
+  for (let i = 0; i < 127; i++) {
+    emit('Target.attachedToTarget', frameSession('a' + String(i)), 'S1');
+    emit('Target.attachedToTarget', frameSession('b' + String(i)), 'S2');
+  }
+  const denied = { code: -32000, message: 'Too many debugger sessions.' };
+  assert.deepEqual((await waiting.call('Target.attachToTarget', tabAttach)).error, denied);
+  let finish!: () => void;
+  replies.set(
+    'Target.detachFromTarget',
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  first.session.close();
+  assert.deepEqual((await waiting.call('Target.attachToTarget', tabAttach)).error, denied);
+  finish();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.notEqual((await waiting.call('Target.attachToTarget', tabAttach)).result, undefined);
+  emit('Target.attachedToTarget', frameSession('over'), 'S2');
+  assert.equal(second.ended(), false);
+  assert.equal(waiting.ended(), false);
+  assert.deepEqual(ran('Target.detachFromTarget').at(-1), {
+    method: 'Target.detachFromTarget',
+    params: { sessionId: 'over' },
+    sessionId: 'S2',
+  });
+  assert.equal(
+    second.events('Target.attachedToTarget').some((event) => (event.params as Message).sessionId === 'over'),
+    false,
+  );
+  assert.deepEqual((await second.call('Runtime.enable', {}, 'over')).error, {
+    code: -32001,
+    message: 'Session not found.',
+  });
+  finish();
+});
+
+void test('retries a failed cleanup and allows a normal reconnect after Chromium releases the session', async () => {
+  const { transport, replies } = chrome();
+  const agent = await client(transport, 'TAB1');
+  let attempts = 0;
+  replies.set('Target.detachFromTarget', () => {
+    if (++attempts === 1) throw new Error('Debugger temporarily busy');
+    return {};
+  });
+  agent.session.close();
+  await eventually(() => attempts === 2, 'Chromium receives the retry');
+  const again = await client(transport, 'TAB2');
+  assert.deepEqual((await again.call('Runtime.enable')).result, { ran: 'Runtime.enable' });
+});
+
+void test('retires an unrecoverable debugger so reopening can start with a fresh budget', async () => {
+  const { transport, replies } = chrome();
+  const closing = await client(transport, 'TAB1');
+  const watcher = await client(transport);
+  replies.set('Target.detachFromTarget', () => {
+    throw new Error('Debugger unavailable');
+  });
+  closing.session.close();
+  await eventually(watcher.ended, 'existing connections are closed');
+  await assert.rejects(client(transport), /Reopen the agent window/);
+  const reopened = await client(chrome().transport, 'TAB1');
+  assert.deepEqual((await reopened.call('Runtime.enable')).result, { ran: 'Runtime.enable' });
+});
+
+void test('cleans up a child when its parent detaches while Chromium is attaching', async () => {
+  const { transport, replies, emit, ran } = chrome();
+  const agent = await client(transport, 'TAB1');
+  emit('Target.attachedToTarget', frameSession('frame'), 'S1');
+  let finish!: (reply: Message) => void;
+  replies.set(
+    'Target.attachToTarget',
+    () =>
+      new Promise<Message>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const request = agent.call('Target.attachToTarget', tabAttach, 'frame');
+  emit('Target.detachedFromTarget', { sessionId: 'frame' }, 'S1');
+  finish({ sessionId: 'late' });
+  assert.notEqual((await request).error, undefined);
+  assert.deepEqual(ran('Target.detachFromTarget').at(-1), {
+    method: 'Target.detachFromTarget',
+    params: { sessionId: 'late' },
+    sessionId: 'frame',
+  });
+});
+
 void test('serves a single tab to a page client', async () => {
   const { transport, sent, emit } = chrome();
   const agent = await client(transport, 'TAB2');
@@ -789,15 +1240,17 @@ void test('passes Chrome’s errors on to the client', async () => {
 });
 
 void test('abandons a tab that closes while Chrome attaches', async () => {
-  const { transport, replies, ran } = chrome();
+  const { transport, replies, ran, closeTab } = chrome();
   const agent = await client(transport);
-  replies.set('Target.getTargetInfo', () => {
-    throw new Error('No target with given id found');
+  replies.set('Target.getTargetInfo', (params) => {
+    if (params?.targetId === 'TAB2') closeTab('TAB2');
+    return { targetInfo: page(String(params?.targetId)) };
   });
   assert.deepEqual((await agent.call('Target.setAutoAttach', { autoAttach: true, flatten: true })).result, {});
-  assert.deepEqual(attached(agent), []);
-  assert.equal(ran('Target.detachFromTarget').length, 2);
-  assert.equal((await agent.call('Runtime.enable', {}, 'S1')).error !== undefined, true);
+  assert.deepEqual(attached(agent), ['S1']);
+  assert.equal(ran('Target.attachToTarget').length, 2);
+  assert.equal(ran('Target.detachFromTarget').length, 1);
+  assert.equal((await agent.call('Runtime.enable', {}, 'S2')).error !== undefined, true);
 
   replies.set('Target.attachToTarget', () => ({}));
   assert.deepEqual((await agent.call('Target.attachToTarget', { targetId: 'TAB1', flatten: true })).error, {
@@ -830,10 +1283,36 @@ void test('drops a tab session whose browser session ended while Chrome attached
   release({ sessionId: 'LATE' });
   await eventually(() => ran('Target.detachFromTarget').length === 1, 'the late session is detached');
   assert.deepEqual(ran('Target.detachFromTarget')[0]?.params, { sessionId: 'LATE' });
-  assert.deepEqual(
-    agent.messages.find((message) => message.id === 50),
-    { id: 50, error: { code: -32001, message: 'Session not found.' }, sessionId: nested },
-  );
+  assert.equal(ids(agent).includes(50), false);
+});
+
+void test('retired sessions keep browser-wide work charged until Chrome answers, without forwarding a late reply', async () => {
+  for (const retirement of ['detach browser session', 'disconnect', 'detach tab']) {
+    const { transport, replies, emit } = chrome({ perClient: 1, total: 1, bytes: 2048 });
+    const first = await client(transport, retirement === 'detach tab' ? 'TAB1' : undefined);
+    const browser =
+      retirement === 'detach browser session'
+        ? String(((await first.call('Target.attachToBrowserTarget')).result as Message).sessionId)
+        : undefined;
+    let finish!: () => void;
+    replies.set(
+      'Browser.getVersion',
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    first.session.send(command(30, 'Browser.getVersion', { sessionId: browser }));
+    if (browser !== undefined) await first.call('Target.detachFromTarget', { sessionId: browser });
+    else if (retirement === 'disconnect') first.session.close();
+    else emit('Target.detachedFromTarget', { sessionId: 'S1' });
+    const second = await client(transport);
+    assert.match(String(((await second.call('SystemInfo.getInfo')).error as Message).message), /outstanding/);
+    finish();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(ids(first).includes(30), false);
+    assert.notEqual((await second.call('SystemInfo.getInfo')).result, undefined);
+  }
 });
 
 void test('ends a client’s sessions when it disconnects', async () => {
@@ -951,17 +1430,17 @@ void test('holds a tab a page opens until the client that pauses new tabs resume
   });
 });
 
-void test('lets a tab a page opens load at once when no client pauses new tabs', async () => {
+void test('keeps popup requests guarded before clients have configured interception', async () => {
   const { transport, openTab } = chrome();
   const agent = await client(transport);
   const unwatched = guard();
   openTab('POPUP1', unwatched.link);
-  assert.deepEqual([unwatched.installed(), unwatched.closed()], [false, 1]);
+  assert.deepEqual([unwatched.installed(), unwatched.closed()], [true, 0]);
 
   await agent.call('Target.setAutoAttach', { autoAttach: true, flatten: true });
   const unpaused = guard();
   openTab('POPUP2', unpaused.link);
-  assert.deepEqual([unpaused.installed(), unpaused.closed()], [false, 1]);
+  assert.deepEqual([unpaused.installed(), unpaused.closed()], [true, 0]);
   await eventually(() => attached(agent).length === 4, 'the client hears about the tabs');
   for (const event of agent.events('Target.attachedToTarget')) {
     assert.equal((event.params as Message).waitingForDebugger, false);
@@ -970,10 +1449,10 @@ void test('lets a tab a page opens load at once when no client pauses new tabs',
   await agent.call('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: true });
   const ignored = guard();
   openTab('POPUP3', ignored.link);
-  assert.equal(ignored.closed(), 1);
+  assert.equal(ignored.installed(), true);
 });
 
-void test('continues a held tab’s documents itself when no client decides them', async () => {
+void test('rejects held documents when no client decides them', async () => {
   const { transport, openTab } = chrome();
   const agent = await client(transport);
   await agent.call('Target.setAutoAttach', PAUSING);
@@ -984,12 +1463,12 @@ void test('continues a held tab’s documents itself when no client decides them
   assert.deepEqual(popup.answers(), []);
 
   await agent.call('Runtime.runIfWaitingForDebugger', {}, 'S3');
-  assert.deepEqual(popup.answers(), [{ method: 'Fetch.continueRequest', params: { requestId: 'job-1' } }]);
+  assert.equal(popup.answers()[0]?.method, 'Fetch.failRequest');
   popup.pause('job-2');
   popup.notify({ requestId: 3 });
   assert.deepEqual(
-    popup.answers().map((command) => command.params),
-    [{ requestId: 'job-1' }, { requestId: 'job-2' }],
+    popup.answers().map((command) => command.params.requestId),
+    ['job-1', 'job-2'],
   );
 });
 
@@ -1103,7 +1582,7 @@ void test('keeps Fetch-only guard requests closed if their voter disconnects or 
   assert.equal(await early, false);
 });
 
-void test('stops guarding a tab a page opened once it closes or nobody is connected', async () => {
+void test('retains the popup guard across client disconnects and releases it on close', async () => {
   const { transport, openTab, closeTab } = chrome();
   const agent = await client(transport);
   await agent.call('Target.setAutoAttach', PAUSING);
@@ -1124,7 +1603,7 @@ void test('stops guarding a tab a page opened once it closes or nobody is connec
   const abandoned = guard();
   openTab('POPUP3', abandoned.link);
   agent.session.close();
-  assert.equal(abandoned.closed(), 1);
+  assert.equal(abandoned.installed(), true);
 
   const other = await client(transport);
   await other.call('Target.setAutoAttach', PAUSING);

@@ -1,5 +1,4 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type { BridgeRoute } from './codex-bridge';
 
 const READ_TIMEOUT_MS = 20_000;
 const CLEANUP_TIMEOUT_MS = 5_000;
@@ -7,6 +6,8 @@ const POLL_MS = 150;
 const TEXT_SETTLED_MS = 1_000;
 const TEXT_SETTLED_WHILE_LOADING_MS = 3_000;
 const TEXT_SETTLE_LIMIT_MS = 8_000;
+export const CHANGED_PAGE =
+  'The shared page changed address. Open the final page in browserclaw and share its address.';
 
 interface PageText {
   title: string;
@@ -223,6 +224,8 @@ async function readTarget(grant: Grant): Promise<PageText> {
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: false }, { signal });
     const command = targetCommands(cdp, sessionId, signal);
     network = trackPage(cdp, sessionId, url.href);
+    await command('Network.enable', {});
+    await command('Network.setCacheDisabled', { cacheDisabled: true });
     await command('Page.enable', {});
     await command('Page.setLifecycleEventsEnabled', { enabled: true });
     await command('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -259,8 +262,7 @@ async function readTarget(grant: Grant): Promise<PageText> {
         )
           throw error;
       }
-      if (value === 'redirected' || network.redirectedFrames.has(frameId))
-        throw new Error('The shared page changed address. Open the final page in browserclaw and share its address.');
+      if (value === 'redirected' || network.redirectedFrames.has(frameId)) throw new Error(CHANGED_PAGE);
       if (
         typeof value === 'object' &&
         value !== null &&
@@ -292,7 +294,7 @@ export class SharedPageReader {
   private grant: Grant | undefined;
   private generation = 0;
 
-  constructor(private readonly connect: () => Promise<PageHost>) {}
+  constructor(private readonly connect: (address: string) => Promise<PageHost>) {}
 
   get enabled(): boolean {
     return this.grant?.browser.isConnected() === true;
@@ -303,7 +305,7 @@ export class SharedPageReader {
     const generation = ++this.generation;
     await this.release();
     if (generation !== this.generation) throw new Error('Page sharing was canceled.');
-    const browser = await this.connect();
+    const browser = await this.connect(url.href);
     try {
       if (generation !== this.generation) throw new Error('Page sharing was canceled.');
       const cdp = await browser.newBrowserCDPSession();
@@ -341,7 +343,7 @@ export class SharedPageReader {
     this.grant = undefined;
     if (!grant) return;
     grant.lifetime.abort();
-    const disconnected = Promise.allSettled([grant.pending]).then(() => grant.browser.close());
+    const disconnected = Promise.all([Promise.allSettled([grant.pending]), grant.browser.close()]);
     const patience = new AbortController();
     try {
       await Promise.race([disconnected, delay(CLEANUP_TIMEOUT_MS, undefined, { signal: patience.signal })]);
@@ -351,13 +353,10 @@ export class SharedPageReader {
   }
 }
 
-export function sharedPageRoute(reader: SharedPageReader): BridgeRoute {
-  return {
-    timeoutMs: READ_TIMEOUT_MS + CLEANUP_TIMEOUT_MS + 3_000,
-    handle: async () => {
-      if (!reader.enabled) return undefined;
-      const page = await reader.read();
-      return { title: page.title.slice(0, 512), text: page.text.slice(0, 32_768) };
-    },
-  };
+export function previewText(page: PageText): PageText {
+  const visible = (value: string): string =>
+    value.replace(/(?!\n)[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, (character) =>
+      character.replace(/./gs, (unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')),
+    );
+  return { title: visible(page.title).slice(0, 512), text: visible(page.text).slice(0, 16_000) };
 }
