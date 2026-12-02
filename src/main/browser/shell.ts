@@ -221,7 +221,7 @@ export class BrowserShell {
           this.extensions.selectTab(contents);
         },
         pageMenu: (contents, params) => this.extensions.menuItems(contents, params),
-        opensInBackground: process.env.BROWSERCLAW_DESKTOP_TEST === '1',
+        opensInBackground: process.env.BROWSERCLAW_TEST === '1',
         openAgents: () => {
           this.openAgents();
         },

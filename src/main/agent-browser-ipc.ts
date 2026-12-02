@@ -57,7 +57,7 @@ function openAgentWindow(shell: BrowserShell): AgentChrome {
     transport.close();
   });
   const chrome: AgentChrome = { transport, exited: window.closed, stop: () => window.close() };
-  if (process.env.BROWSERCLAW_DESKTOP_TEST === '1') {
+  if (process.env.BROWSERCLAW_TEST === '1') {
     const main = globalThis as typeof globalThis & { __browserclawTestAgentChrome?: AgentChrome };
     main.__browserclawTestAgentChrome = chrome;
     void chrome.exited.then(() => {

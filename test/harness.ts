@@ -30,9 +30,9 @@ export function close(server: Server): Promise<void> {
   );
 }
 
-// Launches browserclaw from source, or the packaged app named by BROWSERCLAW_DESKTOP_EXECUTABLE.
+// Launches browserclaw from source, or the packaged app named by BROWSERCLAW_EXECUTABLE.
 export function launchBrowserclaw(userData: string, env: Record<string, string> = {}): Promise<ElectronApplication> {
-  const packaged = process.env.BROWSERCLAW_DESKTOP_EXECUTABLE ?? '';
+  const packaged = process.env.BROWSERCLAW_EXECUTABLE ?? '';
   return electron.launch({
     ...(packaged !== '' ? { executablePath: packaged } : {}),
     cwd: root,
@@ -44,8 +44,8 @@ export function launchBrowserclaw(userData: string, env: Record<string, string> 
       ...Object.fromEntries(
         Object.entries(process.env).filter((pair): pair is [string, string] => pair[1] !== undefined),
       ),
-      BROWSERCLAW_DESKTOP_TEST: '1',
-      BROWSERCLAW_DESKTOP_USER_DATA: userData,
+      BROWSERCLAW_TEST: '1',
+      BROWSERCLAW_USER_DATA: userData,
       ...env,
     },
   });

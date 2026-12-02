@@ -121,7 +121,7 @@ On Linux, run the tests under a display with `xvfb-run -a npm run test:agent`. O
 
 ```bash
 npm run dist:test
-export BROWSERCLAW_DESKTOP_EXECUTABLE="$PWD/release/e2e/mac-arm64/browserclaw.app/Contents/MacOS/browserclaw"
+export BROWSERCLAW_EXECUTABLE="$PWD/release/e2e/mac-arm64/browserclaw.app/Contents/MacOS/browserclaw"
 npm run test:codex
 npm run test:agent
 ```
