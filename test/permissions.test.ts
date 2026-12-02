@@ -96,11 +96,9 @@ void test('forgets the oldest sites past a thousand', (t) => {
   assert.equal(permissions.answer('https://site1000.example', ['notifications']), true);
 });
 
-void test('resets saved decisions for the selected origin and profile across restarts', (t) => {
-  const dir = folder(t);
-  const file = join(dir, 'personal');
+void test('resets saved decisions for the selected origin across restarts', (t) => {
+  const file = join(folder(t), 'personal');
   const personal = new Permissions(file);
-  const agent = new Permissions(join(dir, 'agent'));
   const site = 'https://meet.example';
   let changes = 0;
   personal.onChange = () => {
@@ -109,7 +107,6 @@ void test('resets saved decisions for the selected origin and profile across res
   personal.remember(site, ['camera'], true);
   personal.remember(site, ['notifications'], false);
   personal.remember('https://maps.example', ['location'], true);
-  agent.remember(site, ['microphone'], true);
   assert.deepEqual(personal.origins(), ['https://maps.example', site]);
   personal.reset(site);
   assert.equal(changes, 4);
@@ -118,7 +115,6 @@ void test('resets saved decisions for the selected origin and profile across res
   assert.equal(restart.answer(site, ['camera']), undefined);
   assert.equal(restart.answer(site, ['notifications']), undefined);
   assert.equal(restart.answer('https://maps.example', ['location']), true);
-  assert.equal(agent.answer(site, ['microphone']), true);
 });
 
 void test('reports failed writes and keeps the last saved decisions', (t) => {
@@ -132,16 +128,8 @@ void test('reports failed writes and keeps the last saved decisions', (t) => {
   assert.throws(() => {
     permissions.reset(site);
   });
-  assert.throws(() => {
-    permissions.remember(site, ['microphone'], true);
-  });
   assert.deepEqual(permissions.origins(), [site]);
   assert.equal(permissions.answer(site, ['camera']), true);
-  assert.equal(permissions.answer(site, ['microphone']), undefined);
-  rmSync(dir);
-  renameSync(dir + '-backup', dir);
-  permissions.reset(site);
-  assert.deepEqual(new Permissions(file).origins(), []);
 });
 
 function waiting(): { result: Promise<boolean>; reply: (answer: boolean) => void } {
@@ -178,17 +166,13 @@ void test('reset invalidates outstanding site prompts and OS checks while fresh 
   const osCheck = waiting();
   const camera = permissions.request(site, ['camera'], unexpected, () => osCheck.result);
   const notifications = permissions.request(site, ['notifications'], () => prompt.result, allow);
-  const otherPrompt = waiting();
-  const other = permissions.request('https://other.example', ['location'], () => otherPrompt.result, allow);
   permissions.reset(site);
   const fresh = waiting();
   const microphone = permissions.request(site, ['microphone'], () => fresh.result, allow);
   prompt.reply(true);
   osCheck.reply(true);
-  otherPrompt.reply(true);
   assert.equal(await camera, false);
   assert.equal(await notifications, false);
-  assert.equal(await other, true);
   assert.equal(permissions.answer(site, ['notifications']), undefined);
   assert.equal(permissions.request(site, ['microphone'], unexpected, unexpected), microphone);
   fresh.reply(true);

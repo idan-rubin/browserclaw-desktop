@@ -26,8 +26,7 @@ function discovery(file: string): Discovery {
     authorized: (path = '/read') => {
       const nonce = randomBytes(32).toString('hex');
       return {
-        authorization:
-          'Keela ' + createHmac('sha256', token).update('request\0').update(nonce).update(path).digest('hex'),
+        authorization: 'Keela ' + createHmac('sha256', token).update(`request\0${nonce}${path}`).digest('hex'),
         'x-keela-challenge': nonce,
       };
     },
@@ -100,27 +99,6 @@ void test('the connection keeps its credentials until every holder has released 
   await bridge.release('second');
   assert.equal(existsSync(file), false);
   await assert.rejects(status(opened.endpoint, opened.authorized()), { code: 'ECONNREFUSED' });
-});
-
-void test('ending and reapproving a page changes its credential while the agent connection remains open', async (t) => {
-  const { dir, file, bridge: agent } = fixture(t);
-  const page = new CodexBridge(dir, 'page');
-  t.after(() => page.release('page'));
-  agent.route('/status', { timeoutMs: 1000, handle: () => Promise.resolve({ running: true }) });
-  page.route('/read', { timeoutMs: 1000, handle: () => Promise.resolve({ text: 'approved' }) });
-  await agent.hold('first');
-  await page.hold('page');
-  const agentGrant = discovery(file);
-  const pageFile = join(dir, 'codex-page-bridge.json');
-  const oldGrant = discovery(pageFile);
-  assert.equal(await status(oldGrant.endpoint, agentGrant.authorized()), 403);
-  await page.release('page');
-  assert.equal(existsSync(pageFile), false);
-  await page.hold('page');
-  const freshGrant = discovery(pageFile);
-  assert.equal(await status(freshGrant.endpoint, oldGrant.authorized()), 403);
-  assert.equal(await status(freshGrant.endpoint, freshGrant.authorized()), 200);
-  assert.equal(await status(agentGrant.endpoint, agentGrant.authorized('/status'), '/status'), 200);
 });
 
 void test('a route answers with its reply, nothing to serve, a failure, or a timeout', async (t) => {

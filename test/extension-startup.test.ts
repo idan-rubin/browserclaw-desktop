@@ -90,7 +90,7 @@ void test('startup awaits the latest installed extension and its worker, and rep
   }
 });
 
-void test('an extension whose background service does not start stays loaded and is reported', async (t) => {
+void test('an extension whose background service does not start stays loaded at startup but fails activation', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'keela-extension-worker-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const packages = new ExtensionPackages(root);
@@ -123,25 +123,33 @@ void test('an extension whose background service does not start stays loaded and
         return Promise.resolve(reader);
       },
     }),
-    serviceWorkers: { startWorkerForScope: () => Promise.reject(new Error('Fixture worker error.')) },
+    serviceWorkers: {
+      startWorkerForScope: () =>
+        attempts++ % 2 === 0 ? Promise.reject(new Error('Fixture worker error.')) : new Promise(() => undefined),
+    },
   } as unknown as Session;
+  let attempts = 0;
   const warn = t.mock.method(console, 'warn', () => undefined);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const loading = packages.loadInstalled(session);
-  const settled = loading.then(
-    () => true,
-    () => true,
-  );
   const nextTurn = (): Promise<boolean> =>
     new Promise((resolve) => {
       setImmediate(() => {
         resolve(false);
       });
     });
-  while (!(await Promise.race([settled, nextTurn()]))) t.mock.timers.tick(100);
-  assert.deepEqual(await loading, [`Reader: ${WORKER_STOPPED}`]);
+  const settle = async <T>(work: Promise<T>): Promise<T> => {
+    const settled = work.then(
+      () => true,
+      () => true,
+    );
+    while (!(await Promise.race([settled, nextTurn()]))) t.mock.timers.tick(100);
+    return work;
+  };
+  assert.deepEqual(await settle(packages.loadInstalled(session)), [`Reader: ${WORKER_STOPPED}`]);
   assert.deepEqual(removed, []);
-  assert.equal(warn.mock.callCount(), 1);
+  await assert.rejects(settle(packages.activate(session, id, path)), { message: WORKER_STOPPED });
+  assert.deepEqual(removed, [id]);
+  assert.equal(warn.mock.callCount(), 2);
 });
 
 void test('an extension that cannot start is named and does not keep the others from starting', async () => {

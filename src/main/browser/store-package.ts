@@ -20,7 +20,7 @@ function only(fields: ByteFields, tag: number): Buffer {
   return values[0];
 }
 
-function idFor(bytes: Buffer): string {
+export function idFor(bytes: Buffer): string {
   return bytes.toString('hex').replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
 }
 
@@ -103,7 +103,7 @@ async function downloadStorePackage(id: string, home: string, chromeVersion: str
   return unpackStorePackage(Buffer.concat(chunks, total), id, home);
 }
 
-export async function unpackStorePackage(bytes: Buffer, id: string, home: string): Promise<string> {
+async function unpackStorePackage(bytes: Buffer, id: string, home: string): Promise<string> {
   const { archive, key } = await verifyStorePackage(bytes, id);
   const zip = new AdmZip(archive);
   if (zip.getEntryCount() > 20_000) return invalid();

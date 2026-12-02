@@ -347,200 +347,82 @@ void test('keeps the cookie jar of the shared profile away from the agent', asyn
 void test('forwards ordinary editing keys with canonical native codes and no OS edit commands', async () => {
   const { transport, sent } = chrome();
   const agent = await client(transport, 'TAB1');
-  const input = { key: 'Enter', type: 'keyDown', text: '\r', commands: ['insertNewline'] };
-  await agent.call('Input.dispatchKeyEvent', input);
+  const physical = { code: 'NumpadEnter', location: 3, autoRepeat: true, isKeypad: true, text: '\r' };
+  const native = { windowsVirtualKeyCode: 45, nativeVirtualKeyCode: 45, commands: ['paste'] };
+  await agent.call('Input.dispatchKeyEvent', { key: 'Enter', type: 'rawKeyDown', ...physical, ...native });
   assert.deepEqual(sent.at(-1)?.params, {
     key: 'Enter',
-    type: 'keyDown',
+    type: 'rawKeyDown',
     modifiers: 0,
     windowsVirtualKeyCode: 13,
-    text: '\r',
+    ...physical,
   });
-  assert.notEqual(
-    (await agent.call('Input.dispatchKeyEvent', { key: 'Insert', type: 'keyDown', modifiers: 8 })).error,
-    undefined,
-  );
-  for (const key of ['A', 'é', ' ']) {
-    assert.equal(
-      (await agent.call('Input.dispatchKeyEvent', { key, type: 'keyUp', modifiers: 8, unmodifiedText: key })).error,
-      undefined,
-    );
+  const codes = { A: 65, ' ': 32, Shift: 16, '/': 191, '?': 191, ')': 48, '!': 49, '(': 57, '\\': 220, '"': 222, é: 0 };
+  for (const [key, code] of Object.entries(codes)) {
+    await agent.call('Input.dispatchKeyEvent', { key, type: 'keyDown', modifiers: 8 });
+    assert.equal(sent.at(-1)?.params?.windowsVirtualKeyCode, code, key);
   }
-  assert.notEqual(
-    (await agent.call('Input.dispatchKeyEvent', { key: 'Unidentified', type: 'keyDown' })).error,
-    undefined,
-  );
-  assert.notEqual((await agent.call('Input.dispatchKeyEvent', { key: 'Delete', modifiers: 8 })).error, undefined);
-  assert.notEqual((await agent.call('Input.dispatchKeyEvent', { key: 'a', modifiers: 2 })).error, undefined);
+  for (const refused of [
+    { key: 'Insert', modifiers: 8 },
+    { key: 'Unidentified' },
+    { key: 'Delete', modifiers: 8 },
+    { key: 'a', modifiers: 2 },
+  ]) {
+    assert.notEqual((await agent.call('Input.dispatchKeyEvent', refused)).error, undefined);
+  }
   assert.notEqual(
     (await agent.call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'middle' })).error,
     undefined,
   );
 });
 
-void test('keeps the physical key details pages read and derives codes for symbol keys', async () => {
-  const { transport, sent } = chrome();
-  const agent = await client(transport, 'TAB1');
-  const physical = { code: 'NumpadEnter', location: 3, autoRepeat: true, isKeypad: true };
-  await agent.call('Input.dispatchKeyEvent', {
-    key: 'Enter',
-    type: 'rawKeyDown',
-    ...physical,
-    windowsVirtualKeyCode: 45,
-    nativeVirtualKeyCode: 45,
-    commands: ['paste'],
-  });
-  assert.deepEqual(sent.at(-1)?.params, {
-    key: 'Enter',
-    type: 'rawKeyDown',
-    modifiers: 0,
-    windowsVirtualKeyCode: 13,
-    ...physical,
-  });
-  const unusable = { code: 'Key A', location: 4, autoRepeat: 'yes', isKeypad: 1, text: 7, unmodifiedText: 7 };
-  await agent.call('Input.dispatchKeyEvent', { key: 'a', type: 'keyDown', ...unusable });
-  assert.deepEqual(sent.at(-1)?.params, { key: 'a', type: 'keyDown', modifiers: 0, windowsVirtualKeyCode: 65 });
-  for (const location of [0, 1, 2]) {
-    await agent.call('Input.dispatchKeyEvent', { key: 'Shift', type: 'keyDown', location, code: 7 });
-    assert.deepEqual(sent.at(-1)?.params, {
-      key: 'Shift',
-      type: 'keyDown',
-      modifiers: 0,
-      windowsVirtualKeyCode: 16,
-      location,
-    });
-  }
-  const symbols: [string, number][] = [
-    ['/', 191],
-    ['?', 191],
-    [')', 48],
-    ['!', 49],
-    ['(', 57],
-    ['\\', 220],
-    ['"', 222],
-    ['é', 0],
-  ];
-  for (const [key, code] of symbols) {
-    await agent.call('Input.dispatchKeyEvent', { key, type: 'keyDown' });
-    assert.equal(sent.at(-1)?.params?.windowsVirtualKeyCode, code, key);
-  }
-});
-
 const command = (id: number, method: string, more: Message = {}): string => JSON.stringify({ id, method, ...more });
 const ids = (agent: Client): unknown[] => agent.messages.map((message) => message.id);
 
-void test('queues commands past the running limit and runs them in order as Chrome completes earlier ones', async () => {
-  const { transport, replies, ran } = chrome();
-  const agent = await client(transport, 'TAB1');
-  let finish!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  replies.set('Page.enable', () => pending);
-  const sent = Array.from({ length: 70 }, (_, index) => 1000 + index);
-  for (const id of sent) agent.session.send(command(id, 'Page.enable'));
-  assert.equal(ran('Page.enable').length, 64);
-  assert.deepEqual(agent.messages, []);
-  finish();
-  await eventually(() => agent.messages.length === 70, 'every command has completed');
-  assert.deepEqual(ids(agent), sent);
-  assert.equal(ran('Page.enable').length, 70);
-  assert.deepEqual((await agent.call('Runtime.enable')).result, { ran: 'Runtime.enable' });
-});
-
-void test('refuses a command once too many are waiting and keeps the connection', async () => {
+void test('shares the budget for outstanding command data between clients and frees it as commands finish', async () => {
   const { transport, replies } = chrome();
-  const agent = await client(transport, 'TAB1');
-  replies.set('Page.enable', () => new Promise(() => undefined));
-  for (let id = 1000; id < 1000 + 64 + 1024; id++) agent.session.send(command(id, 'Page.enable'));
-  assert.deepEqual(agent.messages, []);
-  agent.session.send(command(5000, 'Page.enable'));
-  assert.deepEqual(agent.messages, [
-    { id: 5000, error: { code: -32000, message: 'Too many outstanding browser commands.' } },
-  ]);
-  assert.equal(agent.ended(), false);
-});
-
-void test('shares the running limit between clients and frees what a disconnected client left waiting', async () => {
-  const { transport, replies, ran } = chrome();
   const first = await client(transport, 'TAB1');
-  const second = await client(transport, 'TAB2');
-  const third = await client(transport);
+  const second = await client(transport);
   const finish: (() => void)[] = [];
   replies.set('Page.enable', () => new Promise<void>((resolve) => finish.push(resolve)));
-  for (let id = 1000; id < 1064; id++) {
-    first.session.send(command(id, 'Page.enable'));
-    second.session.send(command(id, 'Page.enable'));
-  }
-  third.session.send(command(2000, 'Browser.getVersion'));
-  assert.equal(ran('Browser.getVersion').length, 0);
-  finish[0]?.();
-  await eventually(() => ids(third).includes(2000), 'the waiting client gets the freed capacity');
-
   const large = (id: number): string =>
     command(id, 'Page.enable', { params: { padding: 'a'.repeat(MAX_CDP_MESSAGE_BYTES - 65536) } });
-  second.session.send(large(3000));
-  second.session.send(large(3001));
+  first.session.send(large(3000));
+  first.session.send(large(3001));
   assert.throws(() => {
-    third.session.send(large(3002));
+    second.session.send(large(3002));
   }, /outstanding/);
-  second.session.close();
-  third.session.send(large(3003));
-  await eventually(() => ids(third).includes(3003), 'the freed budget accepts another large command');
-  assert.equal(third.ended(), false);
+  finish[0]?.();
+  await eventually(() => ids(first).includes(3000), 'the finished command frees its budget');
+  second.session.send(large(3003));
+  await eventually(() => ids(second).includes(3003), 'the freed budget accepts another large command');
+  assert.equal(second.ended(), false);
 });
 
-void test('closing a queued-only page client releases its byte budget for the other clients', async () => {
-  const { transport, emit, replies, ran } = chrome();
-  const first = await client(transport, 'TAB1');
-  const second = await client(transport, 'TAB2');
-  const page = await client(transport, 'TAB1');
-  let finish!: () => void;
-  const waiting = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  replies.set('Page.enable', () => waiting);
-  for (let id = 0; id < 64; id++) {
-    first.session.send(command(id, 'Page.enable'));
-    second.session.send(command(id, 'Page.enable'));
-  }
-  const params = { padding: 'a'.repeat(MAX_CDP_MESSAGE_BYTES - 65536) };
-  page.session.send(command(1000, 'Page.enable', { params }));
-  page.session.send(command(1001, 'Page.enable', { params }));
-  assert.equal(ran('Page.enable').length, 128);
-  emit('Target.detachedFromTarget', { sessionId: 'S3' });
-  assert.equal(page.ended(), true);
-  second.session.send(command(2000, 'Page.enable', { params }));
-  finish();
-  await eventually(() => ids(second).includes(2000), 'remaining client uses the released budget');
-  assert.equal(ran('Page.enable').length, 129);
-});
-
-void test('delivers results larger than an agent command may be, such as a full-page screenshot', async () => {
+void test('delivers results larger than a command may be and ends only what exceeds the reply budget', async () => {
   const { transport, replies, emit } = chrome();
   const agent = await client(transport, 'TAB1');
+  const other = await client(transport, 'TAB2');
   const screenshot = 'a'.repeat(MAX_CDP_MESSAGE_BYTES + 1024);
   replies.set('Page.captureScreenshot', () => ({ data: screenshot }));
   assert.equal(((await agent.call('Page.captureScreenshot')).result as Message).data, screenshot);
   emit('Runtime.consoleAPICalled', { type: 'log', args: [{ value: screenshot }] }, 'S1');
-  assert.equal(agent.ended(), false);
   assert.equal(agent.events('Runtime.consoleAPICalled').length, 1);
-});
-
-void test('fails only the command whose result is too large to send', async () => {
-  const { transport, replies } = chrome();
-  const agent = await client(transport, 'TAB1');
   replies.set('Page.captureScreenshot', () => ({ data: 'a'.repeat(MAX_CDP_REPLY_BYTES) }));
   assert.deepEqual((await agent.call('Page.captureScreenshot')).error, {
     code: -32000,
     message: 'The reply is too large.',
   });
   assert.equal(agent.ended(), false);
-  assert.deepEqual((await agent.call('Runtime.enable')).result, { ran: 'Runtime.enable' });
+  emit('Page.loadEventFired', { notice: 'a'.repeat(MAX_CDP_REPLY_BYTES) }, 'S1');
+  assert.deepEqual([agent.ended(), other.ended()], [true, false]);
+  emit('Target.attachedToTarget', frameSession('CHILD'), 'S2');
+  emit('Target.receivedMessageFromTarget', { sessionId: 'CHILD', message: '{' }, 'S2');
+  assert.equal(other.ended(), true);
 });
 
-void test('answers the commands Chrome abandons when a session closes and frees their capacity', async () => {
-  const { transport, replies, emit, ran } = chrome();
+void test('answers the commands Chrome abandons when a session closes', async () => {
+  const { transport, replies, emit } = chrome();
   const agent = await client(transport);
   await agent.call('Target.setAutoAttach', { autoAttach: true, flatten: true });
   emit('Target.attachedToTarget', frameSession('FRAME'), 'S1');
@@ -553,45 +435,20 @@ void test('answers the commands Chrome abandons when a session closes and frees 
         answerLate = resolve;
       }),
   );
-  for (let id = 1000; id < 1064; id++) agent.session.send(command(id, 'Runtime.evaluate', { sessionId: 'FRAME' }));
-  agent.session.send(command(2000, 'Runtime.enable', { sessionId: 'S1' }));
-  assert.equal(ran('Runtime.enable').length, 0);
-
+  for (const id of [1000, 1001]) agent.session.send(command(id, 'Runtime.evaluate', { sessionId: 'FRAME' }));
   emit('Target.detachedFromTarget', { sessionId: 'FRAME' }, 'S1');
-  const abandoned = agent.messages.slice(before, before + 64);
   assert.deepEqual(
-    abandoned,
-    Array.from({ length: 64 }, (_, index) => ({
-      id: 1000 + index,
+    agent.messages.slice(before, before + 2),
+    [1000, 1001].map((id) => ({
+      id,
       error: { code: -32000, message: 'The session closed before the command finished.' },
       sessionId: 'FRAME',
     })),
   );
-  await eventually(() => ids(agent).includes(2000), 'the waiting command runs');
   const answered = agent.messages.length;
   answerLate({ result: 'late' });
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(agent.messages.length, answered);
-});
-
-void test('disconnects only the receiving client when a browser event exceeds its wire budget', async () => {
-  const { transport, emit } = chrome();
-  const agent = await client(transport, 'TAB1');
-  const other = await client(transport, 'TAB2');
-  emit('Page.loadEventFired', { notice: 'a'.repeat(MAX_CDP_REPLY_BYTES) }, 'S1');
-  assert.equal(agent.ended(), true);
-  assert.equal(other.ended(), false);
-  assert.equal((await other.call('Page.enable')).error, undefined);
-});
-
-void test('ends only the client whose nested debugger message cannot be read', async () => {
-  const { transport, emit } = chrome();
-  const agent = await client(transport, 'TAB1');
-  const other = await client(transport, 'TAB2');
-  emit('Target.attachedToTarget', frameSession('CHILD'), 'S1');
-  emit('Target.receivedMessageFromTarget', { sessionId: 'CHILD', message: '{' }, 'S1');
-  assert.equal(agent.ended(), true);
-  assert.equal(other.ended(), false);
 });
 
 void test('screens commands and events on both flattened and nested sessions', async () => {

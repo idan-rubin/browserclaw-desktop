@@ -35,8 +35,6 @@ export interface AgentTabs {
 }
 
 interface Client {
-  pending: number;
-  waiting: { bytes: number; run(): void }[];
   root: string;
   message(text: string): void;
   ended(): void;
@@ -103,9 +101,6 @@ const BROWSER_TARGET = {
 const MAX_BROWSER_SESSIONS = 8;
 const MAX_CLIENT_DEBUGGERS = 128;
 const MAX_DEBUGGERS = 256;
-const MAX_CLIENT_COMMANDS = 64;
-const MAX_COMMANDS = 128;
-const MAX_WAITING_COMMANDS = 1024;
 const NO_GPU_DETAILS = {
   devices: [],
   driverBugWorkarounds: [],
@@ -284,14 +279,7 @@ const SYMBOL_KEYS = new Map<string, number>([
     '\'"': 222,
   }).flatMap(([keys, code]) => keys.split('').map((key) => [key, code] as const)),
 ]);
-const KEY_DETAILS: Record<string, (value: unknown) => boolean> = {
-  code: (value) => typeof value === 'string' && /^[A-Za-z0-9]{1,32}$/.test(value),
-  location: (value) => value === 0 || value === 1 || value === 2 || value === 3,
-  autoRepeat: (value) => typeof value === 'boolean',
-  isKeypad: (value) => typeof value === 'boolean',
-  text: (value) => typeof value === 'string',
-  unmodifiedText: (value) => typeof value === 'string',
-};
+const KEY_DETAILS = ['code', 'location', 'autoRepeat', 'isKeypad', 'text', 'unmodifiedText'];
 
 function editingKey(params: Message): Message {
   const { key, type } = params;
@@ -304,9 +292,10 @@ function editingKey(params: Message): Message {
     if (!/^[^\u0000-\u001f\u007f-\u009f]$/u.test(key)) throw new ProtocolError(-32602, 'Unsupported editing key.');
     virtualKey = /^[A-Za-z0-9 ]$/.test(key) ? key.toUpperCase().charCodeAt(0) : (SYMBOL_KEYS.get(key) ?? 0);
   }
-  const details = Object.entries(KEY_DETAILS).flatMap(([name, valid]): [string, unknown][] =>
-    valid(params[name]) ? [[name, params[name]]] : [],
-  );
+  const details = KEY_DETAILS.filter((name) => params[name] !== undefined).map((name): [string, unknown] => [
+    name,
+    params[name],
+  ]);
   return { key, type, modifiers, windowsVirtualKeyCode: virtualKey, ...Object.fromEntries(details) };
 }
 
@@ -352,7 +341,6 @@ export class TabTransport implements ChromeTransport {
   private readonly announced = new Map<string, Promise<void>>();
   private readonly popups = new Map<string, Popup>();
   private readonly decisions = new Map<string, Decision>();
-  private inFlight = 0;
   private inFlightBytes = 0;
   private readonly unanswered = new Map<string, Set<() => void>>();
   private sequence = 0;
@@ -410,8 +398,6 @@ export class TabTransport implements ChromeTransport {
   async connect(onMessage: (text: string) => void, onClose: () => void, targetId?: string): Promise<ChromeSession> {
     if (this.failure !== undefined) throw this.failure;
     const client: Client = {
-      pending: 0,
-      waiting: [],
       root: '',
       message: onMessage,
       ended: onClose,
@@ -436,7 +422,6 @@ export class TabTransport implements ChromeTransport {
 
   private disconnect(client: Client): void {
     if (!this.clients.delete(client)) return;
-    for (const { bytes } of client.waiting.splice(0)) this.inFlightBytes -= bytes;
     for (const browser of client.browsers.values()) this.stopPausingDocuments(browser);
     for (const [sessionId, session] of this.tabSessions) if (session.client === client) this.detach(sessionId);
     for (const [sessionId, owner] of this.owners) if (owner.client === client) this.owners.delete(sessionId);
@@ -810,22 +795,19 @@ export class TabTransport implements ChromeTransport {
     const session = this.tabSessions.get(sessionId);
     if (session !== undefined) {
       this.forget(sessionId);
-      // Drop a page client's queue before releasing native commands can resume waiting clients.
       if (session.browser === undefined) this.end(session.client);
     }
     this.releaseNative(sessionId);
-    if (session?.browser !== undefined) {
+    if (session?.browser !== undefined)
       this.emit(session.browser, 'Target.detachedFromTarget', { sessionId, targetId: session.targetId });
-    }
   }
 
   private receive(client: Client, text: string): void {
     if (!this.clients.has(client)) throw new Error('The Chrome session is closed.');
     const bytes = Buffer.byteLength(text);
     if (bytes > MAX_CDP_MESSAGE_BYTES) throw new Error('Chrome message is too large.');
-    if (this.inFlightBytes + bytes > 2 * MAX_CDP_MESSAGE_BYTES) {
+    if (this.inFlightBytes + bytes > 2 * MAX_CDP_MESSAGE_BYTES)
       throw new Error('Too many outstanding browser commands.');
-    }
     const request: unknown = JSON.parse(text);
     const id = record(request) ? request.id : undefined;
     const method = record(request) ? request.method : undefined;
@@ -836,63 +818,33 @@ export class TabTransport implements ChromeTransport {
     const address = session === client.root ? {} : { sessionId: session };
     const params = record(request.params) ? request.params : {};
     const failed = (message: string, code = -32000): Message => ({ id, error: { code, message }, ...address });
-    if (client.waiting.length >= MAX_WAITING_COMMANDS) {
-      this.send(client, failed('Too many outstanding browser commands.'));
-      return;
+    let awaiting: Set<() => void> | undefined;
+    if (typeof session === 'string' && this.owners.get(session)?.client === client) {
+      awaiting = this.unanswered.get(session) ?? new Set();
+      this.unanswered.set(session, awaiting);
     }
-    const run = (): void => {
-      const awaiting = this.awaiting(client, session);
-      let answered = false;
-      const reply = (answer: Message): void => {
-        if (answered) return;
-        answered = true;
-        awaiting?.delete(abandon);
-        client.pending--;
-        this.inFlight--;
-        this.inFlightBytes -= bytes;
-        this.send(client, answer, failed('The reply is too large.'));
-        this.resume(client);
-      };
-      const abandon = (): void => {
-        reply(failed('The session closed before the command finished.'));
-      };
-      awaiting?.add(abandon);
-      client.pending++;
-      this.inFlight++;
-      this.command(client, session, method, params).then(
-        (result) => {
-          reply({ id, result: result ?? {}, ...address });
-        },
-        (error: unknown) => {
-          reply(
-            failed(
-              error instanceof Error ? error.message : String(error),
-              error instanceof ProtocolError ? error.code : undefined,
-            ),
-          );
-        },
-      );
+    let answered = false;
+    const reply = (answer: Message): void => {
+      if (answered) return;
+      answered = true;
+      awaiting?.delete(abandon);
+      this.inFlightBytes -= bytes;
+      this.send(client, answer, failed('The reply is too large.'));
     };
+    const abandon = (): void => {
+      reply(failed('The session closed before the command finished.'));
+    };
+    awaiting?.add(abandon);
     this.inFlightBytes += bytes;
-    if (client.waiting.length === 0 && this.hasCapacity(client)) run();
-    else client.waiting.push({ bytes, run });
-  }
-
-  private awaiting(client: Client, session: unknown): Set<() => void> | undefined {
-    if (typeof session !== 'string' || this.owners.get(session)?.client !== client) return undefined;
-    const commands = this.unanswered.get(session) ?? new Set();
-    this.unanswered.set(session, commands);
-    return commands;
-  }
-
-  private hasCapacity(client: Client): boolean {
-    return client.pending < MAX_CLIENT_COMMANDS && this.inFlight < MAX_COMMANDS;
-  }
-
-  private resume(finished: Client): void {
-    for (const client of [finished, ...this.clients]) {
-      while (client.waiting.length > 0 && this.hasCapacity(client)) client.waiting.shift()?.run();
-    }
+    this.command(client, session, method, params).then(
+      (result) => {
+        reply({ id, result: result ?? {}, ...address });
+      },
+      (error: unknown) => {
+        const code = error instanceof ProtocolError ? error.code : undefined;
+        reply(failed(error instanceof Error ? error.message : String(error), code));
+      },
+    );
   }
 
   private async command(client: Client, session: unknown, method: string, params: Message): Promise<unknown> {

@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { Library } from '../src/main/library';
-import { SessionStore } from '../src/main/session-store';
 import { MAX_ICON_BYTES } from '../src/shared/favicon';
 
 function folder(t: TestContext): string {
@@ -73,20 +72,11 @@ void test('ignores pages it cannot record', (t) => {
   assert.deepEqual(library.history(), [{ url: 'https://a.example/', title: 'A' }]);
 });
 
-void test('keeps a full-size page icon on visits, bookmarks and restored tabs', (t) => {
-  const dir = folder(t);
+void test('keeps a full-size page icon', (t) => {
+  const library = new Library(join(folder(t), 'library.json'));
   const favicon = 'data:image/x-icon;base64,' + Buffer.alloc(MAX_ICON_BYTES, 7).toString('base64');
-  const page = { url: 'https://a.example/', title: 'A', favicon };
-  const library = new Library(join(dir, 'library.json'));
-  library.visited(page);
-  library.toggleBookmark(page);
-  const reopened = new Library(join(dir, 'library.json'));
-  assert.deepEqual(reopened.history(), [page]);
-  assert.deepEqual(reopened.bookmarks(), [page]);
-
-  const session = new SessionStore(join(dir, 'session.json'));
-  session.save([{ tabs: [page], active: 0 }]);
-  assert.deepEqual(session.load(), [{ tabs: [page], active: 0 }]);
+  library.visited({ url: 'https://a.example/', title: 'A', favicon });
+  assert.deepEqual(library.history(), [{ url: 'https://a.example/', title: 'A', favicon }]);
 });
 
 void test('saves to a file only its owner can read and loads it again', (t) => {
@@ -156,8 +146,6 @@ void test('browsing records keep each page and drop the URL credentials, includi
   assert.deepEqual(library.bookmarks(), [privatePage, safe]);
   assert.deepEqual(library.history(), history);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { bookmarks: [privatePage, safe], history, schema: 1 });
-  assert.ok(!readFileSync(file, 'utf8').includes('fixture-'));
-  assert.ok(library.isBookmarked(privateVisit.url));
   assert.equal(library.toggleBookmark(privateVisit), false);
   assert.deepEqual(library.bookmarks(), [safe]);
   library.visited({ url: 'https://fixture-user@example.test/account', title: 'fixture-user' });

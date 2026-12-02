@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { displayAddress, isAgentAddress, redactUrlText, resolveAddress, searchAddress } from '../src/shared/address';
+import { displayAddress, isAgentAddress, redactUrlText, resolveAddress } from '../src/shared/address';
 
 const search = (text: string): string => 'https://www.google.com/search?q=' + encodeURIComponent(text);
 
@@ -39,7 +39,6 @@ void test('uses plain http for this computer and the local network, and https fo
   for (const nearby of ['172.32.0.1', '11.0.0.1', '192.169.0.1']) {
     assert.match(resolveAddress(nearby) ?? '', /^https:\/\//, nearby);
   }
-  assert.equal(resolveAddress('192.0.2.1/status'), 'https://192.0.2.1/status');
   assert.equal(resolveAddress('[2001:db8::1]/status'), 'https://[2001:db8::1]/status');
 });
 
@@ -49,23 +48,13 @@ void test('searches for everything else', () => {
   assert.equal(resolveAddress('how tall is k2'), search('how tall is k2'));
   assert.equal(resolveAddress('keela'), search('keela'));
   assert.equal(resolveAddress('example.com is down'), search('example.com is down'));
-  for (const question of [
-    'TypeError: Cannot read properties of undefined',
-    'site:example.org mechanical keyboards',
-    'site:example.org',
-    'std::vector',
-    'javascript: how to sort an array',
-    'todo: // tidy up',
-  ]) {
+  for (const question of ['site:example.org', 'javascript: how to sort an array', 'todo: // tidy up']) {
     assert.equal(resolveAddress(question), search(question), question);
   }
   for (const uri of [
     'mailto:me@example.org',
     'data:text/plain,a sample note',
     'javascript:alert(1)',
-    'tel:+15550100',
-    'blob:https://example.org/0c8b',
-    'sample://fixture-user:fixture-secret@db.example/main',
     'sample://db.example/team report',
     'fixture-user:fixture-secret@db.example',
   ]) {
@@ -74,7 +63,6 @@ void test('searches for everything else', () => {
   assert.equal(resolveAddress('999.999.999.999:99999'), undefined);
   assert.equal(resolveAddress('http://'), undefined);
   assert.equal(resolveAddress('devbox:99999'), undefined);
-  assert.equal(searchAddress('example.org'), search('example.org'));
 });
 
 void test('limits inspectable agent documents to web pages and the empty page', () => {

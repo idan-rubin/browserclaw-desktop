@@ -212,9 +212,7 @@ export class KeelaWindow {
       return;
     }
     const url = URL.parse(address);
-    if (url === null || !isWeb(address) || url.username !== '' || url.password !== '') {
-      throw new Error(unstable);
-    }
+    if (url === null || !isWeb(address) || url.username !== '' || url.password !== '') throw new Error(unstable);
     const selection = tab.shown;
     const frame = contents.mainFrame;
     let navigated = false;
@@ -235,9 +233,8 @@ export class KeelaWindow {
         contents.mainFrame !== frame ||
         contents.getURL() !== address ||
         frame.url !== address
-      ) {
+      )
         throw new Error(unstable);
-      }
     };
     contents.on('did-start-navigation', navigation);
     let cookies: Awaited<ReturnType<typeof signInCookies>>;
@@ -908,7 +905,7 @@ export class KeelaWindow {
     const address = this.address(tab);
     const safeAddress = displayAddress(address);
     if (tab.omitFromRecords || address !== safeAddress) return safeAddress;
-    if (tab.asleep !== undefined) return redactUrlText(tab.asleep.title);
+    if (tab.asleep !== undefined) return tab.asleep.title;
     return redactUrlText(tab.view.webContents.getTitle() || address || 'New Tab');
   }
 

@@ -6,7 +6,6 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { DownloadItem, Session, WebContents } from 'electron';
 import { saveDownloads } from '../src/main/downloads';
-import type { DownloadRules } from '../src/main/downloads';
 
 interface Download {
   prevented: boolean;
@@ -15,7 +14,7 @@ interface Download {
   finish(state: string): void;
 }
 
-function downloads(t: TestContext, rules: Partial<DownloadRules>) {
+function downloads(t: TestContext, rules: Partial<Parameters<typeof saveDownloads>[1]>) {
   const folder = mkdtempSync(join(tmpdir(), 'keela-downloads-'));
   t.after(() => {
     rmSync(folder, { recursive: true, force: true });
@@ -75,29 +74,25 @@ void test('saves a download the person asked for under a free name and reports i
   assert.deepEqual(finished, [join(folder, 'statement (1).pdf')]);
 });
 
-void test('asks where to save a clicked download that can run code', (t) => {
+void test('asks where to save a download that is not a document or media file, or that the page started on its own', (t) => {
   const { folder, download } = downloads(t, {});
-  for (const name of ['Installer.dmg', 'setup.command', 'Tool.APP', 'install.sh', 'update.pkg']) {
-    const clicked = download(name, true);
-    assert.equal(clicked.savedTo, undefined);
-    assert.equal(clicked.suggested, join(folder, name));
+  for (const name of [
+    'Installer.dmg',
+    'disk.sparseimage',
+    'tool.mjs',
+    'Tool.APP',
+    'archive.zip',
+    'notes.txt.command',
+  ]) {
+    assert.equal(download(name, true).suggested, join(folder, name));
   }
-  assert.equal(download('notes.dmg.txt', true).savedTo, join(folder, 'notes.dmg.txt'));
-});
-
-void test('asks where to save a download the page started without a click', (t) => {
-  const { folder, download } = downloads(t, {});
-  const started = download('invoice.pdf', false);
-  assert.equal(started.prevented, false);
-  assert.equal(started.savedTo, undefined);
-  assert.equal(started.suggested, join(folder, 'invoice.pdf'));
+  assert.equal(download('invoice.pdf', false).suggested, join(folder, 'invoice.pdf'));
+  assert.equal(download('photo.JPG', true).savedTo, join(folder, 'photo.JPG'));
 });
 
 void test('asks the person about every agent download and refuses those the page started on its own', (t) => {
   const { folder, download } = downloads(t, { clicked: 'ask', unclicked: 'refuse' });
-  const clicked = download('invoice.pdf', true);
-  assert.equal(clicked.savedTo, undefined);
-  assert.equal(clicked.suggested, join(folder, 'invoice.pdf'));
+  assert.equal(download('invoice.pdf', true).suggested, join(folder, 'invoice.pdf'));
   assert.equal(download('invoice.pdf', false).prevented, true);
 });
 

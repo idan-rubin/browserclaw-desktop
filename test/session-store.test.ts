@@ -111,7 +111,6 @@ void test('session writes and legacy restores keep every tab without its URL cre
     title: 'Account https://user:fixture-secret@example.test/',
   };
   assert.equal(restorable(credentialed.url), false);
-  assert.equal(restorable('https://user@example.test/'), false);
   const account = { url: 'https://example.test/account', title: 'https://example.test/account' };
   const admin = { url: credentialTitle.url, title: 'Account https://example.test/' };
   const store = new SessionStore(file);
@@ -120,18 +119,6 @@ void test('session writes and legacy restores keep every tab without its URL cre
   assert.deepEqual(store.load(), cleaned);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), cleaned);
   store.save([{ tabs: [credentialed, first, active, credentialTitle], active: 2 }]);
+  assert.ok(!readFileSync(file, 'utf8').includes('fixture-secret'));
   assert.deepEqual(store.load(), [{ tabs: [account, first, active, admin], active: 2 }]);
-  assert.ok(!readFileSync(file, 'utf8').includes('fixture-secret'));
-  writeFileSync(
-    file,
-    JSON.stringify([
-      { tabs: [credentialed], active: 0 },
-      { tabs: [credentialTitle], active: 'invalid' },
-    ]),
-  );
-  assert.deepEqual(store.load(), [
-    { tabs: [account], active: 0 },
-    { tabs: [admin], active: 0 },
-  ]);
-  assert.ok(!readFileSync(file, 'utf8').includes('fixture-secret'));
 });

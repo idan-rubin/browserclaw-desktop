@@ -116,13 +116,13 @@ export class CodexBridge {
     const path = req.url ?? '';
     const supplied = Buffer.from(req.headers.authorization ?? '');
     const authorization = Buffer.from(
-      'Keela ' + createHmac('sha256', token).update('request\0').update(nonce).update(path).digest('hex'),
+      'Keela ' + createHmac('sha256', token).update(`request\0${nonce}${path}`).digest('hex'),
     );
     if (supplied.length !== authorization.length || !timingSafeEqual(supplied, authorization)) {
       res.writeHead(403).end();
       return;
     }
-    const route = req.method === 'GET' && req.url !== undefined ? this.routes.get(req.url) : undefined;
+    const route = req.method === 'GET' ? this.routes.get(path) : undefined;
     if (route === undefined) {
       res.writeHead(404).end();
       return;
@@ -144,13 +144,7 @@ export class CodexBridge {
       if (reply === undefined) res.writeHead(404).end();
       else {
         const body = JSON.stringify(reply);
-        const proof = createHmac('sha256', token)
-          .update('response\0')
-          .update(nonce)
-          .update(path)
-          .update('\0')
-          .update(body)
-          .digest('hex');
+        const proof = createHmac('sha256', token).update(`response\0${nonce}${path}\0${body}`).digest('hex');
         res.writeHead(200, { 'Content-Type': 'application/json', 'X-Keela-Proof': proof }).end(body);
       }
     } catch {

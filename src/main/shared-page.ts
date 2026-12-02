@@ -356,13 +356,8 @@ export class SharedPageReader {
 // Render invisible formatting controls explicitly in both the preview and the shared copy.
 export function previewText(page: PageText): PageText {
   const visible = (value: string): string =>
-    value.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, (character) =>
-      character === '\n'
-        ? character
-        : character
-            .split('')
-            .map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'))
-            .join(''),
+    value.replace(/(?!\n)[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, (character) =>
+      character.replace(/./gs, (unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')),
     );
   return { title: visible(page.title).slice(0, 512), text: visible(page.text).slice(0, 16_000) };
 }

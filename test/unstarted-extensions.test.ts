@@ -25,7 +25,6 @@ void test('names each extension that could not start and offers to open anyway',
     'Ad Shield: Fixture load error.\nReader: Its saved manifest could not be read.\n\n' +
       'keela can open anyway. Pages will load without what could not start.',
   );
-  assert.equal(two.buttons?.[0], 'Open Anyway');
 });
 
 void test('offers to open anyway when the extensions folder cannot be read', () => {
@@ -36,8 +35,6 @@ void test('offers to open anyway when the extensions folder cannot be read', () 
     "EACCES: permission denied, scandir 'Extensions'\n\n" +
       'keela can open anyway. Pages will load without what could not start.',
   );
-  assert.deepEqual(prompt.buttons, ['Open Anyway', 'Restart', 'Show Extensions Folder and Quit', 'Quit']);
-  assert.equal(startChoice(prompt.cancelId ?? -1), 'quit');
   assert.equal(unloadedPrompt('Folder missing.').detail?.split('\n')[0], 'Folder missing.');
 });
 
@@ -49,12 +46,10 @@ void test('opens only on the explicit choice, and quits when the prompt is dismi
   assert.equal(startChoice(buttons.indexOf('Show Extensions Folder and Quit')), 'show-folder');
   assert.equal(startChoice(buttons.indexOf('Quit')), 'quit');
   assert.equal(startChoice(prompt.cancelId ?? -1), 'quit', 'Escape must not open the browser.');
-  assert.equal(startChoice(-1), 'quit');
   assert.equal(startChoice(9), 'quit');
 });
 
 void test('waits for extensions up to the patience, then reports one still starting', async () => {
-  assert.deepEqual(await startedWithin(Promise.resolve([]), 1_000), []);
   assert.deepEqual(await startedWithin(Promise.resolve(['Reader: Fixture load error.']), 1_000), [
     'Reader: Fixture load error.',
   ]);

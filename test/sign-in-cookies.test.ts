@@ -11,7 +11,7 @@ const host = 'account.example.test';
 const top = { topLevelSite: 'https://example.test', hasCrossSiteAncestor: false };
 const other = { topLevelSite: 'https://other.test', hasCrossSiteAncestor: false };
 const approved = (...cookies: Cookie[]): Approved => ({ cookies, topLevelSite: top.topLevelSite });
-const signedIn: Cookie = {
+const installed = {
   name: 'session',
   value: 'selected',
   domain: host,
@@ -19,12 +19,12 @@ const signedIn: Cookie = {
   secure: true,
   httpOnly: true,
   sameSite: 'Strict',
-  session: true,
-  expires: -1,
   priority: 'Medium',
   sourceScheme: 'Secure',
   sourcePort: 443,
-};
+} as const;
+const signedIn: Cookie = { ...installed, session: true, expires: -1 };
+const expired = { ...installed, value: '', expires: 1 };
 
 // The staging debugger is attached to a blank document. Supplying a URL to Network.getCookies
 // selects its unpartitioned cookies but does not change the debugger's top-level partition key.
@@ -70,50 +70,18 @@ void test('expires the stale parent-domain and matching partition cookies and in
   ];
   const agent = inspector([parent, topPartition, ...retained], [signedIn, ...retained], true);
   await replaceSignInCookies(agent, address, approved({ ...signedIn, domain: '.example.test' }));
-  const removed = agent.writes.filter((entry) => entry.value === '');
-  assert.equal(removed.length, 2);
-  assert.ok(
-    removed.every((entry) => entry.name === signedIn.name && entry.path === signedIn.path && entry.expires === 1),
-  );
-  assert.ok(removed.some((entry) => entry.domain === '.example.test' && entry.partitionKey === undefined));
-  assert.deepEqual(removed.find((entry) => entry.domain === host)?.partitionKey, top);
-  const installed = agent.writes.filter((entry) => entry.value !== '');
-  assert.equal(installed.length, 1);
-  const [copy] = installed;
-  assert.ok(copy);
-  assert.equal(copy.name, signedIn.name);
-  assert.equal(copy.value, signedIn.value);
-  assert.equal(copy.path, signedIn.path);
-  assert.equal(copy.domain, host);
-  assert.equal(copy.url, undefined);
-  assert.equal(copy.partitionKey, undefined);
-});
-
-void test('copies a non-Secure cookie from HTTPS without upgrading it or changing its source port', async () => {
-  const preference = { ...signedIn, name: 'theme', value: 'green', secure: false, httpOnly: false, sourcePort: 8443 };
-  const agent = inspector([], [preference], true);
-  await replaceSignInCookies(agent, address, approved(preference));
-  const [copy] = agent.writes;
-  assert.ok(copy);
-  assert.equal(copy.domain, host);
-  assert.equal(copy.url, undefined);
-  assert.equal(copy.secure, false);
-  assert.equal(copy.sourcePort, 8443);
+  assert.deepEqual(agent.writes, [
+    { ...expired, domain: '.example.test' },
+    { ...expired, partitionKey: top },
+    installed,
+  ]);
 });
 
 void test('handing back a signed-out page clears its previous session and preserves unrelated partitions', async () => {
   const retained = { ...signedIn, partitionKey: other };
   const agent = inspector([signedIn, retained], [retained], true);
   await replaceSignInCookies(agent, address, approved());
-  assert.equal(agent.writes.length, 1);
-  const [removal] = agent.writes;
-  assert.ok(removal);
-  assert.equal(removal.name, signedIn.name);
-  assert.equal(removal.domain, host);
-  assert.equal(removal.path, signedIn.path);
-  assert.equal(removal.value, '');
-  assert.equal(removal.expires, 1);
-  assert.equal(removal.partitionKey, undefined);
+  assert.deepEqual(agent.writes, [expired]);
 });
 
 void test('rejects source cookies that would collapse into the same host-only identity', async () => {
@@ -154,30 +122,26 @@ void test('uses the hostname without its port when Chromium reports an empty reg
   }
 });
 
-void test('rejects handback when Chromium acknowledges the write but its final cookies differ', async () => {
-  for (const actual of [
-    [],
-    [{ ...signedIn, value: 'previous' }],
-    [{ ...signedIn, domain: '.example.test' }],
-    [{ ...signedIn, httpOnly: false }],
-    [signedIn, { ...signedIn, partitionKey: top }],
-  ]) {
-    const agent = inspector([], actual, true);
-    await assert.rejects(replaceSignInCookies(agent, address, approved(signedIn)), /could not match/i);
-    assert.equal(agent.writes.length, 1);
-  }
-});
-
-void test('rejects a missing approved identity and an extended persistent session lifetime', async () => {
+void test('rejects handback and expires what was installed when the final cookies differ', async () => {
   const persistent = { ...signedIn, session: false, expires: 1_880_000_000 };
-  const extended = { ...persistent, expires: persistent.expires + 86_400 };
-  await assert.rejects(
-    replaceSignInCookies(inspector([], [extended], true), address, approved(persistent)),
-    /could not match/i,
-  );
   const second = { ...signedIn, name: 'language', value: 'en' };
-  await assert.rejects(
-    replaceSignInCookies(inspector([], [signedIn, signedIn], true), address, approved(signedIn, second)),
-    /could not match/i,
-  );
+  for (const [selected, actual] of [
+    [[signedIn], []],
+    [[signedIn], [{ ...signedIn, value: 'previous' }]],
+    [[signedIn], [{ ...signedIn, domain: '.example.test' }]],
+    [[signedIn], [{ ...signedIn, httpOnly: false }]],
+    [[signedIn], [signedIn, { ...signedIn, partitionKey: top }]],
+    [[persistent], [{ ...persistent, expires: persistent.expires + 86_400 }]],
+    [
+      [signedIn, second],
+      [signedIn, signedIn],
+    ],
+  ] satisfies [Cookie[], Cookie[]][]) {
+    const agent = inspector([], actual, true);
+    await assert.rejects(replaceSignInCookies(agent, address, approved(...selected)), /could not match/i);
+    assert.deepEqual(
+      agent.writes.slice(selected.length).map(({ name, value, expires }) => ({ name, value, expires })),
+      actual.map(({ name }) => ({ name, value: '', expires: 1 })),
+    );
+  }
 });

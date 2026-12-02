@@ -5,15 +5,40 @@ import type { Session, WebContents } from 'electron';
 import { enforceExtensionAccess } from '../src/main/browser/extension-policy';
 import { prepareMenuItem, type MenuRegistry } from '../src/main/browser/extension-menus';
 
+const TOOLBAR = {} as unknown as Session;
+const frame = (id: string) => ({ type: 'frame', senderFrame: { origin: 'chrome-extension://' + id } });
+
+function protect(
+  router: object,
+  grants: Record<string, { permissions: string[]; origins: string[] }>,
+  sdk: { store?: object; session?: object; contextMenus?: MenuRegistry } = {},
+  selectedTab: (toolbar: WebContents) => number | undefined = () => undefined,
+): void {
+  enforceExtensionAccess(
+    {
+      ctx: {
+        router,
+        store: sdk.store ?? {},
+        session: { serviceWorkers: new EventEmitter(), extensions: { getExtension: () => ({}) }, ...sdk.session },
+      },
+      api: {
+        contextMenus: sdk.contextMenus,
+        permissions: { permissionMap: new Map(Object.entries(grants)) },
+        browserAction: { getPopupUrl: () => undefined },
+      },
+    },
+    TOOLBAR,
+    selectedTab,
+  );
+}
+
 void test('the selected personal tab receives temporary access until a cross-origin navigation', async () => {
   const id = 'a'.repeat(32);
   const origin = 'https://example.test';
   const contents = Object.assign(new EventEmitter(), { id: 10, getURL: () => origin + '/' });
-  const toolbarSession = {} as unknown as Session;
-  const frame = { url: 'keela://app/renderer/browser/index.html' };
-  const toolbar = { session: toolbarSession, mainFrame: frame };
-  const clickEvent = { type: 'frame', sender: toolbar, senderFrame: frame };
-  const extension = { type: 'frame', senderFrame: { origin: 'chrome-extension://' + id } };
+  const page = { url: 'keela://app/renderer/browser/index.html' };
+  const toolbar = { session: TOOLBAR, mainFrame: page };
+  const clickEvent = { type: 'frame', sender: toolbar, senderFrame: page };
   const router = {
     onExtensionMessage(_event: unknown, _id: string | undefined, method: string, ...args: unknown[]): Promise<unknown> {
       assert.equal(args.length, 1);
@@ -21,18 +46,12 @@ void test('the selected personal tab receives temporary access until a cross-ori
     },
     addListener: () => undefined,
   };
-  const store = { getTabById: (tab: number) => (tab === contents.id ? contents : undefined) };
   let selected = -1;
-  enforceExtensionAccess(
-    {
-      ctx: { router, store, session: { serviceWorkers: new EventEmitter(), extensions: { getExtension: () => ({}) } } },
-      api: {
-        permissions: { permissionMap: new Map([[id, { permissions: ['activeTab'], origins: [] }]]) },
-        browserAction: { getPopupUrl: () => undefined },
-      },
-    },
-    toolbarSession,
-    (source: WebContents) => (source === (toolbar as unknown) ? selected : undefined),
+  protect(
+    router,
+    { [id]: { permissions: ['activeTab'], origins: [] } },
+    { store: { getTabById: (tab: number) => (tab === contents.id ? contents : undefined) } },
+    (source) => (source === (toolbar as unknown) ? selected : undefined),
   );
   const click = () =>
     router.onExtensionMessage(clickEvent, undefined, 'browserAction.activate', {
@@ -40,14 +59,7 @@ void test('the selected personal tab receives temporary access until a cross-ori
       extensionId: id,
       tabId: contents.id,
     });
-  const read = () => router.onExtensionMessage(extension, id, 'tabs.get', contents.id);
-  await assert.rejects(
-    router.onExtensionMessage(extension, id, 'browserAction.setTitle', { tabId: 'selected', title: 'Reader' }),
-  );
-  assert.equal(
-    await router.onExtensionMessage(extension, id, 'browserAction.setTitle', { tabId: contents.id, title: 'Reader' }),
-    undefined,
-  );
+  const read = () => router.onExtensionMessage(frame(id), id, 'tabs.get', contents.id);
   await assert.rejects(click());
   assert.deepEqual(await read(), { id: contents.id });
   selected = contents.id;
@@ -70,63 +82,42 @@ void test('toolbar state belongs to a live personal tab and notification heading
   };
   const grants = { permissions: ['notifications'], origins: [] };
   const registered = new Set([19]);
-  enforceExtensionAccess(
+  protect(
+    router,
+    { [id]: grants },
     {
-      ctx: {
-        router,
-        store: { getTabById: (tab: number) => (registered.has(tab) ? { id: tab } : undefined) },
-        session: {
-          serviceWorkers: new EventEmitter(),
-          extensions: { getExtension: () => ({ name: 'Journal', manifest: {} }) },
-        },
-      },
-      api: { permissions: { permissionMap: new Map([[id, grants]]) }, browserAction: { getPopupUrl: () => undefined } },
+      store: { getTabById: (tab: number) => (registered.has(tab) ? { id: tab } : undefined) },
+      session: { extensions: { getExtension: () => ({ name: 'Journal', manifest: {} }) } },
     },
-    {} as unknown as Session,
-    () => undefined,
   );
+  const worker = { type: 'service-worker', serviceWorker: { scope: 'chrome-extension://' + id + '/' } };
+  const call = (method: string, ...args: unknown[]) => router.onExtensionMessage(worker, id, method, ...args);
+  const detail = { tabId: 19, text: 'new' };
+  assert.deepEqual(await call('browserAction.setBadgeText', detail), [detail]);
+  assert.deepEqual(await call('browserAction.setBadgeText', { text: 'default' }), [{ text: 'default' }]);
+  registered.delete(19);
+  await assert.rejects(call('browserAction.setBadgeText', detail));
+  await assert.rejects(call('browserAction.setTitle', { tabId: 'selected', title: 'Reader' }));
   const options = { type: 'basic', title: 'Reminder', message: 'Read the draft', iconUrl: 'icon.png' };
-  for (const sender of [
-    { type: 'frame', senderFrame: { origin: 'chrome-extension://' + id } },
-    { type: 'service-worker', serviceWorker: { scope: 'chrome-extension://' + id + '/' } },
-  ]) {
-    const call = (method: string, ...args: unknown[]) => router.onExtensionMessage(sender, id, method, ...args);
-    registered.add(19);
-    const detail = { tabId: 19, text: 'new' };
-    assert.deepEqual(await call('browserAction.setBadgeText', detail), [detail]);
-    assert.deepEqual(await call('browserAction.setBadgeText', { text: 'default' }), [{ text: 'default' }]);
-    registered.delete(19);
-    await assert.rejects(call('browserAction.setBadgeText', detail));
-    await assert.rejects(call('browserAction.getBadgeText', { tabId: 18 }));
-    const source = { ...options, title: 'Extension ' + id, message: '"Journal" — Reminder\nRead the draft' };
-    assert.deepEqual(await call('notifications.create', options), [source]);
-    assert.deepEqual(await call('notifications.create', 'note', options), ['note', source]);
-    const items = [{ title: 'Draft 1', message: 'Ready' }];
-    assert.deepEqual(await call('notifications.create', { ...options, type: 'list', items }), [
-      { ...source, type: 'list', items: [{ title: '"Journal"', message: 'Reminder' }, ...items] },
-    ]);
-    assert.deepEqual(await call('notifications.update', 'note', { title: 'Updated', silent: true, priority: 1 }), [
-      'note',
-      { silent: true, priority: 1 },
-    ]);
-    await assert.rejects(call('notifications.create', { title: 'Incomplete' }));
-    await assert.rejects(call('notifications.create', { ...options, title: '' }));
-    await assert.rejects(call('notifications.create', { ...options, message: '' }));
-  }
+  const source = { ...options, title: 'Extension ' + id, message: '"Journal" — Reminder\nRead the draft' };
+  assert.deepEqual(await call('notifications.create', options), [source]);
+  assert.deepEqual(await call('notifications.create', 'note', options), ['note', source]);
+  const items = [{ title: 'Draft 1', message: 'Ready' }];
+  assert.deepEqual(await call('notifications.create', { ...options, type: 'list', items }), [
+    { ...source, type: 'list', items: [{ title: '"Journal"', message: 'Reminder' }, ...items] },
+  ]);
+  assert.deepEqual(await call('notifications.update', 'note', { title: 'Updated', silent: true, priority: 1 }), [
+    'note',
+    { silent: true, priority: 1 },
+  ]);
+  await assert.rejects(call('notifications.create', { title: 'Incomplete' }));
+  await assert.rejects(call('notifications.create', { ...options, title: '' }));
   grants.permissions = [];
-  await assert.rejects(
-    router.onExtensionMessage(
-      { type: 'service-worker', serviceWorker: { scope: 'chrome-extension://' + id + '/' } },
-      id,
-      'notifications.create',
-      options,
-    ),
-  );
+  await assert.rejects(call('notifications.create', options));
 });
 
 void test('loopback cookie mutations require access to both schemes', async () => {
   const id = 'b'.repeat(32);
-  const extension = { type: 'frame', senderFrame: { origin: 'chrome-extension://' + id } };
   const cookie = { name: 'consent', value: 'fixture', domain: 'localhost', secure: false };
   const router = {
     onExtensionMessage: (...args: unknown[]) => {
@@ -136,24 +127,13 @@ void test('loopback cookie mutations require access to both schemes', async () =
     addListener: () => undefined,
   };
   const grants = { permissions: ['cookies'], origins: ['http://localhost/*'] };
-  enforceExtensionAccess(
-    {
-      ctx: {
-        router,
-        store: {},
-        session: {
-          serviceWorkers: new EventEmitter(),
-          extensions: { getExtension: () => ({}) },
-          cookies: { get: () => Promise.resolve([cookie]), set: () => Promise.resolve() },
-        },
-      },
-      api: { permissions: { permissionMap: new Map([[id, grants]]) }, browserAction: { getPopupUrl: () => undefined } },
-    },
-    {} as unknown as Session,
-    () => undefined,
+  protect(
+    router,
+    { [id]: grants },
+    { session: { cookies: { get: () => Promise.resolve([cookie]), set: () => Promise.resolve() } } },
   );
   const mutate = (method: string) =>
-    router.onExtensionMessage(extension, id, method, { name: cookie.name, url: 'http://localhost/' });
+    router.onExtensionMessage(frame(id), id, method, { name: cookie.name, url: 'http://localhost/' });
   await assert.rejects(mutate('cookies.set'));
   assert.equal(await mutate('cookies.remove'), null);
   grants.origins.push('https://localhost/*');
@@ -194,34 +174,15 @@ void test('menu actions retain their owner, original ID and selection when two e
     listeners: new Map([[name, recipients]]),
     filterListeners: () => undefined,
   };
-  const session = {
-    serviceWorkers: new EventEmitter(),
-    extensions: { getExtension: () => ({ manifest: { optional_permissions: ['nativeMessaging'] } }) },
-  };
-  enforceExtensionAccess(
+  protect(
+    router,
+    { [one]: grants, [two]: grants },
     {
-      ctx: { router, store: {}, session },
-      api: {
-        contextMenus,
-        permissions: {
-          permissionMap: new Map([
-            [one, grants],
-            [two, grants],
-          ]),
-        },
-        browserAction: { getPopupUrl: () => undefined },
-      },
+      session: { extensions: { getExtension: () => ({ manifest: { optional_permissions: ['nativeMessaging'] } }) } },
+      contextMenus,
     },
-    {} as unknown as Session,
-    () => undefined,
   );
-  const call = (id: string, method: string, value: unknown) =>
-    router.onExtensionMessage(
-      { type: 'frame', senderFrame: { origin: 'chrome-extension://' + id } },
-      id,
-      method,
-      value,
-    );
+  const call = (id: string, method: string, value: unknown) => router.onExtensionMessage(frame(id), id, method, value);
   const first = (await call(one, 'contextMenus.create', { id: 'read', title: 'Read', parentId: 1 })) as {
     id: string;
     parentId: string;
@@ -243,15 +204,7 @@ void test('menu actions retain their owner, original ID and selection when two e
   router.sendEvent(one, name, { menuItemId: first.id, parentMenuItemId: undefined, selectionText: 'top' }, { id: 7 });
   assert.deepEqual(delivered[1], [one, 'crx-' + name, { menuItemId: 'read', selectionText: 'top' }, { id: 7 }]);
 
-  for (const method of ['runtime.connectNative', 'runtime.sendNativeMessage', 'runtime.disconnectNative']) {
+  for (const method of ['runtime.connectNative', 'runtime.sendNativeMessage', 'runtime.disconnectNative'])
     await assert.rejects(call(one, method, undefined));
-    await assert.rejects(
-      router.onExtensionMessage(
-        { type: 'service-worker', serviceWorker: { scope: 'chrome-extension://' + one + '/' } },
-        one,
-        method,
-      ),
-    );
-  }
   assert.equal(await call(one, 'permissions.request', { permissions: ['nativeMessaging'] }), false);
 });

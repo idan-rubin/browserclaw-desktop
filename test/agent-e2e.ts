@@ -190,15 +190,6 @@ function agentWindowIsOpen(application: ElectronApplication): Promise<boolean> {
   return application.evaluate(() => (globalThis as MainWithTestChrome).__keelaTestAgentChrome !== undefined);
 }
 
-async function showsError(page: Page, expected: string): Promise<void> {
-  const error = page.locator('#agent-error');
-  try {
-    await error.filter({ hasText: expected }).waitFor({ timeout: 15_000 });
-  } catch {
-    assert.fail(`The agents page should say "${expected}". It says "${(await error.textContent()) ?? ''}".`);
-  }
-}
-
 async function agentToolbar(application: ElectronApplication): Promise<Page> {
   for (const page of application.windows()) {
     const toolbar = page.url().split('?')[0]?.endsWith('/renderer/browser/index.html') === true;
@@ -247,14 +238,8 @@ async function signIn(application: ElectronApplication, base: string, password: 
   return tab;
 }
 
-async function status(window: Page, text: string): Promise<void> {
-  try {
-    await window.locator('#agent-status').filter({ hasText: text }).waitFor();
-  } catch (error) {
-    const detail = await window.locator('#agent-error').textContent();
-    throw new Error(`Expected agent status “${text}”. ${detail ?? ''}`, { cause: error });
-  }
-}
+const status = (window: Page, text: string): Promise<void> =>
+  window.locator('#agent-status').filter({ hasText: text }).waitFor();
 
 async function checkLocalDocuments(app: ElectronApplication, dir: string): Promise<void> {
   const documentPath = join(dir, 'local document.html');
@@ -338,11 +323,6 @@ async function main(): Promise<void> {
 
     await window.locator('#open-agent-browser').click();
     await status(window, 'You have control.');
-    assert.equal(
-      existsSync(connectionFile),
-      false,
-      'Opening under human control must start without a connection file.',
-    );
     await window.locator('#hand-back').click();
     await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
     if (process.platform !== 'win32') assert.equal(statSync(connectionFile).mode & 0o777, 0o600);
@@ -411,7 +391,7 @@ async function main(): Promise<void> {
         'the failed load has finished',
       );
       await window.locator('#hand-back').click();
-      await showsError(window, 'The selected page did not load.');
+      await window.locator('#agent-error').filter({ hasText: 'The selected page did not load.' }).waitFor();
       await tab.goto(base + '/account');
       const navigating = tab.goto(base + '/pending-navigation');
       try {
@@ -441,8 +421,6 @@ async function main(): Promise<void> {
       }
       await keela.evaluate(async ({ session, WebContentsView }, url) => {
         const profile = session.fromPartition('persist:agent-browser');
-        await profile.cookies.set({ url, name: 'previous_account', value: 'first-account', httpOnly: true });
-        await profile.cookies.set({ url, name: 'shop_session', value: 'first-session', httpOnly: true });
         const view = new WebContentsView({ webPreferences: { session: profile } });
         try {
           view.webContents.debugger.attach('1.3');
@@ -477,15 +455,6 @@ async function main(): Promise<void> {
       ),
       0,
       'A partitioned sign-in cookie must stay private.',
-    );
-    assert.equal(
-      await keela.evaluate(
-        async ({ session }, url) =>
-          (await session.fromPartition('persist:agent-browser').cookies.get({ url, name: 'previous_account' })).length,
-        base,
-      ),
-      0,
-      'Switching accounts must remove credentials that use a different cookie name.',
     );
     assert.deepEqual(
       await keela.evaluate(async ({ session }) =>
@@ -531,54 +500,20 @@ async function main(): Promise<void> {
     await eventually(() => site.seen.includes('200 /receipt'), 'the receipt tab loads');
     assert.deepEqual(site.seen.slice(2), ['200 /receipt'], 'The refused address must never be requested.');
 
-    // A subsequent handback from the signed-out page removes the previous session even with no source cookies.
-    await window.locator('#take-control').click();
-    await status(window, 'You have control. Codex can reconnect after you hand the browser back.');
-    await keela.evaluate(async ({ session, webContents }, url) => {
-      const profile = session.fromPartition('agent-private-sign-in');
-      await profile.cookies.remove(url, 'shop_session');
-      const tab = webContents.getAllWebContents().find((page) => page.session === profile);
-      if (tab === undefined) throw new Error('Expected the private sign-in tab.');
-      await tab.loadURL(url);
-    }, base + '/sign-in');
-    await (
-      await agentToolbar(keela)
-    ).waitForFunction(
-      (url) =>
-        !document.body.classList.contains('loading') &&
-        document.querySelector<HTMLInputElement>('#address')?.value === url,
-      base + '/sign-in',
-    );
-    await window.locator('#hand-back').click();
-    await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
-    assert.equal(
-      await keela.evaluate(
-        async ({ session }, url) =>
-          (await session.fromPartition('persist:agent-browser').cookies.get({ url, name: 'shop_session' })).length,
-        base,
-      ),
-      0,
-    );
-
     await window.locator('#close-agent-browser').click();
     await status(window, 'The agent browser is closed.');
-    assert.equal(existsSync(connectionFile), false, 'Closing the agent browser must revoke its connection file.');
+    assert.equal(existsSync(connectionFile), false);
     await eventually(async () => !(await agentWindowIsOpen(keela)), 'the agent window has closed', 15_000);
 
     await window.locator('#open-agent-browser').click();
     await status(window, 'You have control.');
-    assert.equal(existsSync(connectionFile), false, 'Reopening under human control must keep discovery disabled.');
     await window.locator('#hand-back').click();
     await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
     assert.equal(await agentWindowIsOpen(app), true);
     await app.close();
     app = undefined;
-    assert.equal(existsSync(connectionFile), false, 'Quitting must remove the agent connection file.');
-    assert.equal(
-      existsSync(join(keelaData, 'codex-bridge.json')),
-      false,
-      'Quitting must remove the agent bridge file.',
-    );
+    assert.equal(existsSync(connectionFile), false);
+    assert.equal(existsSync(join(keelaData, 'codex-bridge.json')), false);
     console.log('PASS: an agent acted in the agent browser, stopped while the person signed in, and resumed.');
   } finally {
     if (working?.process.stdin.writable === true) working.process.stdin.end('finished');

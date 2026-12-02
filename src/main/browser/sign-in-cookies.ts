@@ -83,6 +83,15 @@ function parameters(cookie: Cookie, domain: string) {
   };
 }
 
+function expired(cookie: Cookie) {
+  return {
+    ...parameters(cookie, cookie.domain),
+    ...(cookie.partitionKey === undefined ? {} : { partitionKey: cookie.partitionKey }),
+    value: '',
+    expires: 1,
+  };
+}
+
 // Reconcile the agent's cookies for the selected page while the gateway is locked.
 // Expiration targets the precise stored domain, path and partition. Private cookies are only installed host-only.
 export async function replaceSignInCookies(
@@ -101,18 +110,10 @@ export async function replaceSignInCookies(
   const stale = (await current()).filter(
     (cookie) => !unpartitioned(cookie) || cookie.domain !== url.hostname || !expected.has(identity(cookie)),
   );
-  const cookies = [
-    ...stale.map((cookie) => ({
-      ...parameters(cookie, cookie.domain),
-      ...(cookie.partitionKey === undefined ? {} : { partitionKey: cookie.partitionKey }),
-      value: '',
-      expires: 1,
-    })),
-    ...approved.cookies.map((cookie) => parameters(cookie, url.hostname)),
-  ];
+  const cookies = [...stale.map(expired), ...approved.cookies.map((cookie) => parameters(cookie, url.hostname))];
   if (cookies.length > 0) await inspector.sendCommand('Network.setCookies', { cookies });
   const installed = await current();
-  if (
+  const differs =
     installed.length !== expected.size ||
     installed.some((cookie) => {
       const id = identity(cookie);
@@ -130,7 +131,8 @@ export async function replaceSignInCookies(
         source.sourceScheme !== cookie.sourceScheme ||
         source.sourcePort !== cookie.sourcePort
       );
-    })
-  )
-    throw new Error('The agent profile could not match the selected page’s cookies. Hand it back again to retry.');
+    });
+  if (!differs) return;
+  await inspector.sendCommand('Network.setCookies', { cookies: installed.map(expired) });
+  throw new Error('The agent profile could not match the selected page’s cookies. Hand it back again to retry.');
 }

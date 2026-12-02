@@ -30,10 +30,10 @@ if (answer !== undefined) {
         blocked.push(error instanceof Error ? error.message : String(error));
       }
     }
-    const { message, detail, buttons } = options;
+    const { message, buttons } = options;
     writeFileSync(
       join(app.getPath('userData'), 'prompt.json'),
-      JSON.stringify({ message, detail, buttons, blocked, windows: BaseWindow.getAllWindows().length }),
+      JSON.stringify({ message, blocked, windows: BaseWindow.getAllWindows().length }),
     );
     return Promise.resolve({ response: buttons?.indexOf(answer) ?? -1, checkboxChecked: false });
   };

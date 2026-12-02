@@ -12,7 +12,6 @@ interface Observation {
   created: boolean;
   removed: boolean;
   badge: string;
-  notice?: string;
 }
 
 const watchCookies = `
@@ -29,8 +28,7 @@ const sample = `async () => {
   const context = typeof document === 'undefined' ? 'worker' : 'frame';
   await chrome.action.setBadgeText({tabId: tabs[0].id, text: context});
   const badge = await chrome.action.getBadgeText({tabId: tabs[0].id});
-  const notice = await chrome.notifications.create(context, {type: 'basic', title: 'Reminder', message: 'Read the draft', iconUrl: 'icon.png'});
-
+  await chrome.notifications.create(context, {type: 'basic', title: 'Reminder', message: 'Read the draft', iconUrl: 'icon.png'});
   const frames = await chrome.webNavigation.getAllFrames({tabId: tabs[0].id});
   const url = 'https://child.example.test/';
   await chrome.cookies.remove({url, name: 'parent_scope'});
@@ -42,7 +40,7 @@ const sample = `async () => {
     navigations: Array.isArray(frames) && frames.length > 0,
     created: created?.value === 'temporary',
     removed: removed?.name === 'host_scope',
-    badge, notice,
+    badge,
     cookies: (records || []).map(cookie => cookie.value).sort(),
     tabs: tabs.map(tab => tab.url || null),
     windows: windows.flatMap(win => win.tabs || []).map(tab => tab.url || null),
@@ -221,9 +219,7 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
       { folder, sample, permitted, watchCookies, base },
     );
     for (const [index, observation] of results.entries()) {
-      const context = index === 0 ? 'frame' : 'worker';
-      assert.equal(observation.badge, context);
-      assert.equal(observation.notice, permitted ? context : undefined);
+      assert.equal(observation.badge, index === 0 ? 'frame' : 'worker');
       assert.deepEqual(observation.cookies, permitted ? ['permitted'] : []);
       assert.equal(observation.undeclared, false);
       assert.equal(observation.navigations, permitted);

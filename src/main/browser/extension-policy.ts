@@ -147,13 +147,13 @@ function trustworthyHttp(target: URL): boolean {
   );
 }
 
-function cookieMutationAllowed(grants: Grants, address: unknown, domain: unknown, secure: boolean): boolean {
+function cookieMutationAllowed(grants: Grants, address: unknown, cookie: Fields): boolean {
   const target = url(address);
   if (target === undefined || !hostGranted(grants.origins, address, true)) return false;
-  const needsSecure = trustworthyHttp(target) || secure;
+  const needsSecure = trustworthyHttp(target) || cookie.secure === true || cookie.sameSite === 'no_restriction';
   if (needsSecure && !hostGranted(grants.origins, 'https://' + target.host, true)) return false;
   return cookieAllowed(grants, {
-    domain: domain ?? target.hostname,
+    domain: cookie.domain ?? target.hostname,
     secure: needsSecure || target.protocol === 'https:',
   });
 }
@@ -311,8 +311,7 @@ export function enforceExtensionAccess(
       const tab = details.tabId;
       // The SDK removes state when a registered personal tab closes. It also accepts
       // arbitrary keys, which would never receive that removal event.
-      if (typeof tab !== 'number' || !Number.isSafeInteger(tab) || tab <= 0 || store.getTabById(tab) === undefined)
-        denied();
+      if (typeof tab !== 'number' || store.getTabById(tab) === undefined) denied();
     }
     if (method === 'notifications.create') {
       // The OS attributes every notification to keela. Reserve the native title for its
@@ -394,16 +393,7 @@ export function enforceExtensionAccess(
     if (method.startsWith('cookies.') && method !== 'cookies.getAllCookieStores') {
       if ((method !== 'cookies.getAll' || details.url !== undefined) && !hostGranted(grants.origins, details.url, true))
         denied();
-      if (
-        method === 'cookies.set' &&
-        !cookieMutationAllowed(
-          grants,
-          details.url,
-          details.domain,
-          details.secure === true || details.sameSite === 'no_restriction',
-        )
-      )
-        denied();
+      if (method === 'cookies.set' && !cookieMutationAllowed(grants, details.url, details)) denied();
     }
     if (method === 'cookies.remove') {
       if (typeof details.url !== 'string' || typeof details.name !== 'string') denied();
@@ -414,8 +404,7 @@ export function enforceExtensionAccess(
         !hostGranted(grants.origins, details.url, true)
       )
         denied();
-      if (cookie === undefined || !cookieMutationAllowed(grants, details.url, cookie.domain, cookie.secure === true))
-        return null;
+      if (cookie === undefined || !cookieMutationAllowed(grants, details.url, fields(cookie))) return null;
       // Electron's remove(url, name) can select a parent-domain cookie at deletion time.
       // Expiring the authorized cookie by its precise domain, path and name avoids that race.
       await session.cookies.set({

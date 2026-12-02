@@ -36,10 +36,7 @@ export function guardPopupRequests(contentsId: number, targetId: string): PageGu
     const redirectedRequestId = previousHops.get(request.id);
     previousHops.delete(request.id);
     previousHops.set(request.id, key);
-    if (previousHops.size > 128) {
-      const oldest = previousHops.keys().next();
-      if (oldest.done !== true) previousHops.delete(oldest.value);
-    }
+    for (const id of previousHops.keys()) if (previousHops.size > 128) previousHops.delete(id);
     return new Promise<boolean>((resolve) => {
       waiting.set(key, resolve);
       listener({

@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isNewer } from '../extension-versions';
 import { writePrivateFile } from '../private-file';
 import { message, messageName } from '../extension-access';
+import { idFor } from './store-package';
 
 export const EXTENSION_ID = /^[a-p]{32}$/;
 const LOCALE = /^[A-Za-z_]+$/;
@@ -97,18 +98,24 @@ async function restrictManifest(path: string): Promise<void> {
   if (changed) writePrivateFile(file, JSON.stringify(manifest));
 }
 
-export const WORKER_STOPPED = 'Its background service did not start. Its page features are running.';
+export const WORKER_STOPPED = 'Its background service did not start.';
 
-export interface LoadedExtension {
+interface LoadedExtension {
   extension: Extension;
   workerStarted: boolean;
 }
 
 async function startWorker(browsing: Session, extension: Extension): Promise<boolean> {
   const until = Date.now() + 10_000;
+  const deadline = delay(10_000).then(() => {
+    throw new Error('It did not start within ten seconds.');
+  });
   for (;;) {
     try {
-      await browsing.serviceWorkers.startWorkerForScope(`chrome-extension://${extension.id}/`);
+      await Promise.race([
+        browsing.serviceWorkers.startWorkerForScope(`chrome-extension://${extension.id}/`),
+        deadline,
+      ]);
       return true;
     } catch (error) {
       if (Date.now() >= until) {
@@ -253,11 +260,7 @@ export class ExtensionPackages {
         if (expected !== undefined) throw unreadable;
         continue; // Unkeyed unpacked extensions have never been loaded by the store adapter.
       }
-      const id = createHash('sha256')
-        .update(Buffer.from(manifest.key, 'base64'))
-        .digest('hex')
-        .slice(0, 32)
-        .replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
+      const id = idFor(createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest().subarray(0, 16));
       if (expected !== undefined && expected !== id)
         throw new Error('Its saved manifest belongs to a different extension.');
       if (path === newest && manifest.version === version) verifiedVersion = version;
@@ -333,8 +336,9 @@ export class ExtensionPackages {
   }
 
   async activate(browsing: Session, id: string, home: string): Promise<Extension> {
-    const { extension: loaded } = await loadStoreExtension(browsing, id, home);
+    const { extension: loaded, workerStarted } = await loadStoreExtension(browsing, id, home);
     try {
+      if (!workerStarted) throw new Error(WORKER_STOPPED);
       await unlink(join(dirname(home), pendingName(home)));
     } catch (error) {
       browsing.extensions.removeExtension(id);

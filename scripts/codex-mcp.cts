@@ -70,8 +70,7 @@ async function ask(dir: string, path: string, timeoutMs: number): Promise<{ stat
         path,
         agent: false,
         headers: {
-          authorization:
-            'Keela ' + createHmac('sha256', token).update('request\0').update(nonce).update(path).digest('hex'),
+          authorization: 'Keela ' + createHmac('sha256', token).update(`request\0${nonce}${path}`).digest('hex'),
           'x-keela-challenge': nonce,
         },
         signal: AbortSignal.timeout(timeoutMs),
@@ -92,13 +91,7 @@ async function ask(dir: string, path: string, timeoutMs: number): Promise<{ stat
     }
     const body = Buffer.concat(parts, total);
     const proof = Buffer.from(String(response.headers['x-keela-proof'] ?? ''), 'hex');
-    const expected = createHmac('sha256', token)
-      .update('response\0')
-      .update(nonce)
-      .update(path)
-      .update('\0')
-      .update(body)
-      .digest();
+    const expected = createHmac('sha256', token).update(`response\0${nonce}${path}\0`).update(body).digest();
     if (proof.length !== expected.length || !timingSafeEqual(proof, expected))
       throw new Error('Unverified keela reply.');
     return { status, reply: JSON.parse(body.toString('utf8')) };

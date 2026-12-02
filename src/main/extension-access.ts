@@ -6,12 +6,8 @@ const MAX_REVIEW_TEXT = 16_384;
 const MAX_GRANT_DATA = 256 * 1024;
 const MAX_RESOURCE_CHECKS = 65_536;
 
-class PermissionReviewLimit extends Error {}
-
 function tooLarge(): never {
-  throw new PermissionReviewLimit(
-    'The requested extension permissions are too large to review. The extension cannot be approved.',
-  );
+  throw new Error('The requested extension permissions are too large to review. The extension cannot be approved.');
 }
 
 function reviewText(text: string): string {
@@ -137,24 +133,6 @@ const FEATURE_DETAILS = new Map<string, string>([
 
 function featureDetails(permissions: Iterable<string>): string[] {
   return [...new Set(permissions)].flatMap((name) => FEATURE_DETAILS.get(name) ?? []);
-}
-
-export function describeAccess(manifest: unknown): string {
-  return reviewText(summary(manifest).text);
-}
-
-function summary(manifest: unknown): { text: string; features: Set<string> } {
-  const { sites, features } = access(manifest);
-  const reach = sites.has(EVERY_SITE)
-    ? ['It can read and change your data on all websites.']
-    : sites.size > 0
-      ? [`It can read and change your data on: ${listed([...sites])}.`]
-      : [];
-  for (const group of resourceGroups(manifest)) features.add(resourceLabel(group));
-  const lines = [...reach];
-  if (features.size > 0) lines.push(`It ${reach.length > 0 ? 'also ' : ''}asks for: ${[...features].join(', ')}.`);
-  lines.push(...featureDetails(features), 'It can open, navigate, and close personal tabs and windows.');
-  return { text: lines.join('\n'), features };
 }
 
 interface Grant {
@@ -333,19 +311,25 @@ function grants(manifest: unknown): Grant[] {
 }
 
 export function installAccessDetails(manifest: unknown): string {
-  const { text, features } = summary(manifest);
-  const lines = new Map<string, { before: string; after: string; permissions: Set<string> }>();
+  const { sites, features } = access(manifest);
+  const lines = sites.has(EVERY_SITE)
+    ? ['It can read and change your data on all websites.']
+    : sites.size > 0
+      ? [`It can read and change your data on: ${listed([...sites])}.`]
+      : [];
+  for (const group of resourceGroups(manifest)) features.add(resourceLabel(group));
+  if (features.size > 0) lines.push(`It ${lines.length > 0 ? 'also ' : ''}asks for: ${[...features].join(', ')}.`);
+  lines.push(...featureDetails(features), 'It can open, navigate, and close personal tabs and windows.');
+  const exact = new Map<string, { before: string; after: string; permissions: Set<string> }>();
   for (const { label, permission, wording } of grants(manifest)) {
     if (features.has(label)) continue;
     const [before, after] = wording ?? [label, ''];
-    const line = lines.get(before + '\n' + after) ?? { before, after, permissions: new Set<string>() };
+    const line = exact.get(before + '\n' + after) ?? { before, after, permissions: new Set<string>() };
     if (wording !== undefined) line.permissions.add(permission);
-    lines.set(before + '\n' + after, line);
+    exact.set(before + '\n' + after, line);
   }
-  const exact = [...lines.values()].map(
-    ({ before, after, permissions }) => before + [...permissions].join(', ') + after,
-  );
-  return reviewText([text, ...exact].join('\n'));
+  for (const { before, after, permissions } of exact.values()) lines.push(before + [...permissions].join(', ') + after);
+  return reviewText(lines.join('\n'));
 }
 
 function addedGrants(approved: unknown, offered: unknown): Grant[] {
@@ -354,11 +338,10 @@ function addedGrants(approved: unknown, offered: unknown): Grant[] {
   let prior: Grant[];
   try {
     prior = grants(approved);
-  } catch (error) {
+  } catch {
     // A saved installation may predate these bounds. Review the offered grants
     // in full when the old list cannot establish what was previously approved.
-    if (error instanceof PermissionReviewLimit) return grants(offered);
-    throw error;
+    return grants(offered);
   }
   for (const grant of prior) {
     const key = scope(grant);
@@ -391,9 +374,8 @@ export function describeIncrease(approved: unknown, offered: unknown): string {
 export function asksForMore(approved: unknown, offered: unknown): boolean {
   try {
     return addedGrants(approved, offered).length > 0 || addedResources(approved, offered).length > 0;
-  } catch (error) {
-    if (error instanceof PermissionReviewLimit) return true;
-    throw error;
+  } catch {
+    return true;
   }
 }
 

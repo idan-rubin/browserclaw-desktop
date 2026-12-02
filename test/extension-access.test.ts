@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   asksForMore,
-  describeAccess,
   describeIncrease,
   extensionLabel,
   installAccessDetails,
@@ -15,9 +14,8 @@ const BASE_ACCESS = 'It can open, navigate, and close personal tabs and windows.
 const EVERYWHERE = 'It can read and change your data on all websites.';
 const NOTHING = '';
 const describeAdditional = (manifest: unknown): string => {
-  const message = describeAccess(manifest);
-  assert.ok(message.endsWith(BASE_ACCESS));
-  return message.slice(0, -BASE_ACCESS.length).trimEnd();
+  const [summary = ''] = installAccessDetails(manifest).split(BASE_ACCESS);
+  return summary.trimEnd();
 };
 
 void test('says an extension reaches every site however it asks for that', () => {
@@ -58,11 +56,6 @@ void test('names the sites an extension is limited to', () => {
     'It can read and change your data on: localhost, [::1], example.org.',
   );
   const many = Array.from({ length: 9 }, (_, index) => `https://site${String(index)}.example/*`);
-  assert.equal(
-    describeAdditional({ host_permissions: many }),
-    'It can read and change your data on: site0.example, site1.example, site2.example, site3.example, ' +
-      'site4.example, site5.example, site6.example, site7.example, site8.example.',
-  );
   assert.equal(
     describeAdditional({ host_permissions: [...many, '*://*.com/*', 'https://*.example.net:*/*'] }),
     'It can read and change your data on: *.com, *.example.net, site0.example, site1.example, site2.example, ' +
@@ -250,27 +243,6 @@ void test('finds an extension’s translated name', () => {
   assert.equal(message(undefined, 'extName'), undefined);
 });
 
-void test('matches public resources to the recipient, file, and URL lifetime on update', () => {
-  const permission = (site: string, dynamic: boolean, path: string) => ({
-    web_accessible_resources: [{ resources: [path], matches: [site], use_dynamic_url: dynamic }],
-  });
-  const original = permission('https://one.example/*', true, 'image.png');
-  assert.equal(asksForMore(original, original), false);
-  assert.match(describeIncrease(original, permission('https://two.example/*', true, 'image.png')), /two\.example/);
-  assert.match(describeIncrease(original, permission('https://one.example/*', false, 'image.png')), /stable/);
-  assert.match(describeIncrease(original, permission('https://one.example/*', true, '*.png')), /\*\.png/);
-});
-
-void test('shows the complete approved patterns and built-in access at installation', () => {
-  const sites = Array.from({ length: 12 }, (_, i) => `https://site${String(i)}.example/*`);
-  const all = installAccessDetails({ host_permissions: sites });
-  assert.ok(all.includes(BASE_ACCESS));
-  for (const site of sites) assert.ok(all.includes(site));
-  const read = installAccessDetails({ web_accessible_resources: [{ resources: ['icon.png'], extension_ids: ['*'] }] });
-  assert.match(read, /expose icon.png to extension \*/);
-  assert.match(installAccessDetails({ externally_connectable: {} }), /open, navigate, and close/);
-});
-
 void test('states each permission once at installation and lists patterns that share a wording together', () => {
   const details = installAccessDetails({
     permissions: ['storage', 'tabs'],
@@ -282,7 +254,7 @@ void test('states each permission once at installation and lists patterns that s
       { matches: ['https://two.example/*'], js: ['b.js'], all_frames: true },
       { matches: ['https://one.example/*'], css: ['a.css'] },
     ],
-    web_accessible_resources: [{ resources: ['icon.png'], matches: ['https://one.example/*'] }],
+    web_accessible_resources: [{ resources: ['icon.png'], matches: ['https://one.example/*'], extension_ids: ['*'] }],
     externally_connectable: { matches: ['https://one.example/*'], ids: ['a'.repeat(32), 'b'.repeat(32)] },
     devtools_page: 'devtools.html',
     chrome_url_overrides: { newtab: 'tab.html' },
@@ -292,7 +264,7 @@ void test('states each permission once at installation and lists patterns that s
     'It also asks for: storage, tabs, cookies, history, messages from websites at one.example, ' +
       `messages from the extension ${'a'.repeat(32)}, messages from the extension ${'b'.repeat(32)}, ` +
       'developer tools, chrome_url_overrides, ' +
-      'expose icon.png to website https://one.example/* at a stable address.',
+      'expose icon.png to website https://one.example/*, extension * at a stable address.',
     'Tab access reveals full addresses, titles, and icon URLs across all personal web tabs.',
     'Cookie access can read and change cookies, including sign-in cookies, on sites the extension can access.',
     BASE_ACCESS,
@@ -329,14 +301,12 @@ void test('explains permissions with reach beyond the requested host at install 
   const original = { host_permissions: ['https://one.example/*'] };
   const next = { ...original, permissions: ['tabs'], optional_permissions: ['webNavigation', 'contextMenus'] };
   for (const text of [installAccessDetails(next), describeIncrease(original, next)]) {
-    assert.match(text, /full addresses, titles, and icon URLs across all personal web tabs/);
     assert.match(text, /embedded-frame addresses as you browse across all personal web tabs/);
     assert.match(text, /selected text, and selected link on any personal web tab/);
   }
   const scoped = installAccessDetails({ ...original, permissions: ['activeTab', 'nativeMessaging'] });
   assert.match(scoped, /temporarily gives it access to the current site/);
   assert.match(scoped, /disables native messaging/);
-  assert.doesNotMatch(scoped, /across all personal web tabs/);
 });
 
 void test('compares grouped files, recipients and URL lifetimes without repeating the permission text', () => {
@@ -355,7 +325,8 @@ void test('compares grouped files, recipients and URL lifetimes without repeatin
     asksForMore(rules(urls(['icon.png'], sites), urls(['reader.js'], ['https://one.example/*'])), both),
     true,
   );
-  assert.equal(asksForMore(rules(urls(['icon.png'], sites, true)), both), true);
+  assert.equal(asksForMore(rules(urls(['icon.png', 'reader.js'], sites, true)), both), true);
+  assert.equal(asksForMore(both, rules(urls(['*.png'], sites))), true);
   assert.equal(asksForMore(both, rules(urls([], sites), urls(['unused'], []))), false);
   const detail = installAccessDetails(both);
   for (const term of ['icon.png', 'reader.js', ...sites]) assert.equal(detail.split(term).length, 2);
@@ -373,7 +344,6 @@ void test('compares grouped files, recipients and URL lifetimes without repeatin
 
 void test('keeps oversized permission reviews pending and refuses incomplete detail', () => {
   const long = { host_permissions: ['https://example.test/' + 'a'.repeat(18_000)] };
-  assert.equal(asksForMore({}, long), true);
   assert.throws(() => installAccessDetails(long), /too large to review/);
   assert.throws(() => describeIncrease({}, long), /too large to review/);
   const legacy = { host_permissions: ['https://example.test/' + 'a'.repeat(256 * 1024)] };

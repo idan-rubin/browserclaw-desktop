@@ -4,10 +4,10 @@ import { basename, extname, join } from 'node:path';
 
 type DownloadRule = 'save' | 'ask' | 'refuse';
 
-const RUNNABLE_FILE =
-  /\.(?:app|action|applescript|appimage|bash|bat|bin|cmd|com|command|csh|deb|desktop|dmg|dylib|exe|fileloc|inetloc|jar|js|kext|ksh|lnk|mpkg|msi|osax|pkg|pl|plugin|prefpane|ps1|py|rb|reg|rpm|run|scpt|scptd|scr|sh|terminal|tool|vbs|webloc|workflow|wsf|zsh)$/i;
+const DOCUMENT_OR_MEDIA =
+  /\.(?:aac|avi|avif|bmp|csv|docx?|flac|gif|heic|jpe?g|m4a|m4v|md|mkv|mov|mp3|mp4|ogg|opus|pdf|png|pptx?|rtf|tiff?|tsv|txt|wav|webm|webp|xlsx?)$/i;
 
-export interface DownloadRules {
+interface DownloadRules {
   folder: () => string;
   clicked: DownloadRule;
   unclicked: DownloadRule;
@@ -15,7 +15,7 @@ export interface DownloadRules {
   finished: (path: string) => void;
 }
 
-export function freeDownloadPath(folder: string, name: string): string {
+function freeDownloadPath(folder: string, name: string): string {
   const extension = extname(name);
   const stem = basename(name, extension);
   let candidate = join(folder, name);
@@ -27,7 +27,7 @@ export function saveDownloads(browsing: Pick<Session, 'on'>, rules: DownloadRule
   browsing.on('will-download', (event, item, contents) => {
     const name = basename(item.getFilename());
     const requested = item.hasUserGesture() ? rules.clicked : rules.unclicked;
-    const rule = requested === 'save' && RUNNABLE_FILE.test(name) ? 'ask' : requested;
+    const rule = requested === 'save' && !DOCUMENT_OR_MEDIA.test(name) ? 'ask' : requested;
     if (rule === 'refuse' || !rules.allowed(contents)) {
       event.preventDefault();
       return;

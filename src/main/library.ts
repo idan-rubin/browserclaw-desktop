@@ -38,28 +38,20 @@ const addressOf = (entry: unknown): unknown =>
 const firstOfEachAddress = (entries: unknown[]): unknown[] =>
   entries.filter((entry, index) => entries.findIndex((other) => addressOf(other) === addressOf(entry)) === index);
 
-export function readVisitFile(file: string, kind: 'library' | 'session'): unknown {
+export function readVisitFile(file: string): unknown {
   const saved: unknown = JSON.parse(readFileSync(file, 'utf8'));
-  function scrub(container: unknown, key: 'history' | 'bookmarks' | 'tabs'): boolean {
-    if (typeof container !== 'object' || container === null) return false;
+  const before = JSON.stringify(saved);
+  for (const container of Array.isArray(saved) ? (saved as unknown[]) : [saved]) {
+    if (typeof container !== 'object' || container === null) continue;
     const record = container as Record<string, unknown>;
-    const entries = record[key];
-    if (!Array.isArray(entries)) return false;
-    const cleaned = (entries as unknown[]).map(withoutCredentials);
-    const kept = key === 'tabs' ? cleaned : firstOfEachAddress(cleaned);
-    if (JSON.stringify(kept) === JSON.stringify(entries)) return false;
-    record[key] = kept;
-    return true;
+    for (const key of ['history', 'bookmarks', 'tabs']) {
+      const entries = record[key];
+      if (!Array.isArray(entries)) continue;
+      const cleaned = (entries as unknown[]).map(withoutCredentials);
+      record[key] = key === 'tabs' ? cleaned : firstOfEachAddress(cleaned);
+    }
   }
-  let changed = false;
-  if (kind === 'library') {
-    const history = scrub(saved, 'history');
-    const bookmarks = scrub(saved, 'bookmarks');
-    changed = history || bookmarks;
-  } else if (Array.isArray(saved)) {
-    for (const window of saved as unknown[]) if (scrub(window, 'tabs')) changed = true;
-  }
-  if (changed) {
+  if (JSON.stringify(saved) !== before) {
     try {
       writePrivateFile(file, JSON.stringify(saved));
     } catch {
@@ -69,7 +61,7 @@ export function readVisitFile(file: string, kind: 'library' | 'session'): unknow
   return saved;
 }
 
-export function visit(value: unknown): Visit | undefined {
+function visit(value: unknown): Visit | undefined {
   const entry = withoutCredentials(value);
   if (typeof entry !== 'object' || entry === null) return undefined;
   const { url, title, favicon } = entry as Record<string, unknown>;
@@ -81,7 +73,7 @@ export function visit(value: unknown): Visit | undefined {
   };
 }
 
-function visits(value: unknown, limit: number): Visit[] {
+export function visits(value: unknown, limit: number): Visit[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry) => visit(entry) ?? []).slice(0, limit);
 }
@@ -97,7 +89,7 @@ export class Library {
 
   private static read(file: string): Saved {
     try {
-      const stored = readVisitFile(file, 'library') as Record<string, unknown>;
+      const stored = readVisitFile(file) as Record<string, unknown>;
       return { bookmarks: visits(stored.bookmarks, MAX_BOOKMARKS), history: visits(stored.history, MAX_HISTORY) };
     } catch {
       return { bookmarks: [], history: [] };
@@ -117,8 +109,7 @@ export class Library {
   }
 
   isBookmarked(url: string): boolean {
-    const address = displayAddress(url);
-    return this.saved.bookmarks.some((bookmark) => bookmark.url === address);
+    return this.saved.bookmarks.some((bookmark) => bookmark.url === url);
   }
 
   visited(page: Visit): void {

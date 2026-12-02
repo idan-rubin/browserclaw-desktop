@@ -188,21 +188,11 @@ void test('read_shared_page returns the shared page and explains each failure', 
 
 void test('the helper requires an authentic response before returning fixture content', async (t) => {
   const { dir } = fixture(t);
-  const output = { title: 'Fixture', text: 'Example' };
   const server = createServer((_req, res) =>
-    res.writeHead(200, { 'X-Keela-Proof': '0'.repeat(64) }).end(JSON.stringify(output)),
+    res.writeHead(200, { 'X-Keela-Proof': '0'.repeat(64) }).end('{"title":"Fixture","text":"Example"}'),
   );
-  const listening = once(server, 'listening');
-  server.listen(0, '127.0.0.1');
-  await listening;
-  t.after(
-    () =>
-      new Promise<void>((resolve) =>
-        server.close(() => {
-          resolve();
-        }),
-      ),
-  );
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => server.close());
   const address = server.address();
   assert.ok(address !== null && typeof address !== 'string');
   writeFileSync(join(dir, 'codex-page-bridge.json'), JSON.stringify({ port: address.port, token: 'b'.repeat(64) }), {

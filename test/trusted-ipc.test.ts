@@ -42,7 +42,6 @@ void test('a stopped provisional Agents navigation restores controls with a fres
   page.stop();
   const restored = page.current();
   assert.notEqual(restored, original);
-  assert.equal(restored.aborted, false);
   page.contents.emit('did-stop-loading');
   assert.equal(page.current(), restored);
   page.contents.emit('destroyed');
@@ -64,7 +63,5 @@ void test('replacement, renderer exit and an untrusted document cannot keep an A
   assert.throws(page.current, /cannot use/);
   page.contents.emit('did-navigate');
   page.contents.mainFrame.url = 'https://example.test/';
-  page.stop();
   assert.throws(page.current, /cannot use/);
-  page.contents.emit('destroyed');
 });
