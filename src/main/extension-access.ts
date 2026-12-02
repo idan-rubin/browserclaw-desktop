@@ -379,10 +379,24 @@ export function extensionName(name: string): string {
 
 export const extensionLabel = (name: string): string => JSON.stringify(extensionName(name));
 
+export function identifyMenuItems<T extends { id: string; label: string }>(items: T[]): T[] {
+  const owners = new Map<string, string>();
+  const key = (label: string): string => label.normalize('NFKC').toLowerCase();
+  for (const { label, id } of items) {
+    const name = key(label);
+    owners.set(name, !owners.has(name) || owners.get(name) === id ? id : '');
+  }
+  for (const item of items) {
+    const name = key(item.label);
+    if ((owners.get(name) === '' || /\([a-p]{32}\)$/.test(name)) && !item.label.endsWith(` (${item.id})`))
+      item.label += ` (${item.id})`;
+  }
+  return items;
+}
+
 export function menuOwnerNames(extensions: Iterable<{ id: string; name: string }>): Map<string, string> {
-  const named = [...extensions].map(({ id, name }) => ({ id, name: extensionName(name) || id }));
-  const shared = (name: string): boolean => named.filter((other) => other.name === name).length > 1;
-  return new Map(named.map(({ id, name }) => [id, shared(name) ? `${name} (${id})` : name]));
+  const items = [...extensions].map(({ id, name }) => ({ id, label: extensionName(name) || id }));
+  return new Map(identifyMenuItems(items).map(({ id, label }) => [id, label]));
 }
 
 export function messageName(text: unknown): string | undefined {

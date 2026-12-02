@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { readVisitFile, visits } from './library';
 import type { Visit } from './library';
 import { displayAddress } from '../shared/address';
@@ -50,6 +51,8 @@ function savedWindows(value: unknown): SavedWindow[] {
 }
 
 export class SessionStore {
+  private lastSaved?: SavedWindow[];
+
   constructor(private readonly file: string) {}
 
   load(): SavedWindow[] {
@@ -62,7 +65,10 @@ export class SessionStore {
 
   save(windows: readonly SavedWindow[]): void {
     try {
-      writePrivateFile(this.file, JSON.stringify(savedWindows(windows)));
+      const next = savedWindows(windows);
+      if (isDeepStrictEqual(next, this.lastSaved)) return;
+      writePrivateFile(this.file, JSON.stringify(next));
+      this.lastSaved = next;
     } catch {}
   }
 }

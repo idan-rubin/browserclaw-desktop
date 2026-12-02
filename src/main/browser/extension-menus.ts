@@ -1,4 +1,6 @@
 import type { ContextMenuParams, MenuItem, MenuItemConstructorOptions, WebContents } from 'electron';
+import { isWeb } from '../../shared/address';
+import { extensionName } from '../extension-access';
 import { wildcard } from './extension-pattern';
 
 type Fields = Record<string, unknown>;
@@ -33,7 +35,7 @@ interface Pattern {
   scheme: string;
   host: string;
   port: string;
-  path: string;
+  path: (value: string) => boolean;
 }
 
 interface Item extends Fields {
@@ -73,7 +75,7 @@ function parsePatterns(value: unknown): Pattern[] {
   if (!Array.isArray(value) || value.length > 16) return invalid();
   return value.map((pattern: unknown) => {
     if (typeof pattern !== 'string' || pattern.length > 1024) return invalid();
-    if (pattern === '<all_urls>') return { scheme: 'all', host: '*', port: '', path: '*' };
+    if (pattern === '<all_urls>') return { scheme: 'all', host: '*', port: '', path: wildcard('*') };
     const match = /^(https?|wss?|ftp|file|\*):\/\/(\*|(?:\*\.)?[\w.-]+|\[[\da-f:]+\]|)(?::(\*|\d{1,5}))?(\/.*)$/i.exec(
       pattern,
     );
@@ -81,7 +83,7 @@ function parsePatterns(value: unknown): Pattern[] {
     const [, rawScheme = '', rawHost = '', port = '', path = ''] = match;
     const scheme = rawScheme.toLowerCase();
     if ((!rawHost && scheme !== 'file') || (port !== '*' && Number(port) > 65535)) return invalid();
-    return { scheme, host: rawHost.toLowerCase(), port, path };
+    return { scheme, host: rawHost.toLowerCase(), port, path: wildcard(path) };
   });
 }
 
@@ -97,7 +99,7 @@ function matches(pattern: Pattern, address: URL): boolean {
   if (host.startsWith('*.')) {
     if (address.hostname !== host.slice(2) && !address.hostname.endsWith(host.slice(1))) return false;
   } else if (host !== '*' && host !== address.hostname) return false;
-  return wildcard(pattern.path, address.pathname + address.search);
+  return pattern.path(address.pathname + address.search);
 }
 
 const allowed = (patterns: Pattern[], address: URL | null): boolean =>
@@ -200,11 +202,44 @@ export function protectMenuRendering(instance: unknown): void {
   };
   const build = sdk.buildMenuItemsForParams;
   sdk.buildMenuItemsForParams = (contents, params) => {
-    const document = menuAddress(params.frameURL || params.pageURL);
+    let document = menuAddress(params.frameURL || params.pageURL);
+    let owners: Iterable<string> = sdk.menus.keys();
+    if (!isWeb(params.pageURL)) {
+      const frame = params.frame;
+      if (
+        document?.protocol !== 'chrome-extension:' ||
+        !frame ||
+        frame.isDestroyed() ||
+        frame !== contents.mainFrame ||
+        frame.origin !== `chrome-extension://${document.hostname}` ||
+        frame.url !== params.pageURL ||
+        contents.getURL() !== params.pageURL ||
+        document.href !== params.pageURL
+      )
+        return [];
+      owners = [document.hostname];
+    } else if (!isWeb(document?.href)) {
+      const frame = params.frame;
+      if (
+        document?.protocol !== 'about:' ||
+        (document.pathname !== 'blank' && document.pathname !== 'srcdoc') ||
+        !frame ||
+        frame.isDestroyed() ||
+        frame.top !== contents.mainFrame ||
+        contents.getURL() !== params.pageURL ||
+        frame.url !== params.frameURL ||
+        !isWeb(frame.origin)
+      )
+        return [];
+      let parent = frame.parent;
+      while (parent !== null && parent.origin === frame.origin && !isWeb(parent.url)) parent = parent.parent;
+      if (parent?.origin !== frame.origin || !isWeb(parent.url)) return [];
+      document = menuAddress(parent.url);
+    }
     const targetUrl = params.srcURL || params.linkURL;
     const target = targetUrl ? menuAddress(targetUrl) : undefined;
     const result: MenuItem[] = [];
-    for (const id of sdk.menus.keys()) {
+    for (const id of owners) {
       try {
         result.push(...build.call(scoped(id, document, target), contents, params));
       } catch (error) {
@@ -218,7 +253,11 @@ export function protectMenuRendering(instance: unknown): void {
     try {
       const active = store.getActiveTabOfCurrentWindow();
       const view = scoped(id, menuAddress(active?.getURL()));
-      return view.buildMenuItemsForExtension(id, kind);
+      const items = view.buildMenuItemsForExtension(id, kind);
+      for (const item of items) {
+        if (item.type !== 'separator') item.label = `Extension command — ${extensionName(item.label)}`;
+      }
+      return items;
     } catch (error) {
       console.warn('browserclaw could not display an extension action menu.', error);
       return [];

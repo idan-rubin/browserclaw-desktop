@@ -1,10 +1,13 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { createServer } from 'node:http';
-import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createServer } from 'node:https';
+import type { Server } from 'node:https';
 import type { Duplex } from 'node:stream';
+import { generate } from 'selfsigned';
 import { WebSocket, WebSocketServer } from 'ws';
-import { MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
+import { discoveryTarget, MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
 import type { ChromeSession, ChromeTransport } from './chrome-transport';
+import { ConnectionAdmission } from './connection-admission';
 
 const BROWSER_PATH = '/devtools/browser/browserclaw';
 const PAGE_PATH = /^\/devtools\/page\/([\w-]+)$/;
@@ -52,14 +55,27 @@ export class AgentGateway {
     return false;
   }
 
-  async start(): Promise<AgentEndpoint> {
+  async start(): Promise<AgentEndpoint & { certificate: string }> {
     if (this.server !== undefined) throw new Error('The agent connection is already open.');
-    const server = createServer({ maxHeaderSize: 4096, headersTimeout: 5000, requestTimeout: 5000 }, (req, res) => {
-      void this.serve(req, res);
+    const { cert, private: key } = await generate([{ name: 'commonName', value: '127.0.0.1' }], {
+      keyType: 'ec',
+      algorithm: 'sha256',
+      extensions: [
+        { name: 'basicConstraints', cA: false, critical: true },
+        { name: 'keyUsage', digitalSignature: true, critical: true },
+        { name: 'extKeyUsage', serverAuth: true },
+        { name: 'subjectAltName', altNames: [{ type: 7, ip: '127.0.0.1' }] },
+      ],
     });
-    server.maxConnections = 32;
+    const server = createServer(
+      { cert, key, handshakeTimeout: 5000, maxHeaderSize: 4096, headersTimeout: 5000, requestTimeout: 5000 },
+      (req, res) => {
+        void this.serve(req, res, admission);
+      },
+    );
+    const admission = new ConnectionAdmission(server, 32);
     server.on('upgrade', (req, socket, head) => {
-      void this.upgrade(req, socket, head);
+      void this.upgrade(req, socket, head, admission);
     });
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
@@ -78,11 +94,11 @@ export class AgentGateway {
     this.locked = false;
     const endpoint = this.nextEndpoint();
     this.authorization = Buffer.from('Bearer ' + endpoint.token);
-    return endpoint;
+    return { ...endpoint, certificate: cert };
   }
 
   nextEndpoint(): AgentEndpoint {
-    return { endpoint: 'http://' + this.host, token: randomBytes(32).toString('hex') };
+    return { endpoint: 'https://' + this.host, token: randomBytes(32).toString('hex') };
   }
 
   async stop(): Promise<void> {
@@ -133,7 +149,7 @@ export class AgentGateway {
     );
   }
 
-  private async serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async serve(req: IncomingMessage, res: ServerResponse, admission: ConnectionAdmission): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Connection', 'close');
     const permitted = (): boolean => {
@@ -153,7 +169,7 @@ export class AgentGateway {
       res.writeHead(404).end();
       return;
     }
-    if (this.discoveries >= 8) {
+    if (this.discoveries >= 8 || !admission.admit(req.socket)) {
       res.writeHead(429).end();
       return;
     }
@@ -177,27 +193,39 @@ export class AgentGateway {
       'Protocol-Version': info.protocolVersion,
       'User-Agent': info.userAgent,
       'V8-Version': info.jsVersion,
-      webSocketDebuggerUrl: 'ws://' + this.host + BROWSER_PATH,
+      webSocketDebuggerUrl: 'wss://' + this.host + BROWSER_PATH,
     };
   }
 
   private async targets(): Promise<Record<string, unknown>[]> {
     const { targetInfos } = await this.chrome.query('Target.getTargets');
     if (!Array.isArray(targetInfos)) throw new Error('Chrome did not return its targets.');
-    return targetInfos.map((target: unknown) => {
+    let remaining = MAX_DISCOVERY_BYTES - 2;
+    return targetInfos.flatMap((target: unknown) => {
       if (!isRecord(target) || typeof target.targetId !== 'string')
         throw new Error('Chrome returned an invalid target.');
-      return {
+      const summary = discoveryTarget(target);
+      if (summary === undefined) return [];
+      const item = {
         id: target.targetId,
         type: target.type,
-        title: target.title,
+        title: summary.title,
         url: target.url,
-        webSocketDebuggerUrl: 'ws://' + this.host + '/devtools/page/' + target.targetId,
+        webSocketDebuggerUrl: 'wss://' + this.host + '/devtools/page/' + target.targetId,
       };
+      const bytes = Buffer.byteLength(JSON.stringify(item)) + 1;
+      if (bytes > remaining) return [];
+      remaining -= bytes;
+      return [item];
     });
   }
 
-  private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+  private async upgrade(
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    admission: ConnectionAdmission,
+  ): Promise<void> {
     socket.on('error', () => socket.destroy());
     const refuse = (status: string): void => {
       socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n', () => socket.destroy());
@@ -216,7 +244,7 @@ export class AgentGateway {
       return;
     }
 
-    if (this.attaching >= 8) {
+    if (this.attaching >= 8 || !admission.admit(req.socket)) {
       refuse('429 Too Many Requests');
       return;
     }

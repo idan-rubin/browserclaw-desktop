@@ -1,6 +1,7 @@
 import { menuKey, prepareMenuItem, removeMenuChildren, type MenuRegistry } from './extension-menus';
 import { wildcard } from './extension-pattern';
 import { extensionLabel } from '../extension-access';
+import { isWeb } from '../../shared/address';
 import type {
   Session,
   IpcMainInvokeEvent,
@@ -25,12 +26,14 @@ function url(value: unknown): URL | undefined {
   return typeof value === 'string' && URL.canParse(value) ? new URL(value) : undefined;
 }
 
+const HOST_PATTERN = /^(https?|\*):\/\/(\*|(?:\*\.)?[\w.-]+|\[[\da-f:]+\])(?::(\d+|\*))?\/.*$/i;
+
 function hostGranted(origins: string[], address: unknown, allPorts = false): boolean {
   const target = url(address);
   if (target === undefined || !['http:', 'https:'].includes(target.protocol)) return false;
   return origins.some((pattern) => {
     if (pattern === '<all_urls>') return true;
-    const match = /^(https?|\*):\/\/(\*|(?:\*\.)?[\w.-]+|\[[\da-f:]+\])(?::(\d+|\*))?\/.*$/i.exec(pattern);
+    const match = HOST_PATTERN.exec(pattern);
     if (match === null) return false;
     const [, scheme, host, port] = match;
     if (scheme !== '*' && scheme !== target.protocol.slice(0, -1)) return false;
@@ -91,12 +94,16 @@ function tabHost(grants: Grants, tab: Fields): boolean {
   return grants.permissions.includes('activeTab') && active !== undefined && active === url(tab.url)?.origin;
 }
 
-function readTab(grants: Grants, tab: Fields): boolean {
-  return grants.permissions.includes('tabs') || tabHost(grants, tab);
+function readTab(id: string, grants: Grants, tab: Fields): boolean {
+  return (
+    visibleDocument(id, tab.url) &&
+    (tab.pendingUrl === undefined || visibleDocument(id, tab.pendingUrl)) &&
+    (grants.permissions.includes('tabs') || tabHost(grants, tab))
+  );
 }
 
-function tabFields(grants: Grants, tab: Fields, values: Fields = tab): Fields {
-  if (readTab(grants, tab)) return values;
+function tabFields(id: string, grants: Grants, tab: Fields, values: Fields = tab): Fields {
+  if (readTab(id, grants, tab)) return values;
   const copy = { ...values };
   delete copy.url;
   delete copy.pendingUrl;
@@ -105,25 +112,39 @@ function tabFields(grants: Grants, tab: Fields, values: Fields = tab): Fields {
   return copy;
 }
 
-// Match tab-query wildcards without passing private title/URL selectors into the SDK,
-// which otherwise rewrites cached tab indexes based on its unredacted matches.
-function matchesQuery(details: Fields, tab: Fields): boolean {
-  if (typeof details.title === 'string' && (typeof tab.title !== 'string' || !wildcard(details.title, tab.title)))
-    return false;
-  if (details.url === undefined) return true;
-  const address = tab.url;
-  const patterns = typeof details.url === 'string' ? [details.url] : strings(details.url);
-  return (
-    typeof address === 'string' && patterns.some((pattern) => pattern === '<all_urls>' || wildcard(pattern, address))
-  );
+const MAX_REQUEST_ITEMS = 128;
+
+function checkLists(...lists: unknown[]): void {
+  let count = 0;
+  let length = 0;
+  for (const list of lists) {
+    if (list === undefined) continue;
+    if (!Array.isArray(list) || (count += list.length) > MAX_REQUEST_ITEMS) denied();
+    for (const value of list as unknown[]) {
+      if (typeof value !== 'string' || (length += value.length) > 16_384) denied();
+    }
+  }
 }
 
-function resultFields(grants: Grants, result: unknown): unknown {
-  if (Array.isArray(result)) return result.map((entry: unknown) => resultFields(grants, entry));
+// Match tab-query wildcards without passing private title/URL selectors into the SDK,
+// which otherwise rewrites cached tab indexes based on its unredacted matches.
+function tabQuery(details: Fields): (tab: Fields) => boolean {
+  const urls = typeof details.url === 'string' ? [details.url] : details.url;
+  checkLists(details.title === undefined ? undefined : [details.title], urls);
+  const title = typeof details.title === 'string' ? wildcard(details.title) : undefined;
+  const patterns =
+    urls === undefined ? undefined : strings(urls).map((pattern) => wildcard(pattern === '<all_urls>' ? '*' : pattern));
+  return ({ url, title: text }) =>
+    (title === undefined || (typeof text === 'string' && title(text))) &&
+    (patterns === undefined || (typeof url === 'string' && patterns.some((matches) => matches(url))));
+}
+
+function resultFields(id: string, grants: Grants, result: unknown): unknown {
+  if (Array.isArray(result)) return result.map((entry: unknown) => resultFields(id, grants, entry));
   if (result === null || typeof result !== 'object') return result;
   const data = fields(result);
-  if (Array.isArray(data.tabs)) return { ...data, tabs: resultFields(grants, data.tabs) };
-  return tabFields(grants, data);
+  if (Array.isArray(data.tabs)) return { ...data, tabs: resultFields(id, grants, data.tabs) };
+  return tabFields(id, grants, data);
 }
 
 // A domain cookie covers its subdomains. Only a grant for its own domain can authorize
@@ -135,6 +156,30 @@ function cookieAllowed(grants: Grants, cookie: Fields): boolean {
     (hostGranted(grants.origins, 'https://' + host, true) ||
       (cookie.secure !== true && hostGranted(grants.origins, 'http://' + host, true)))
   );
+}
+
+function cookieDomains(grants: Grants, filter: unknown): (string | undefined)[] {
+  if (filter !== undefined && typeof filter !== 'string') denied();
+  const requested = filter === '' ? undefined : filter?.replace(/^\./, '').toLowerCase();
+  const domains = new Set<string>();
+  for (const pattern of grants.origins) {
+    if (pattern === '<all_urls>') return [requested];
+    const match = HOST_PATTERN.exec(pattern);
+    const host = match?.[2]?.toLowerCase();
+    if (host === undefined || (match?.[3] !== undefined && match[3] !== '*')) continue;
+    if (host === '*') return [requested];
+    const domain = host.replace(/^\*\./, '');
+    if (requested === undefined || domain === requested || domain.endsWith('.' + requested)) domains.add(domain);
+    else if (host.startsWith('*.') && requested.endsWith('.' + domain)) domains.add(requested);
+  }
+  const scopes = [...domains].filter((domain) => {
+    for (let dot = domain.indexOf('.'); dot >= 0; dot = domain.indexOf('.', dot + 1)) {
+      if (domains.has(domain.slice(dot + 1))) return false;
+    }
+    return true;
+  });
+  if (scopes.length > MAX_REQUEST_ITEMS) throw new Error('Specify a URL or domain for this cookie query.');
+  return scopes;
 }
 
 // Chromium lets HTTP loopback origins overwrite Secure cookies.
@@ -188,9 +233,13 @@ function authorizedAPI(grants: Grants, name: string): boolean {
   return !NAMED_APIS.includes(api) || grants.permissions.includes(api);
 }
 
-function extensionOrigin(address: string | undefined, id: string): boolean {
+function extensionOrigin(address: unknown, id: string): boolean {
   const actual = url(address);
   return actual?.protocol === 'chrome-extension:' && actual.hostname === id;
+}
+
+function visibleDocument(id: string, address: unknown): boolean {
+  return isWeb(address) || extensionOrigin(address, id);
 }
 
 export function extensionPage(id: string, path: unknown): string | undefined {
@@ -251,6 +300,8 @@ export function enforceExtensionAccess(
 ): void {
   const sdk = instance as ExtensionSDK;
   const { router, store, session } = sdk.ctx;
+  const visibleTab = (id: string, tabId: unknown): boolean =>
+    typeof tabId === 'number' && visibleDocument(id, store.getTabById(tabId)?.getURL());
   const invoke = router.onExtensionMessage.bind(router);
   const add = router.addListener.bind(router);
   const permissions = sdk.api.permissions.permissionMap;
@@ -343,7 +394,10 @@ export function enforceExtensionAccess(
     if (method === 'tabs.create' || method === 'tabs.update' || method === 'windows.create') {
       const target = method === 'tabs.update' && typeof args[0] !== 'object' ? fields(args[1]).url : details.url;
       const addresses = Array.isArray(target) && method === 'windows.create' ? target : [target];
-      if (target !== undefined && !addresses.every((address: unknown) => extensionNavigation(id, address))) denied();
+      if (target !== undefined) {
+        checkLists(addresses);
+        if (!addresses.every((address: unknown) => extensionNavigation(id, address))) denied();
+      }
     }
     if (
       method === 'browserAction.setPopup' &&
@@ -357,6 +411,7 @@ export function enforceExtensionAccess(
       if (extensionPage(id, fields(manifest.options_ui).page ?? manifest.options_page) === undefined) denied();
     }
 
+    if (method.startsWith('permissions.')) checkLists(details.permissions, details.origins);
     if (method === 'permissions.request' || method === 'permissions.remove') {
       const manifest = fields(extension.manifest);
       const optional = strings(manifest.optional_permissions);
@@ -415,14 +470,29 @@ export function enforceExtensionAccess(
     // This legacy SDK method applies CSS to WebContents, which can change documents
     // after authorization. MV3 extensions can use Chromium's permission-checked scripting API.
     if (method === 'tabs.insertCSS') denied();
-    const filterTabs = method === 'tabs.query' && (details.url !== undefined || details.title !== undefined);
-    if (filterTabs) {
+    const filterTabs =
+      method === 'tabs.query' && (details.url !== undefined || details.title !== undefined)
+        ? tabQuery(details)
+        : undefined;
+    if (filterTabs !== undefined) {
       const publicQuery = { ...details };
       delete publicQuery.url;
       delete publicQuery.title;
       args[0] = publicQuery;
     }
-    const result = await invoke(event, id, method, ...args);
+    let result: unknown;
+    if (method === 'cookies.getAll' && details.url === undefined) {
+      const cookies: unknown[] = [];
+      const origins = grants.origins;
+      for (const domain of cookieDomains(grants, details.domain)) {
+        if (permissions.get(id) !== grants || grants.origins !== origins || !authorizedAPI(grants, method)) denied();
+        const scoped = await invoke(event, id, method, { ...details, domain });
+        if (Array.isArray(scoped)) for (const cookie of scoped) cookies.push(cookie);
+      }
+      result = cookies;
+    } else {
+      result = await invoke(event, id, method, ...args);
+    }
     // Recheck grants if the extension was unloaded or optional access was revoked mid-call.
     if (permissions.get(id) !== grants || !authorizedAPI(grants, method)) denied();
     if (method === 'cookies.getAll') {
@@ -431,14 +501,20 @@ export function enforceExtensionAccess(
     if (method === 'cookies.get' || method === 'cookies.set') {
       return cookieAllowed(grants, fields(result)) ? result : null;
     }
+    if (method.startsWith('webNavigation.')) {
+      const visible = visibleTab(id, details.tabId);
+      if (Array.isArray(result))
+        return visible ? result.filter((frame: unknown) => visibleDocument(id, fields(frame).url)) : [];
+      return visible && visibleDocument(id, fields(result).url) ? result : null;
+    }
     if (method.startsWith('tabs.') || method.startsWith('windows.')) {
-      if (filterTabs && Array.isArray(result)) {
+      if (filterTabs !== undefined && Array.isArray(result)) {
         return result.filter((value: unknown) => {
           const tab = fields(value);
-          return readTab(grants, tab) && matchesQuery(details, tab);
+          return readTab(id, grants, tab) && filterTabs(tab);
         });
       }
-      return resultFields(grants, result);
+      return resultFields(id, grants, result);
     }
     return result;
   };
@@ -451,6 +527,7 @@ export function enforceExtensionAccess(
   };
   router.sendEvent = (targetId, name, ...args: unknown[]) => {
     if (!router.listeners.has(name)) return;
+    const navigation = name.startsWith('webNavigation.') ? fields(args[0]) : undefined;
     if (name === 'contextMenus.onClicked') {
       if (targetId === undefined) return;
       const info = fields(args[0]);
@@ -467,20 +544,26 @@ export function enforceExtensionAccess(
       if (targetId !== undefined && id !== targetId) continue;
       const grants = permissions.get(id);
       if (grants === undefined) continue;
+      const allowed = (): boolean =>
+        permissions.get(id) === grants &&
+        authorizedAPI(grants, name) &&
+        (navigation === undefined ||
+          (visibleDocument(id, navigation.url) && (navigation.frameId === 0 || visibleTab(id, navigation.tabId)))) &&
+        (name !== 'cookies.onChanged' || cookieAllowed(grants, fields(fields(args[0]).cookie)));
+      if (!allowed()) continue;
       const deliver = (recipient: Pick<WebContents, 'send'>): void => {
-        if (permissions.get(id) !== grants || !authorizedAPI(grants, name)) return;
+        if (!allowed()) return;
         if (router.listeners.get(name)?.includes(listener) !== true) return;
-        if (name === 'cookies.onChanged' && !cookieAllowed(grants, fields(fields(args[0]).cookie))) return;
         let visible = args;
         if (name === 'tabs.onUpdated') {
           const tab = fields(args[2]);
-          const change = tabFields(grants, tab, fields(args[1]));
+          const change = tabFields(id, grants, tab, fields(args[1]));
           if (Object.keys(change).length === 0) return;
-          visible = [args[0], change, tabFields(grants, tab)];
+          visible = [args[0], change, tabFields(id, grants, tab)];
         } else if (name === 'tabs.onCreated' || name === 'browserAction.onClicked' || name.startsWith('windows.')) {
-          visible = args.map((value) => resultFields(grants, value));
+          visible = args.map((value) => resultFields(id, grants, value));
         } else if (name === 'contextMenus.onClicked') {
-          visible = [args[0], resultFields(grants, args[1])];
+          visible = [args[0], resultFields(id, grants, args[1])];
         }
         recipient.send('crx-' + name, ...visible);
       };

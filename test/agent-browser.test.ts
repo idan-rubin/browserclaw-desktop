@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { AgentBrowser } from '../src/main/agent-browser';
 import type { AgentChrome } from '../src/main/agent-browser';
 import type { AgentBrowserState } from '../src/shared/api';
 import { eventually } from './eventually';
-import { fakeChrome, handshake, openSocket, request } from './fake-chrome';
+import { fakeChrome, gatewayCertificates, handshake, openSocket, request } from './fake-chrome';
 
 interface Fixture {
   browser: AgentBrowser;
@@ -76,6 +76,7 @@ async function fixture(t: TestContext, userData?: string, finishSignIn = () => P
     },
     connection: () => {
       const { endpoint, token } = JSON.parse(readFileSync(file, 'utf8')) as { endpoint: string; token: string };
+      gatewayCertificates.set(endpoint, readFileSync(join(dirname(file), 'agent-browser.pem'), 'utf8'));
       return { endpoint, token, authorized: { authorization: 'Bearer ' + token } };
     },
   };
@@ -96,7 +97,7 @@ void test('opening starts Chrome once and publishes a private connection file', 
   assert.deepEqual(states, [TAKEN, OPEN]);
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
   const { endpoint, token, authorized } = connection();
-  assert.match(endpoint, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.match(endpoint, /^https:\/\/127\.0\.0\.1:\d+$/);
   assert.match(token, /^[a-f0-9]{64}$/);
   assert.equal((await request(endpoint, '/json/version', authorized)).status, 200);
 });
@@ -265,6 +266,7 @@ void test('closing stops Chrome, withdraws the connection file and refuses the a
   assert.equal(browser.busy, false);
   assert.deepEqual(states, [TAKEN, OPEN, CLOSED]);
   assert.equal(existsSync(file), false);
+  assert.equal(existsSync(join(dirname(file), 'agent-browser.pem')), false);
   assert.equal(launches[0]?.stopped, true);
   await assert.rejects(request(endpoint, '/json/version', authorized), { code: 'ECONNREFUSED' });
 

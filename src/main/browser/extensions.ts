@@ -13,6 +13,7 @@ import {
   describeIncrease,
   extensionLabel,
   extensionName,
+  identifyMenuItems,
   installAccessDetails,
   menuOwnerNames,
 } from '../extension-access';
@@ -43,10 +44,6 @@ export interface Installed {
 interface Manifest {
   options_page?: unknown;
   options_ui?: { page?: unknown };
-}
-
-function strings(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
 }
 
 function ask(owner: BaseWindow | undefined, options: MessageBoxOptions): Promise<{ response: number }> {
@@ -95,18 +92,34 @@ export class Extensions {
     private readonly browsing: Session,
     private readonly host: ExtensionHost,
   ) {
+    let openTabs = 0;
+    let openWindows = 0;
     this.api = new ElectronChromeExtensions({
       session: browsing,
-      createTab: (details: { url?: string; active?: boolean }) =>
-        Promise.resolve(host.createTab(details.url, details.active !== false)),
+      createTab: (details: { url?: string; active?: boolean }) => {
+        if (openTabs >= 32) throw new Error('Too many tabs opened by extensions.');
+        const opened = host.createTab(details.url, details.active !== false);
+        openTabs++;
+        opened[0].once('destroyed', () => {
+          openTabs--;
+        });
+        return Promise.resolve(opened);
+      },
       selectTab: (contents) => {
         host.selectTab(contents);
       },
       removeTab: (contents) => {
         host.removeTab(contents);
       },
-      createWindow: (details: { url?: string | string[] }) =>
-        Promise.resolve(host.createWindow(strings([details.url].flat())[0])),
+      createWindow: (details: { url?: string | string[] }) => {
+        if (openWindows >= 8) throw new Error('Too many windows opened by extensions.');
+        const window = host.createWindow(Array.isArray(details.url) ? details.url[0] : details.url);
+        openWindows++;
+        window.once('closed', () => {
+          openWindows--;
+        });
+        return Promise.resolve(window);
+      },
       removeWindow: (window) => {
         host.removeWindow(window);
       },
@@ -165,22 +178,28 @@ export class Extensions {
   menuItems(contents: WebContents, params: ContextMenuParams): Electron.MenuItem[] {
     const items = this.api.getContextMenuItems(contents, params);
     const owners = menuOwnerNames(this.loaded.values());
-    return items.filter((item) => {
+    const actions = items.flatMap((item) => {
       const grouped = item.id.startsWith('group');
-      const owner = owners.get((grouped ? item.id.slice('group'.length) : item.id.split('/')[0]) ?? '');
-      if (owner === undefined) return false;
-      item.label = grouped ? owner : `${owner} — ${extensionName(item.label)}`;
-      return true;
+      const id = (grouped ? item.id.slice('group'.length) : item.id.split('/')[0]) ?? '';
+      const owner = owners.get(id);
+      return owner === undefined
+        ? []
+        : [{ id, item, label: grouped ? owner : `${owner} — ${extensionName(item.label)}` }];
+    });
+    return identifyMenuItems(actions).map(({ item, label }) => {
+      item.label = label;
+      return item;
     });
   }
 
   installed(): Installed[] {
+    const owners = menuOwnerNames(this.loaded.values());
     return [...this.loaded.values()].map((extension) => {
       const manifest = extension.manifest as Manifest;
       const page = manifest.options_ui?.page ?? manifest.options_page;
       return {
         id: extension.id,
-        name: extension.name,
+        name: owners.get(extension.id) ?? extension.id,
         options: extensionPage(extension.id, page),
         updateWaiting: this.updates.needsApproval(extension.id),
       };

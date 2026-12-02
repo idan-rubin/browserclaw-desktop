@@ -7,12 +7,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ElectronApplication, Page } from 'playwright-core';
 import type { AgentChrome } from '../src/main/agent-browser';
 import { localFilesAreIsolated } from '../src/main/browser/local-files';
 import { callBrowserclawTool } from './codex-model';
+import { request } from './fake-chrome';
 import { eventually } from './eventually';
 import { close, codexCli, launchBrowserclaw, listen, openAgentsPage, registerWithCodex, root, pageAt } from './harness';
 
@@ -138,7 +139,8 @@ interface Agent {
 // Starts the stand-in for the script Codex writes. On macOS it runs inside Codex's own sandbox, with the
 // network access that the app's setup notes ask for, to prove that those notes are enough.
 function runAgent(connectionFile: string, cwd: string, codexHome: string, ...step: [string, ...string[]]): Agent {
-  const script = [process.execPath, agentScript, connectionFile, ...step];
+  const certificate = join(dirname(connectionFile), 'agent-browser.pem');
+  const script = ['env', `NODE_EXTRA_CA_CERTS=${certificate}`, process.execPath, agentScript, connectionFile, ...step];
   const [command, ...args] =
     process.platform === 'darwin'
       ? [
@@ -516,10 +518,9 @@ async function main(): Promise<void> {
             endpoint: string;
             token: string;
           };
+          const certificate = readFileSync(join(browserclawData, 'agent-browser.pem'), 'utf8');
           discoveryStatus = (
-            await fetch(new URL('/json/list', endpoint), {
-              headers: { Authorization: 'Bearer ' + token },
-            })
+            await request(endpoint, '/json/list', { Authorization: 'Bearer ' + token }, 'GET', certificate)
           ).status;
         } finally {
           send();

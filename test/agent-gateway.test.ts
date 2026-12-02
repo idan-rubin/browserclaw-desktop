@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 import { AgentGateway, USER_HAS_CONTROL } from '../src/main/agent-gateway';
 import type { AgentEndpoint } from '../src/main/agent-gateway';
+import { ConnectionAdmission } from '../src/main/connection-admission';
 import { eventually } from './eventually';
-import { fakeChrome, handshake, openSocket, request } from './fake-chrome';
+import { fakeChrome, gatewayCertificates, handshake, openSocket, request } from './fake-chrome';
 import type { FakeChrome } from './fake-chrome';
 
 const BROWSER_PATH = '/devtools/browser/browserclaw';
@@ -22,11 +24,13 @@ async function fixture(t: TestContext): Promise<Fixture> {
   const chrome = await fakeChrome();
   const changes: boolean[] = [];
   const gateway = new AgentGateway(chrome.transport, () => changes.push(gateway.connected));
+  const { endpoint, token, certificate } = await gateway.start();
+  gatewayCertificates.set(endpoint, certificate);
   t.after(async () => {
+    gatewayCertificates.delete(endpoint);
     await gateway.stop();
     await chrome.close();
   });
-  const { endpoint, token } = await gateway.start();
   return { chrome, gateway, endpoint, token, authorized: { authorization: 'Bearer ' + token }, changes };
 }
 
@@ -45,8 +49,9 @@ function eventGate(): { wait: Promise<void>; release(): void } {
 }
 
 async function connect(endpoint: string, path: string, token: string): Promise<WebSocket> {
-  const socket = new WebSocket(endpoint.replace('http:', 'ws:') + path, {
+  const socket = new WebSocket(endpoint.replace('https:', 'wss:') + path, {
     headers: { Authorization: 'Bearer ' + token },
+    ca: gatewayCertificates.get(endpoint),
   });
   await once(socket, 'open', { signal: AbortSignal.timeout(5000) });
   return socket;
@@ -61,12 +66,12 @@ async function sendCommand(socket: WebSocket, id: number, method: string): Promi
 
 void test('discovery answers only the token holder on the local address', async (t) => {
   const { endpoint, token, authorized } = await fixture(t);
-  assert.match(endpoint, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.match(endpoint, /^https:\/\/127\.0\.0\.1:\d+$/);
   assert.match(token, /^[a-f0-9]{64}$/);
   assert.equal((await request(endpoint, '/json/version', {})).status, 403);
   assert.equal((await request(endpoint, '/json/version', { authorization: 'Bearer ' + '0'.repeat(64) })).status, 403);
   assert.equal((await request(endpoint, '/json/version', { authorization: token })).status, 403);
-  assert.equal((await request(endpoint, '/json/version', { ...authorized, host: 'localhost' })).status, 403);
+  assert.equal((await request(endpoint, '/json/version', { ...authorized, host: '127.0.0.1:1' })).status, 403);
   assert.equal(
     (await request(endpoint, '/json/version', { ...authorized, origin: 'https://example.org' })).status,
     403,
@@ -81,9 +86,25 @@ void test('discovery answers only the token holder on the local address', async 
   assert.equal((await request(endpoint, '/json/version', authorized)).status, 200);
 });
 
+void test('a fresh gateway requires its own TLS certificate for discovery and WebSocket connections', async (t) => {
+  const first = await fixture(t);
+  const second = await fixture(t);
+  const certificate = gatewayCertificates.get(first.endpoint);
+  assert.ok(certificate !== undefined);
+  const leaf = new X509Certificate(certificate);
+  assert.equal(leaf.ca, false);
+  assert.equal(leaf.checkIP('127.0.0.1'), '127.0.0.1');
+  await assert.rejects(request(second.endpoint, '/json/version', second.authorized, 'GET', certificate), {
+    code: 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  });
+  const socket = new WebSocket(second.endpoint.replace('https:', 'wss:') + BROWSER_PATH, { ca: certificate });
+  await assert.rejects(once(socket, 'open'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' });
+  assert.equal(second.chrome.active.size, 0);
+});
+
 void test('discovery advertises the private Chrome through the gateway', async (t) => {
   const { endpoint, authorized } = await fixture(t);
-  const socketBase = endpoint.replace('http:', 'ws:');
+  const socketBase = endpoint.replace('https:', 'wss:');
   for (const path of ['/json/version', '/json/version/']) {
     const version = await request(endpoint, path, authorized);
     assert.equal(version.status, 200);
@@ -115,16 +136,42 @@ void test('discovery reports a gateway error when Chrome cannot answer', async (
 
 void test('discovery refuses malformed target lists and oversized replies', async (t) => {
   const { chrome, endpoint, authorized } = await fixture(t);
-  for (const reply of [
-    {},
-    { targetInfos: [null] },
-    { targetInfos: [{ type: 'page' }] },
-    { targetInfos: [{ targetId: 'PAGE1', title: 't'.repeat(1024 * 1024) }] },
-  ]) {
+  for (const reply of [{}, { targetInfos: [null] }, { targetInfos: [{ type: 'page' }] }]) {
     const query = t.mock.method(chrome.transport, 'query', () => Promise.resolve(reply));
     assert.equal((await request(endpoint, '/json/list', authorized)).status, 502);
     query.mock.restore();
   }
+  t.mock.method(chrome.transport, 'query', () => Promise.resolve({ product: 't'.repeat(1024 * 1024) }));
+  assert.equal((await request(endpoint, '/json/version', authorized)).status, 502);
+});
+
+void test('discovery bounds each page title and preserves complete URLs for healthy tabs', async (t) => {
+  const { chrome, endpoint, authorized } = await fixture(t);
+  const pages = [
+    { targetId: 'A', url: 'https://example.org', title: 'large'.repeat(1000) },
+    { targetId: 'B', url: 'https://example.org/' + 'x'.repeat(16_384) },
+    { targetId: 'C', url: 'https://example.org/next', title: 'Next' },
+  ];
+  t.mock.method(chrome.transport, 'query', () => Promise.resolve({ targetInfos: pages }));
+  const { status, body } = await request(endpoint, '/json/list', authorized);
+  assert.equal(status, 200);
+  const found = JSON.parse(body) as { id: string; title: string; url: string }[];
+  assert.deepEqual(
+    found.map((target) => target.id),
+    ['A', 'C'],
+  );
+  assert.equal(found[0]?.title.length, 512);
+  assert.equal(found[1]?.url, 'https://example.org/next');
+  pages.push(
+    ...Array.from({ length: 75 }, (_, i) => ({
+      targetId: String(i),
+      url: 'https://example.org/' + 'x'.repeat(16_000),
+    })),
+  );
+  const crowded = await request(endpoint, '/json/list', authorized);
+  assert.equal(crowded.status, 200);
+  assert.ok(Buffer.byteLength(crowded.body) <= 1024 * 1024);
+  assert.ok((JSON.parse(crowded.body) as unknown[]).length > 2);
 });
 
 void test('a target that closed before attachment returns a gateway error', async (t) => {
@@ -195,7 +242,7 @@ void test('a socket requires the token, a supported path and a valid handshake',
     assert.ok(refused.status.startsWith('HTTP/1.1 ' + String(code)), refused.status);
     await refused.closed;
   }
-  assert.equal(chrome.active.size, 0);
+  await eventually(() => chrome.active.size === 0, 'rejected handshakes release all sessions');
 });
 
 void test('taking control drops every session and handback grants only the newly published token', async (t) => {
@@ -365,4 +412,11 @@ void test('stopping closes every socket and the listener', async (t) => {
   assert.equal(gateway.connected, false);
   await Promise.all([stopping, gateway.stop(), ended]);
   await assert.rejects(request(endpoint, '/json/version', authorized), { code: 'ECONNREFUSED' });
+});
+
+void test('a full authenticated gateway refuses both discovery and new sessions', async (t) => {
+  const { endpoint, token, authorized } = await fixture(t);
+  t.mock.method(ConnectionAdmission.prototype, 'admit', () => false);
+  assert.equal((await request(endpoint, '/json/version', authorized)).status, 429);
+  assert.match((await openSocket(endpoint, BROWSER_PATH, handshake(token))).status, /429/);
 });

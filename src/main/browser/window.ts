@@ -8,7 +8,7 @@ import type {
   WindowOpenHandlerResponse,
 } from 'electron';
 import { join } from 'node:path';
-import { displayAddress, isAgentAddress, redactUrlText, resolveAddress } from '../../shared/address';
+import { displayAddress, isAgentAddress, isWeb, redactUrlText, resolveAddress } from '../../shared/address';
 import type { AgentBrowserState, FindState, TabState, WindowCommand, WindowFrame, WindowState } from '../../shared/api';
 import type { Library, Visit } from '../library';
 import { restorable } from '../session-store';
@@ -70,7 +70,6 @@ export interface WindowHost {
   handBack(): void;
 }
 
-const isWeb = (url: string): boolean => url.startsWith('http://') || url.startsWith('https://');
 const site = (url: string): string => (URL.canParse(url) ? new URL(url).origin : '');
 
 export class BrowserclawWindow {
@@ -86,7 +85,7 @@ export class BrowserclawWindow {
   private privateSignIn = false;
   private sequence = 0;
   private shows = 0;
-  private pageFullscreen = false;
+  private historyVersion = 0;
   private announcing = false;
   private gone = false;
   private toolbarReady = false;
@@ -612,7 +611,8 @@ export class BrowserclawWindow {
     if (url !== undefined) this.newTab(url);
   }
 
-  forgetClosedTabs(): void {
+  clearHistory(): void {
+    this.historyVersion++;
     this.reopenable.length = 0;
   }
 
@@ -723,6 +723,8 @@ export class BrowserclawWindow {
 
   private watch(tab: Tab): void {
     const contents = tab.view.webContents;
+    let navigationVersion = this.historyVersion;
+    let documentVersion = navigationVersion;
     const update = (): void => {
       this.changed();
     };
@@ -738,6 +740,7 @@ export class BrowserclawWindow {
     });
     contents.on('did-start-navigation', (event) => {
       if (!event.isMainFrame || event.isSameDocument || event.url.startsWith(ERROR_URL)) return;
+      navigationVersion = this.historyVersion;
       const requested = tab.pending ?? event.url;
       tab.omitFromRecords = displayAddress(requested) !== requested || displayAddress(event.url) !== event.url;
     });
@@ -746,10 +749,11 @@ export class BrowserclawWindow {
     contents.on('did-navigate-in-page', update);
     contents.on('did-stop-loading', () => {
       tab.pending = undefined;
-      this.remember(tab);
+      if (documentVersion === this.historyVersion) this.remember(tab);
       update();
     });
     contents.on('did-navigate', (_event, url) => {
+      documentVersion = navigationVersion;
       icons.cancel();
       tab.pending = undefined;
       tab.asleep = undefined;
@@ -793,14 +797,6 @@ export class BrowserclawWindow {
     contents.setWindowOpenHandler((details) => this.opening(tab, details));
     contents.on('context-menu', (_event, params) => {
       this.contextMenu(tab, params);
-    });
-    contents.on('enter-html-full-screen', () => {
-      this.pageFullscreen = !this.agent;
-      this.layout();
-    });
-    contents.on('leave-html-full-screen', () => {
-      this.pageFullscreen = false;
-      this.layout();
     });
   }
 
@@ -917,10 +913,9 @@ export class BrowserclawWindow {
   private layout(): void {
     if (this.gone) return;
     const { width, height } = this.window.getContentBounds();
-    const frame = this.pageFullscreen ? NO_FRAME : this.frame();
+    const frame = this.frame();
     const find = this.finding === undefined ? 0 : FIND_HEIGHT;
-    const top = this.pageFullscreen ? 0 : frame.width + TOOLBAR_HEIGHT + find;
-    this.toolbar.setVisible(!this.pageFullscreen);
+    const top = frame.width + TOOLBAR_HEIGHT + find;
     this.toolbar.setBounds({ x: 0, y: 0, width, height });
     const page = this.active?.view;
     page?.setBorderRadius(frame.radius);
