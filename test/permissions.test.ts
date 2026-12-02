@@ -158,6 +158,20 @@ void test('asks once for parallel requests and respects saved denials and OS dec
   assert.equal(await permissions.request(site, ['microphone'], unexpected, unexpected), false);
 });
 
+void test('honors a denial for one device while a combined request awaits the OS', async (t) => {
+  const site = 'https://meet.example';
+  const permissions = new Permissions(join(folder(t), 'permissions'));
+  const prompt = waiting();
+  const osCheck = waiting();
+  const microphone = permissions.request(site, ['microphone'], () => prompt.result, unexpected);
+  const combined = permissions.request(site, ['camera', 'microphone'], allow, () => osCheck.result);
+  prompt.reply(false);
+  assert.equal(await microphone, false);
+  osCheck.reply(true);
+  assert.equal(await combined, false);
+  assert.equal(await permissions.request(site, ['camera'], unexpected, allow), true);
+});
+
 void test('reset invalidates outstanding site prompts and OS checks while fresh requests can proceed', async (t) => {
   const site = 'https://meet.example';
   const permissions = new Permissions(join(folder(t), 'permissions'));

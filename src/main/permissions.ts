@@ -115,7 +115,9 @@ export class Permissions {
         if (this.pending.get(origin) !== group) return false;
         this.remember(origin, devices, allowed);
       }
-      return allowed && (await systemAllows()) && this.pending.get(origin) === group;
+      return (
+        allowed && (await systemAllows()) && this.pending.get(origin) === group && this.answer(origin, devices) === true
+      );
     };
     const result = decide().finally(() => {
       group.delete(key);
