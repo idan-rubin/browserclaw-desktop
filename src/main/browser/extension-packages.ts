@@ -247,7 +247,7 @@ export class ExtensionPackages {
         continue;
       }
       const version = canonical.get(path);
-      if (version !== undefined && verifiedVersion !== undefined && isNewer(verifiedVersion, version)) continue;
+      if (verifiedVersion !== undefined && (version === undefined || isNewer(verifiedVersion, version))) continue;
       const unreadable = new Error('Its saved manifest could not be read.');
       const source = await readFile(join(path, 'manifest.json'), 'utf8').catch((error: unknown) => {
         if (error instanceof Error && 'code' in error && error.code === 'ENOENT' && expected === undefined)

@@ -162,7 +162,7 @@ void test('repeated handback clicks cannot approve a newly selected page', async
   const selectionChanged = new AbortController();
   let page = 'first';
   const approved: string[] = [];
-  const { browser } = await fixture(t, undefined, () => {
+  const { browser, file } = await fixture(t, undefined, () => {
     approved.push(page);
     if (page !== 'first') return Promise.resolve();
     return new Promise<void>((_resolve, reject) => {
@@ -179,6 +179,7 @@ void test('repeated handback clicks cannot approve a newly selected page', async
   page = 'second';
   selectionChanged.abort();
   await Promise.all([assert.rejects(first, /page changed/), assert.rejects(second, /page changed/)]);
+  assert.equal(existsSync(file), false);
   assert.deepEqual(approved, ['first']);
   assert.deepEqual(browser.state(), TAKEN);
   await browser.handBack();

@@ -55,6 +55,7 @@ void test('startup awaits the latest installed extension and its worker, and rep
         }),
       );
     }
+    await mkdir(join(location, 'interrupted'));
     await packages.loadInstalled(session);
     assert.deepEqual(sources, [join(location, '1.10_0')]);
     assert.ok(workerReady);
@@ -73,7 +74,7 @@ void test('startup awaits the latest installed extension and its worker, and rep
     const updated = await stageUpdate();
     await new ExtensionPackages(root).loadInstalled(session);
     assert.deepEqual(sources, [join(location, '1.10_0'), join(location, '1.10_0')]);
-    assert.deepEqual((await readdir(location)).sort(), ['1.10_0', '1.2_0']);
+    assert.deepEqual((await readdir(location)).sort(), ['1.10_0', '1.2_0', 'interrupted']);
     for (const damage of ['{}', '{']) {
       await writeFile(join(location, '1.10_0', 'manifest.json'), damage);
       assert.deepEqual(await packages.loadInstalled(session), [

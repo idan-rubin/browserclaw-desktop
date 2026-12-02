@@ -31,12 +31,14 @@ void test('uses plain http for this computer and the local network, and https fo
     '10.0.0.5:8123',
     '172.16.4.2/admin',
     '169.254.1.1',
+    '100.64.0.1',
+    '100.127.255.254:8080',
     '[fd12:3456::1]',
     '[fe80::1]',
   ]) {
     assert.match(resolveAddress(router) ?? '', /^http:\/\//, router);
   }
-  for (const nearby of ['172.32.0.1', '11.0.0.1', '192.169.0.1']) {
+  for (const nearby of ['172.32.0.1', '11.0.0.1', '192.169.0.1', '100.63.0.1', '100.128.0.1']) {
     assert.match(resolveAddress(nearby) ?? '', /^https:\/\//, nearby);
   }
   assert.equal(resolveAddress('[2001:db8::1]/status'), 'https://[2001:db8::1]/status');

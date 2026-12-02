@@ -178,7 +178,8 @@ export function protectMenuRendering(instance: unknown): void {
     const visible = new Map<string, Item>();
     for (const [key, item] of sdk.menus.get(id) ?? []) {
       const rule = item[filters];
-      if (allowed(rule.document, document) && allowed(rule.target, target)) visible.set(key, item);
+      if (allowed(rule.document, document) && (target === undefined || allowed(rule.target, target)))
+        visible.set(key, item);
     }
     // The SDK reads this.menus synchronously from the receiver.
     const view = Object.create(sdk) as NativeMenus;

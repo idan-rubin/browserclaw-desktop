@@ -53,17 +53,17 @@ void test('the selected personal tab receives temporary access until a cross-ori
     { store: { getTabById: (tab: number) => (tab === contents.id ? contents : undefined) } },
     (source) => (source === (toolbar as unknown) ? selected : undefined),
   );
-  const click = () =>
+  const click = (tabId = contents.id) =>
     router.onExtensionMessage(clickEvent, undefined, 'browserAction.activate', {
       eventType: 'click',
       extensionId: id,
-      tabId: contents.id,
+      tabId,
     });
   const read = () => router.onExtensionMessage(frame(id), id, 'tabs.get', contents.id);
   await assert.rejects(click());
   assert.deepEqual(await read(), { id: contents.id });
   selected = contents.id;
-  await click();
+  await click(contents.id + 1);
   contents.emit('did-start-navigation', { isMainFrame: true, url: origin + '/account' });
   contents.emit('did-navigate', {}, origin + '/account');
   assert.deepEqual(await read(), { id: contents.id, url: origin + '/' });

@@ -275,6 +275,7 @@ const EDIT_KEYS: Record<string, number> = {
   Tab: 9,
   Enter: 13,
   Shift: 16,
+  Control: 17,
   Escape: 27,
   End: 35,
   Home: 36,
@@ -285,7 +286,9 @@ const EDIT_KEYS: Record<string, number> = {
   Delete: 46,
   PageUp: 33,
   PageDown: 34,
+  Meta: 91,
 };
+const OWN_MODIFIER: Record<string, number> = { Control: 2, Meta: 4 };
 const SYMBOL_KEYS = new Map<string, number>([
   ...')!@#$%^&*('.split('').map((key, digit) => [key, 48 + digit] as const),
   ...Object.entries({
@@ -307,7 +310,12 @@ const KEY_DETAILS = ['code', 'location', 'autoRepeat', 'isKeypad', 'text', 'unmo
 function editingKey(params: Message): Message {
   const { key, type } = params;
   const modifiers = params.modifiers ?? 0;
-  if (typeof key !== 'string' || (modifiers !== 0 && modifiers !== 8) || (key === 'Delete' && modifiers === 8)) {
+  const selectAll = (key === 'a' || key === 'A') && (modifiers === 2 || modifiers === 4);
+  if (
+    typeof key !== 'string' ||
+    !(modifiers === 0 || modifiers === 8 || modifiers === OWN_MODIFIER[key] || selectAll) ||
+    (key === 'Delete' && modifiers === 8)
+  ) {
     throw new ProtocolError(-32602, 'The agent can send ordinary text and navigation keys only.');
   }
   let virtualKey = EDIT_KEYS[key];
@@ -319,7 +327,8 @@ function editingKey(params: Message): Message {
     name,
     params[name],
   ]);
-  return { key, type, modifiers, windowsVirtualKeyCode: virtualKey, ...Object.fromEntries(details) };
+  const commands = selectAll && type !== 'keyUp' ? { commands: ['selectAll'] } : {};
+  return { key, type, modifiers, windowsVirtualKeyCode: virtualKey, ...Object.fromEntries(details), ...commands };
 }
 
 function documentsOnly(params: Message): boolean {

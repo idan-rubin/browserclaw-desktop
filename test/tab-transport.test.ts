@@ -345,7 +345,7 @@ void test('keeps the cookie jar of the shared profile away from the agent', asyn
   assert.deepEqual((await agent.call('Network.enable', {}, 'S1')).result, { ran: 'Network.enable' });
 });
 
-void test('forwards ordinary editing keys with canonical native codes and no OS edit commands', async () => {
+void test('forwards ordinary editing keys and select-all with canonical native codes and no other OS edit commands', async () => {
   const { transport, sent } = chrome();
   const agent = await client(transport, 'TAB1');
   const physical = { code: 'NumpadEnter', location: 3, autoRepeat: true, isKeypad: true, text: '\r' };
@@ -363,11 +363,17 @@ void test('forwards ordinary editing keys with canonical native codes and no OS 
     await agent.call('Input.dispatchKeyEvent', { key, type: 'keyDown', modifiers: 8 });
     assert.equal(sent.at(-1)?.params?.windowsVirtualKeyCode, code, key);
   }
+  await agent.call('Input.dispatchKeyEvent', { key: 'Meta', type: 'keyDown', modifiers: 4 });
+  assert.equal(sent.at(-1)?.params?.windowsVirtualKeyCode, 91);
+  await agent.call('Input.dispatchKeyEvent', { key: 'a', type: 'keyDown', modifiers: 4, commands: ['paste'] });
+  assert.deepEqual(sent.at(-1)?.params?.commands, ['selectAll']);
   for (const refused of [
     { key: 'Insert', modifiers: 8 },
     { key: 'Unidentified' },
     { key: 'Delete', modifiers: 8 },
-    { key: 'a', modifiers: 2 },
+    { key: 'c', modifiers: 4 },
+    { key: 'v', modifiers: 2 },
+    { key: 'Meta', modifiers: 2 },
   ]) {
     assert.notEqual((await agent.call('Input.dispatchKeyEvent', refused)).error, undefined);
   }

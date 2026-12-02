@@ -29,7 +29,9 @@ void test('personal context menu items match the requested site and target and k
       );
     },
     buildMenuItemsForExtension(id: string) {
-      return [...(this.menus.get(id)?.values() ?? [])].map((item) => item.title);
+      return [...(this.menus.get(id)?.values() ?? [])]
+        .filter((item) => Array.isArray(item.contexts) && item.contexts.includes('browser_action'))
+        .map((item) => item.title);
     },
   };
   const store = {
@@ -61,7 +63,8 @@ void test('personal context menu items match the requested site and target and k
     render('https://example.test/docs/index/chapter-1', link, 'https://frames.example.test/other').length,
     1,
   );
-  assert.equal(render('https://example.test/docs/index/chapter-1').length, 1);
+  assert.equal(render('https://example.test/docs/index/chapter-1').length, 2);
+  assert.equal(render('https://example.test/docs/index/chapter-1', 'https://other.test/book').length, 1);
   assert.deepEqual(
     render('https://example.test/docs/index/chapter-1', link).map((item) => item.selection),
     [selectionText, selectionText],
