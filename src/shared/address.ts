@@ -1,8 +1,7 @@
 const SCHEME = /^([a-z][a-z0-9+.-]*):/i;
 const HOST_WITH_PORT = /^[^\s/:]+:\d{1,5}(?:[/?#]|$)/;
 const LOCAL_HOST = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])(?::\d{1,5})?(?:[/?#]|$)/i;
-const LOCAL_NETWORK_HOST =
-  /^(?:localhost|(?:127|10)(?:\.\d+){3}|192\.168(?:\.\d+){2}|169\.254(?:\.\d+){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d+){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d+){2}|\[(?:::1|f[cd][0-9a-f]{0,2}:[0-9a-f:]*|fe[89ab][0-9a-f]:[0-9a-f:]*)\])$/i;
+const LOOPBACK_HOST = /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/i;
 const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?(?:[/?#]|$)/i;
 const TYPED_SCHEMES = new Set(['http', 'https', 'file', 'about']);
 
@@ -45,7 +44,7 @@ export function resolveAddress(input: string): string | undefined {
   if (scheme !== undefined && TYPED_SCHEMES.has(scheme)) return URL.parse(text)?.href;
   if (!/\s/.test(text) && [LOCAL_HOST, HOST_WITH_PORT, DOMAIN].some((host) => host.test(text))) {
     const host = URL.parse('http://' + text)?.hostname ?? '';
-    return URL.parse((LOCAL_NETWORK_HOST.test(host) ? 'http://' : 'https://') + text)?.href;
+    return URL.parse((LOOPBACK_HOST.test(host) ? 'http://' : 'https://') + text)?.href;
   }
   return undefined;
 }
