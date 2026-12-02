@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ElectronApplication, Page } from 'playwright-core';
+import type { KeelaApi } from '../src/shared/api';
 import { callKeelaTool } from './codex-model';
 import { checkExtensionPermissions } from './extension-policy-e2e';
+import { checkDamagedExtensionStartup } from './extension-startup-e2e';
 import {
   close,
   codexCli,
@@ -21,6 +23,12 @@ import {
   toolbar,
 } from './harness';
 
+declare global {
+  interface Window {
+    browserclaw: KeelaApi;
+  }
+}
+
 const editorHtml = `<!doctype html><title>My editor</title><label>Draft <textarea id="draft"></textarea></label>
 <script>
   document.addEventListener('visibilitychange', () => {
@@ -28,26 +36,88 @@ const editorHtml = `<!doctype html><title>My editor</title><label>Draft <textare
   });
 </script>`;
 
-function fixture() {
+const ICON = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+const WORKER = `self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('message', (event) => event.ports[0].postMessage(Notification.permission));`;
+
+const notificationAccess = (page: Page): Promise<string> =>
+  page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.register('/notification-check/worker.js', {
+      scope: '/notification-check/',
+    });
+    const worker = registration.active ?? registration.waiting ?? registration.installing;
+    if (worker === null) throw new Error('The notification worker did not start.');
+    if (worker.state !== 'activated') {
+      await new Promise<void>((resolve) => {
+        worker.addEventListener('statechange', () => {
+          if (worker.state === 'activated') resolve();
+        });
+      });
+    }
+    const channel = new MessageChannel();
+    const answer = new Promise<string>((resolve) => {
+      channel.port1.onmessage = (event) => {
+        resolve(String(event.data));
+      };
+    });
+    worker.postMessage('check', [channel.port2]);
+    return answer;
+  });
+
+function fixture(redirectDestination: string) {
   const cookie = `fixture_session=${randomBytes(20).toString('hex')}`;
   const reportText = `Approved report ${randomBytes(12).toString('hex')}`;
   const maskedText = `Masked fixture ${randomBytes(12).toString('hex')}`;
   const blurredText = `Blurred fixture ${randomBytes(12).toString('hex')}`;
   const events = new EventEmitter();
+  let visits = 0;
+  let movedVisits = 0;
+  let otherReportVisits = 0;
+  let supplementVisits = 0;
   const visit = once(events, 'visit');
   const release = once(events, 'release');
+  const navigationStarted = once(events, 'navigation-started');
+  const finishNavigation = once(events, 'finish-navigation');
   const server = createServer((req, res) => {
-    if (req.url === '/login') {
+    if (req.url === '/notification-check/worker.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript' }).end(WORKER);
+    } else if (req.url === '/icons') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><title>Icons</title><link rel="icon" href="/icon.png">');
+    } else if (req.url === '/icon.png') {
+      res.writeHead(200, { 'content-type': 'image/png' }).end(Buffer.from(ICON, 'base64'));
+    } else if (req.url === '/login') {
       res.writeHead(303, { 'set-cookie': `${cookie}; Path=/; HttpOnly; SameSite=Strict`, location: '/editor' }).end();
+    } else if (req.url === '/waiting') {
+      events.emit('navigation-started');
+      void finishNavigation.then(() => res.writeHead(204).end());
+    } else if (req.url === '/pending-preview') {
+      res.once('close', () => events.emit('preview-closed'));
+      events.emit('preview-requested');
     } else if (req.url === '/editor') {
       res.writeHead(200, { 'content-type': 'text/html' }).end(editorHtml);
     } else if (req.url === '/moved-report') {
-      res.writeHead(302, { location: '/report' }).end();
+      movedVisits++;
+      res.writeHead(302, { location: redirectDestination }).end();
+    } else if (req.url === '/report-view?part=1') {
+      res.writeHead(200, { 'content-type': 'text/html' }).end('<script>location.replace("?part=2")</script>');
+    } else if (req.url === '/report-view?part=2') {
+      otherReportVisits++;
+      res.writeHead(200).end('Another report');
+    } else if (req.url === '/report-supplement') {
+      supplementVisits++;
+      res.writeHead(200, { 'content-type': 'text/html' }).end('<p>Supplement</p>');
+    } else if (req.url === '/held-frame') {
+      events.emit('frame-requested');
+      void once(events, 'release-frame').then(() => res.writeHead(200).end('Supplement'));
     } else if (req.url === '/report' && req.headers.cookie?.split('; ').includes(cookie) === true) {
+      visits++;
       events.emit('visit');
       void release.then(() => {
-        res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
+        res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'private, max-age=3600' });
         res.end(`<!doctype html><title>Quarterly report</title><main>Loading…</main>
+<iframe src="/report-supplement" title="Report supplement"></iframe>
 <span style="-webkit-text-security:disc">${maskedText}</span>
 <section style="filter:blur(8px)"><span>${blurredText}</span></section><script>
 alert('This report wants your attention.');
@@ -62,10 +132,19 @@ requestAnimationFrame(() => setTimeout(() => { document.querySelector('main').te
   });
   return {
     server,
+    events,
     reportText,
     maskedText,
     blurredText,
     visit,
+    visits: () => visits,
+    movedVisits: () => movedVisits,
+    otherReportVisits: () => otherReportVisits,
+    supplementVisits: () => supplementVisits,
+    navigationStarted,
+    finishNavigation: () => {
+      events.emit('finish-navigation');
+    },
     release: () => {
       events.emit('release');
     },
@@ -109,14 +188,28 @@ async function verifyClosedReport(app: ElectronApplication, report: number, orig
 }
 
 async function main(): Promise<void> {
+  await checkDamagedExtensionStartup();
   const temp = mkdtempSync(join(tmpdir(), 'browserclaw-codex-'));
   const keelaData = join(temp, 'keela data');
   const codexHome = join(temp, 'codex');
   const cwd = join(temp, 'project');
   for (const dir of [keelaData, codexHome, cwd]) mkdirSync(dir);
-  const site = fixture();
+  let redirectDestinationVisits = 0;
+  const destination = createServer((req, res) => {
+    if (req.url === '/embedded-report') {
+      res
+        .writeHead(200, { 'content-type': 'text/html' })
+        .end(`<p>Report</p><iframe src="${base}/held-frame"></iframe>`);
+      return;
+    }
+    redirectDestinationVisits++;
+    res.writeHead(200).end('Report at its new address');
+  });
+  const destinationOrigin = await listen(destination);
+  const site = fixture(destinationOrigin + '/final-report');
   const base = await listen(site.server);
   assert.equal((await fetch(base + '/report', { redirect: 'manual' })).status, 303);
+  writeFileSync(join(keelaData, 'permissions.json'), JSON.stringify({ [base]: { notifications: true } }));
   let app: ElectronApplication | undefined;
   try {
     app = await launchKeela(keelaData);
@@ -124,7 +217,26 @@ async function main(): Promise<void> {
     await bar.locator('#address').fill(base + '/login');
     await bar.locator('#address').press('Enter');
     const editor = await pageAt(app, '/editor');
+    assert.equal(
+      await notificationAccess(editor),
+      'granted',
+      'A site’s service worker keeps the notification access saved for it.',
+    );
     assert.equal(editor.url(), base + '/editor');
+    const address = bar.locator('#address');
+    await address.fill('unsubmitted address');
+    await address.blur();
+    assert.equal(await address.inputValue(), editor.url(), 'An abandoned edit must restore the committed address.');
+    await address.focus();
+    assert.equal(await address.inputValue(), 'unsubmitted address', 'Unfinished typing must return with the focus.');
+    await address.press('Escape');
+    await address.focus();
+    assert.equal(await address.inputValue(), editor.url(), 'Escape must discard unfinished typing.');
+    await address.fill(base + '/waiting');
+    await address.press('Enter');
+    await site.navigationStarted;
+    assert.equal(await address.inputValue(), editor.url(), 'A pending destination cannot identify the old document.');
+    site.finishNavigation();
     const agents = await openAgentsPage(app);
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
     // Model an upgrade from an installation whose Electron executable is gone.
@@ -136,9 +248,16 @@ async function main(): Promise<void> {
     });
     await registerWithCodex(app, agents, codexHome, cwd, keelaData);
     assert.doesNotMatch(readFileSync(join(codexHome, 'config.toml'), 'utf8'), /ELECTRON_RUN_AS_NODE/);
-    await agents.locator('#shared-url').fill(base + '/report');
+    await agents.locator('#shared-url').fill(base + '/report#figures');
+    const original = await openPages(app);
+    const tabs = await bar.locator('.tab').count();
+    const windows = await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length);
     await agents.locator('#share-page').click();
-    await agents.locator('#stop-sharing').waitFor();
+    await site.visit;
+    const added = [...(await openPages(app))].filter((id) => !original.has(id));
+    assert.equal(added.length, 1, 'Previewing the report opens one temporary page.');
+    const [report] = added;
+    assert.ok(report !== undefined);
     await bar.locator('.tab').filter({ hasText: 'My editor' }).click();
     await editor.locator('#draft').click();
     await editor.keyboard.insertText('draft | suffix');
@@ -147,77 +266,159 @@ async function main(): Promise<void> {
       delete document.body.dataset.interrupted;
     });
     await checkFocus(editor, 'draft | suffix');
-    const original = await openPages(app);
-    const tabs = await bar.locator('.tab').count();
-    const windows = await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length);
-    let report: number;
-    const read = callKeelaTool({
+    assert.equal(
+      await notificationAccess(editor),
+      'denied',
+      'A check that names no page is refused for a site while keela reads it in the background.',
+    );
+    site.release();
+    await verifyClosedReport(app, report, original);
+    assert.equal(await notificationAccess(editor), 'granted', 'The saved access returns once the read has ended.');
+    await editor.keyboard.insertText('kept typing');
+    await checkFocus(editor, 'draft kept typing| suffix');
+    await bar.locator('#open-agents').click();
+    await agents.locator('#preview-text').filter({ hasText: site.reportText }).waitFor();
+    assert.ok(site.supplementVisits() > 0, 'An approved page can load a child document.');
+    assert.equal(await agents.locator('#preview-title').textContent(), 'Quarterly report');
+    const unapproved = await callKeelaTool({
+      codexHome,
+      cwd,
+      tool: 'read_shared_page',
+      prompt: 'Read my shared report.',
+    });
+    assert.ok(!unapproved.modelInput.some((input) => input.includes(site.reportText)));
+    await agents.locator('#approve-page').click();
+    await agents.locator('#stop-sharing').waitFor();
+    const { output, modelInput } = await callKeelaTool({
       codexHome,
       cwd,
       tool: 'read_shared_page',
       prompt: 'Read the shared report with browserclaw keela and return its verification marker.',
-    }).then(({ output, modelInput }) => {
-      assert.ok(modelInput[0]?.includes(site.reportText) !== true, 'The prompt already contained the marker.');
-      assert.ok(
-        output.includes(site.reportText),
-        `Codex received a result without the signed-in report marker: ${output.slice(0, 800)}`,
-      );
-      for (const masked of [site.maskedText, site.blurredText]) {
-        assert.ok(
-          !modelInput.some((input) => input.includes(masked)) && !output.includes(masked),
-          'The shared text included a visually masked fixture value.',
-        );
-      }
     });
-    try {
-      await Promise.race([
-        site.visit,
-        read.then(() => {
-          throw new Error('Codex finished without visiting the protected report.');
-        }),
-      ]);
-      const added = [...(await openPages(app))].filter((id) => !original.has(id));
-      assert.equal(added.length, 1, 'The protected request must open exactly one page.');
-      const [opened] = added;
-      assert.ok(opened !== undefined);
-      report = opened;
-      await checkFocus(editor, 'draft | suffix');
-      await editor.keyboard.insertText('kept typing');
-      await checkFocus(editor, 'draft kept typing| suffix');
-    } finally {
-      site.release();
-      await read;
+    assert.ok(modelInput[0]?.includes(site.reportText) !== true, 'The prompt already contained the marker.');
+    assert.ok(
+      output.includes(site.reportText),
+      `Codex received a result without the signed-in report marker: ${output.slice(0, 800)}`,
+    );
+    for (const masked of [site.maskedText, site.blurredText]) {
+      assert.ok(
+        !modelInput.some((input) => input.includes(masked)) && !output.includes(masked),
+        'The shared text included a visually masked fixture value.',
+      );
     }
-    await checkFocus(editor, 'draft kept typing| suffix');
+    assert.equal(site.visits(), 1, 'The tool returns the approved copy without refreshing the site.');
     assert.equal(await bar.locator('.tab').count(), tabs, 'Reading the report must not add a tab.');
     assert.equal(
       await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length),
       windows,
       'Reading the report must not open a window.',
     );
-    await verifyClosedReport(app, report, original);
-    await bar.locator('#open-agents').click();
     await agents.locator('#stop-sharing').click();
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
     assert.ok(!editor.isClosed(), 'Stopping sharing must leave the editor tab open.');
+    await agents.evaluate((url) => window.browserclaw.previewCodexPage(url), base + '/report');
+    assert.equal(site.visits(), 2, 'A new preview must refresh a previously cacheable report.');
     await agents.locator('#shared-url').fill(base + '/moved-report');
     await agents.locator('#share-page').click();
-    await agents.locator('#stop-sharing').waitFor();
-    const moved = await callKeelaTool({
-      codexHome,
-      cwd,
-      tool: 'read_shared_page',
-      prompt: 'Read the shared page.',
-    });
-    assert.ok(!moved.output.includes(site.reportText), 'The reader returned text from a different document.');
-    assert.match(moved.output, /could not read the shared page/);
-    await agents.locator('#stop-sharing').click();
+    await agents.locator('#sharing-error').filter({ hasText: 'changed address' }).waitFor();
+    assert.equal(await agents.locator('#approve-page').isVisible(), false);
+    assert.equal(site.movedVisits(), 1, 'The selected redirecting page received the request.');
+    assert.equal(redirectDestinationVisits, 0, 'Previewing a redirect must never contact its destination.');
+    await assert.rejects(
+      agents.evaluate((url) => window.browserclaw.previewCodexPage(url), base + '/report-view?part=1'),
+      /changed address/,
+    );
+    assert.equal(site.otherReportVisits(), 0, 'A page-initiated top-level navigation cannot request another query.');
+    await Promise.all([
+      once(site.events, 'frame-requested', { signal: AbortSignal.timeout(5_000) })
+        .then(async () => {
+          assert.equal(await notificationAccess(editor), 'denied', 'The embedded origin is covered during preview.');
+        })
+        .finally(() => {
+          site.events.emit('release-frame');
+        }),
+      agents.evaluate((url) => window.browserclaw.previewCodexPage(url), destinationOrigin + '/embedded-report'),
+    ]);
+    assert.equal(await notificationAccess(editor), 'granted');
     await checkExtensionPermissions(app, temp, base);
+    await bar.locator('#new-tab').click();
+    await address.fill(base + '/icons');
+    await address.press('Enter');
+    await bar.waitForFunction(
+      (stored) => document.querySelector<HTMLImageElement>('.tab[aria-selected="true"] img.favicon')?.src === stored,
+      'data:image/png;base64,' + ICON,
+    );
+    await bar.locator('.tab[aria-selected="true"] .close').click();
+    const cleared = await app.evaluate(({ Menu, webContents }) => {
+      const menu = Menu.getApplicationMenu();
+      const clear = menu?.getMenuItemById('clear-history')?.click as (() => void) | undefined;
+      const reopen = menu?.getMenuItemById('reopen-closed-tab')?.click as (() => void) | undefined;
+      if (clear === undefined || reopen === undefined) throw new Error('Missing history menu actions.');
+      clear();
+      const before = webContents.getAllWebContents().length;
+      reopen();
+      return before === webContents.getAllWebContents().length;
+    });
+    assert.ok(cleared, 'Clearing history must forget previously closed tabs.');
+    const failedAddress = base.replace('http:', 'https:') + '/requires-tls';
+    const privateAddress = new URL(failedAddress);
+    privateAddress.username = 'fixture-user';
+    privateAddress.password = 'fixture-password';
+    await bar.locator('#new-tab').click();
+    await address.fill(privateAddress.href);
+    await address.press('Enter');
+    const errorPage = await pageAt(app, '/renderer/error/index.html');
+    await bar.waitForFunction(
+      (url) => document.querySelector<HTMLInputElement>('#address')?.value === url,
+      failedAddress,
+    );
+    assert.equal(await bar.locator('body.secure').count(), 0, 'A failed HTTPS page cannot show a secure indicator.');
+    assert.ok(!errorPage.url().includes('fixture-password'));
+    assert.equal(await bar.locator('#bookmark').isVisible(), false);
+    await bar.locator('.tab[aria-selected="true"] .close').click();
+    const reopenedPrivate = await app.evaluate(({ Menu, webContents }) => {
+      const reopen = Menu.getApplicationMenu()?.getMenuItemById('reopen-closed-tab')?.click as (() => void) | undefined;
+      if (reopen === undefined) throw new Error('Missing reopen action.');
+      const before = webContents.getAllWebContents().length;
+      reopen();
+      return before !== webContents.getAllWebContents().length;
+    });
+    assert.equal(reopenedPrivate, false, 'A recently closed URL with embedded credentials must stay forgotten.');
+    const secondPage = base + '/editor#second';
+    await bar.locator('#new-tab').click();
+    await address.fill(secondPage);
+    await address.press('Enter');
+    await bar.locator('.tab[aria-selected="true"]').filter({ hasText: 'My editor' }).waitFor();
+    await bar.locator('#open-agents').click();
+    await agents.waitForFunction(
+      (url) => document.querySelector<HTMLInputElement>('#shared-url')?.value === url,
+      secondPage,
+    );
+    await agents.locator('#shared-url').fill(base + '/manual');
+    await bar.locator('#new-tab').click();
+    await bar.locator('#open-agents').click();
+    await agents.waitForFunction(() => document.querySelector<HTMLInputElement>('#shared-url')?.value === '');
+    for (const changingOwner of ['reload', 'close']) {
+      await agents.locator('#shared-url').fill(base + '/pending-preview');
+      await Promise.all([
+        once(site.events, 'preview-requested', { signal: AbortSignal.timeout(5_000) }),
+        agents.locator('#share-page').click(),
+      ]);
+      await Promise.all([
+        once(site.events, 'preview-closed', { signal: AbortSignal.timeout(5_000) }),
+        changingOwner === 'reload' ? agents.reload() : bar.locator('.tab[aria-selected="true"] .close').click(),
+      ]);
+    }
+    const reopened = await openAgentsPage(app);
+    await reopened.locator('#shared-url').fill(base + '/report');
+    await reopened.locator('#share-page').click();
+    await reopened.locator('#preview-title').filter({ hasText: 'Quarterly report' }).waitFor();
     console.log('PASS: Codex read the signed-in report in keela while the editor tab kept focus, text and selection.');
   } finally {
+    site.finishNavigation();
     site.release();
     await app?.close();
-    await close(site.server);
+    await Promise.all([close(site.server), close(destination)]);
     rmSync(temp, { recursive: true, force: true });
   }
 }

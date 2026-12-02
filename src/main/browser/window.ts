@@ -1,4 +1,4 @@
-import { BaseWindow, clipboard, Menu, nativeTheme, session, WebContentsView } from 'electron';
+import { app, BaseWindow, clipboard, Menu, nativeTheme, session, WebContentsView } from 'electron';
 import type {
   BrowserWindowConstructorOptions,
   ContextMenuParams,
@@ -8,13 +8,15 @@ import type {
   WindowOpenHandlerResponse,
 } from 'electron';
 import { join } from 'node:path';
-import { isAgentAddress, resolveAddress } from '../../shared/address';
+import { displayAddress, isAgentAddress, redactUrlText, resolveAddress, searchAddress } from '../../shared/address';
 import type { AgentBrowserState, FindState, TabState, WindowCommand, WindowFrame, WindowState } from '../../shared/api';
 import type { Library, Visit } from '../library';
 import { restorable } from '../session-store';
 import type { SavedWindow } from '../session-store';
 import { shareable } from '../shared-page';
 import { isOwnPage, ownPage } from './own-pages';
+import { IconRequests, pageIcon } from './favicon';
+import { finishCookieHandback, signInCookies, waitForHandback } from './sign-in-cookies';
 
 const PRELOADS = join(__dirname, '..', '..', 'preload');
 const TOOLBAR_PAGE = 'renderer/browser/index.html';
@@ -31,10 +33,12 @@ const AGENT_FRAME: WindowFrame = { width: 6, radius: 10 };
 const NO_FRAME: WindowFrame = { width: 0, radius: 0 };
 const TRAFFIC_LIGHTS = { x: 14, y: 12 };
 const MAX_REOPENABLE = 25;
+const MAX_AGENT_TABS = 32;
 const ERR_ABORTED = -3;
 export const AGENTS_ADDRESS = 'keela://agents';
 export const PARTITION = 'persist:browser';
 export const AGENT_PARTITION = 'persist:agent-browser';
+export const SIGN_IN_PARTITION = 'agent-private-sign-in';
 
 interface Tab {
   id: number;
@@ -45,6 +49,7 @@ interface Tab {
   faviconSite: string;
   shown: number;
   pending: string | undefined;
+  omitFromRecords: boolean;
   failed: string | undefined;
   asleep: Visit | undefined;
 }
@@ -52,7 +57,7 @@ interface Tab {
 export interface WindowHost {
   library: Library;
   agentBrowser(): AgentBrowserState;
-  trust(contents: WebContents): void;
+  trust(contents: WebContents, page: typeof TOOLBAR_PAGE | typeof AGENTS_PAGE): void;
   focused(window: KeelaWindow): void;
   touched(): void;
   closing(window: KeelaWindow): void;
@@ -77,6 +82,8 @@ export class KeelaWindow {
   private readonly opened = new Set<(targetId: string, openedByPage: WebContents | undefined) => void>();
   private readonly retired = new Set<(targetId: string) => void>();
   private active: Tab | undefined;
+  private agentsSourceTab: number | undefined;
+  private privateSignIn = false;
   private sequence = 0;
   private shows = 0;
   private pageFullscreen = false;
@@ -119,7 +126,7 @@ export class KeelaWindow {
       },
     });
     const toolbar = this.toolbar.webContents;
-    host.trust(toolbar);
+    host.trust(toolbar, TOOLBAR_PAGE);
     toolbar.setWindowOpenHandler(() => ({ action: 'deny' }));
     toolbar.on('will-navigate', (event) => {
       event.preventDefault();
@@ -171,9 +178,121 @@ export class KeelaWindow {
 
   targets(): string[] {
     return this.tabs
-      .filter((tab) => tab.kind === 'web')
+      .filter((tab) => tab.kind === 'web' && tab.view.webContents.session === session.fromPartition(AGENT_PARTITION))
       .sort((a, b) => b.shown - a.shown)
       .map((tab) => tab.targetId);
+  }
+
+  beginPrivateSignIn(): void {
+    this.privateSignIn = true;
+    this.replaceTabs();
+    this.focusAddress();
+  }
+
+  async finishPrivateSignIn(closing: AbortSignal): Promise<void> {
+    if (!this.privateSignIn) return;
+    const signal = AbortSignal.any([closing, AbortSignal.timeout(30_000)]);
+    const tab = this.active;
+    const contents = tab?.view.webContents;
+    const unstable = 'Wait for the selected sign-in page to finish navigating, then hand it back again.';
+    if (
+      tab === undefined ||
+      contents === undefined ||
+      contents.isDestroyed() ||
+      contents.session !== session.fromPartition(SIGN_IN_PARTITION)
+    )
+      throw new Error(unstable);
+    if (tab.failed !== undefined)
+      throw new Error('The selected page did not load. Reload it or go to another page, then hand it back again.');
+    const address = contents.getURL();
+    const blank =
+      (address === '' || address === 'about:blank') && (tab.pending === undefined || tab.pending === 'about:blank');
+    let selected: { address: string; approved: Awaited<ReturnType<typeof signInCookies>> } | undefined;
+    if (!blank) {
+      const url = URL.parse(address);
+      if (url === null || !isWeb(address) || url.username !== '' || url.password !== '') throw new Error(unstable);
+      const selection = tab.shown;
+      const frame = contents.mainFrame;
+      let navigated = false;
+      const navigation = (event: { isMainFrame: boolean }): void => {
+        if (event.isMainFrame) navigated = true;
+      };
+      const verifySelection = (): void => {
+        if (
+          this.gone ||
+          navigated ||
+          this.active !== tab ||
+          tab.shown !== selection ||
+          tab.pending !== undefined ||
+          tab.failed !== undefined ||
+          contents.isDestroyed() ||
+          contents.isLoadingMainFrame() ||
+          frame.detached ||
+          contents.mainFrame !== frame ||
+          contents.getURL() !== address ||
+          frame.url !== address
+        )
+          throw new Error(unstable);
+      };
+      contents.on('did-start-navigation', navigation);
+      try {
+        verifySelection();
+        contents.debugger.attach('1.3');
+        try {
+          selected = { address, approved: await waitForHandback(signInCookies(contents.debugger, address), signal) };
+        } finally {
+          if (!contents.isDestroyed() && contents.debugger.isAttached()) contents.debugger.detach();
+        }
+        verifySelection();
+      } finally {
+        contents.off('did-start-navigation', navigation);
+      }
+    }
+
+    this.window.setEnabled(false);
+    let staging: WebContentsView | undefined;
+    let destination: Tab;
+    try {
+      this.replaceTabs();
+      staging = this.webView(undefined, AGENT_PARTITION);
+      const contents = staging.webContents;
+      const store = contents.session.cookies;
+      contents.debugger.attach('1.3');
+      const detached = new AbortController();
+      contents.debugger.once('detach', () => {
+        detached.abort(new Error('The sign-in debugger disconnected.'));
+      });
+      const connected = AbortSignal.any([signal, detached.signal]);
+      const transfer = finishCookieHandback(
+        { inspector: contents.debugger, flush: () => store.flushStore(), signal: connected },
+        join(app.getPath('userData'), 'agent-sign-in-recovery.json'),
+        selected,
+        () => {
+          if (this.gone) throw new Error('The agent window closed.');
+          this.privateSignIn = false;
+          return this.replaceTabs();
+        },
+      );
+      destination = await waitForHandback(transfer, connected);
+    } catch (error) {
+      if (!this.gone && !closing.aborted) {
+        this.privateSignIn = true;
+        this.replaceTabs(selected?.address);
+      }
+      throw error;
+    } finally {
+      if (staging !== undefined && !staging.webContents.isDestroyed()) staging.webContents.close();
+      if (!this.gone) this.window.setEnabled(true);
+    }
+    if (selected !== undefined && !destination.view.webContents.isDestroyed()) this.load(destination, selected.address);
+  }
+
+  private replaceTabs(address?: string): Tab {
+    this.closeFind(false);
+    this.active = undefined;
+    for (const tab of this.tabs.splice(0)) this.discard(tab);
+    this.reopenable.length = 0;
+    return this.createTab(address, { keepFocus: true });
   }
 
   onTabOpened(listener: (targetId: string, openedByPage: WebContents | undefined) => void): void {
@@ -218,12 +337,18 @@ export class KeelaWindow {
       tabs: this.tabs.map((tab) => this.describe(tab)),
       activeId: active?.id ?? 0,
       activeContentsId: !this.agent && active?.kind === 'web' && contents !== undefined ? contents.id : -1,
-      address: active === undefined ? '' : this.address(active),
+      address: active === undefined ? '' : displayAddress(this.address(active)),
+      secure:
+        active?.kind === 'web' &&
+        active.pending === undefined &&
+        active.failed === undefined &&
+        active.asleep === undefined &&
+        contents?.getURL().startsWith('https://') === true,
       canGoBack: contents?.navigationHistory.canGoBack() ?? false,
       canGoForward: contents?.navigationHistory.canGoForward() ?? false,
       loading: contents?.isLoading() ?? false,
-      bookmarkable: isWeb(url),
-      bookmarked: this.host.library.isBookmarked(url),
+      bookmarkable: !this.agent && active?.omitFromRecords === false && isWeb(url) && displayAddress(url) === url,
+      bookmarked: !this.agent && this.host.library.isBookmarked(url),
       agentBrowser: this.host.agentBrowser(),
     };
   }
@@ -231,6 +356,10 @@ export class KeelaWindow {
   changed(): void {
     if (this.gone) return;
     this.host.touched();
+    this.announceState();
+  }
+
+  private announceState(): void {
     if (this.announcing) return;
     this.announcing = true;
     setImmediate(() => {
@@ -303,6 +432,11 @@ export class KeelaWindow {
     return this.createTab(address, options).targetId;
   }
 
+  newAgentTarget(url: string, background: boolean): string {
+    if (this.privateSignIn || this.tabs.length >= MAX_AGENT_TABS) throw new Error('The agent cannot open another tab.');
+    return this.newTab(url, { background, keepFocus: true });
+  }
+
   openTab(address: string | undefined, active: boolean): WebContents {
     return this.createTab(address, { background: !active }).view.webContents;
   }
@@ -321,7 +455,7 @@ export class KeelaWindow {
     if (this.gone || this.agent) return undefined;
     const pages = this.tabs.filter((tab) => {
       const url = this.address(tab);
-      return tab.kind === 'web' && restorable(url);
+      return tab.kind === 'web' && !tab.omitFromRecords && restorable(url);
     });
     if (pages.length === 0) return undefined;
     const active = this.active === undefined ? -1 : pages.indexOf(this.active);
@@ -342,9 +476,23 @@ export class KeelaWindow {
     if (active !== undefined) this.select(active, false);
   }
 
-  openAgents(): void {
+  openAgents(fromThisWindow: boolean): void {
     const existing = this.tabs.find((tab) => tab.kind === 'agents');
+    const fresh = fromThisWindow ? this.active : undefined;
+    if (existing !== undefined && fresh === existing) {
+      this.select(existing);
+      return;
+    }
+    const page =
+      fresh?.kind === 'web' && !fresh.omitFromRecords && fresh.failed === undefined ? this.committed(fresh) : '';
+    const settings = ownPage(AGENTS_PAGE, shareable(page) ? { page } : {});
+    const sameSource = this.agentsSourceTab === fresh?.id;
+    this.agentsSourceTab = fresh?.id;
     if (existing !== undefined) {
+      const contents = existing.view.webContents;
+      if (!sameSource || contents.getURL() !== settings) {
+        void contents.loadURL(settings).catch(() => undefined);
+      }
       this.select(existing);
       return;
     }
@@ -357,16 +505,14 @@ export class KeelaWindow {
       },
     });
     const contents = view.webContents;
-    this.host.trust(contents);
+    this.host.trust(contents, AGENTS_PAGE);
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     contents.on('will-navigate', (event) => {
       event.preventDefault();
     });
-    const fresh = this.active;
-    const page = fresh?.kind === 'web' ? this.committed(fresh) : '';
     this.adopt(view, 'agents', {});
     if (fresh?.kind === 'web' && page.startsWith(NEW_TAB_URL)) this.closeTab(fresh, false);
-    void contents.loadURL(ownPage(AGENTS_PAGE, shareable(page) ? { page } : {}));
+    void contents.loadURL(settings).catch(() => undefined);
   }
 
   focusAddress(): void {
@@ -417,7 +563,7 @@ export class KeelaWindow {
 
   toggleBookmark(): void {
     const tab = this.active;
-    if (tab === undefined) return;
+    if (this.agent || tab === undefined || tab.omitFromRecords) return;
     const url = this.committed(tab);
     if (!isWeb(url)) return;
     this.host.library.toggleBookmark({ url, title: this.title(tab), ...this.icon(tab) });
@@ -430,6 +576,10 @@ export class KeelaWindow {
   reopenClosedTab(): void {
     const url = this.reopenable.pop();
     if (url !== undefined) this.newTab(url);
+  }
+
+  forgetClosedTabs(): void {
+    this.reopenable.length = 0;
   }
 
   cycle(step: number): void {
@@ -483,19 +633,20 @@ export class KeelaWindow {
   }
 
   private get partition(): string {
+    if (this.privateSignIn) return SIGN_IN_PARTITION;
     return this.agent ? AGENT_PARTITION : PARTITION;
   }
 
-  private webView(options?: BrowserWindowConstructorOptions): WebContentsView {
+  private webView(options?: BrowserWindowConstructorOptions, partition = this.partition): WebContentsView {
     const adopted = (options as { webContents?: WebContents } | undefined)?.webContents;
     if (adopted !== undefined) {
-      if (adopted.session !== session.fromPartition(this.partition))
+      if (adopted.session !== session.fromPartition(partition))
         throw new Error('The popup belongs to another profile.');
       return new WebContentsView({ webContents: adopted });
     }
     return new WebContentsView({
       webPreferences: {
-        partition: this.partition,
+        partition,
         contextIsolation: true,
         sandbox: true,
         nodeIntegration: false,
@@ -519,6 +670,7 @@ export class KeelaWindow {
       faviconSite: '',
       shown: 0,
       pending: undefined,
+      omitFromRecords: false,
       failed: undefined,
       asleep: undefined,
     };
@@ -531,7 +683,7 @@ export class KeelaWindow {
     if (options.background !== true || this.active === undefined) this.select(tab, options.keepFocus !== true);
     else this.changed();
     const openedByPage = options.openedByPage === true ? contents : undefined;
-    if (kind === 'web') for (const listener of this.opened) listener(tab.targetId, openedByPage);
+    if (kind === 'web' && !this.privateSignIn) for (const listener of this.opened) listener(tab.targetId, openedByPage);
     return tab;
   }
 
@@ -540,6 +692,21 @@ export class KeelaWindow {
     const update = (): void => {
       this.changed();
     };
+    const icons = new IconRequests(async (candidates, signal) => {
+      const page = contents.getURL();
+      const icon = await pageIcon(contents.session, page, candidates, signal);
+      if (signal.aborted || contents.isDestroyed() || page !== contents.getURL()) return;
+      if (tab.favicon === icon) return;
+      tab.favicon = icon;
+      tab.faviconSite = site(page);
+      if (this.recordable(tab)) this.host.library.updateFavicon(page, icon);
+      this.announceState();
+    });
+    contents.on('did-start-navigation', (event) => {
+      if (!event.isMainFrame || event.isSameDocument || event.url.startsWith(ERROR_URL)) return;
+      const requested = tab.pending ?? event.url;
+      tab.omitFromRecords = displayAddress(requested) !== requested || displayAddress(event.url) !== event.url;
+    });
     contents.on('page-title-updated', update);
     contents.on('did-start-loading', update);
     contents.on('did-navigate-in-page', update);
@@ -549,6 +716,7 @@ export class KeelaWindow {
       update();
     });
     contents.on('did-navigate', (_event, url) => {
+      icons.cancel();
       tab.pending = undefined;
       tab.asleep = undefined;
       if (site(url) !== tab.faviconSite) tab.favicon = undefined;
@@ -560,20 +728,21 @@ export class KeelaWindow {
       this.finding = { current: result.activeMatchOrdinal, total: result.matches };
       this.changed();
     });
-    contents.on('page-favicon-updated', (_event, icons) => {
-      tab.favicon = icons.find((icon) => isWeb(icon) || icon.startsWith('data:image/'));
-      tab.faviconSite = site(contents.getURL());
-      this.remember(tab);
-      update();
+    contents.on('page-favicon-updated', (_event, announced) => {
+      icons.announce(announced);
     });
     contents.once('destroyed', () => {
+      icons.cancel();
       this.closeTab(tab);
     });
     if (tab.kind !== 'web') return;
     contents.on('did-fail-load', (_event, code, reason, url, mainFrame) => {
       if (!mainFrame || code === ERR_ABORTED || url.startsWith(ERROR_URL)) return;
       tab.failed = url;
-      if (!this.agent) void contents.loadURL(ownPage(ERROR_PAGE, { url, reason })).catch(() => undefined);
+      if (!this.agent)
+        void contents
+          .loadURL(ownPage(ERROR_PAGE, { url: displayAddress(url), reason: redactUrlText(reason) }))
+          .catch(() => undefined);
     });
     const keepOut = (event: { url: string; preventDefault(): void }): void => {
       if (isOwnPage(event.url) || (this.agent && event.url !== 'about:srcdoc' && !isAgentAddress(event.url)))
@@ -592,7 +761,7 @@ export class KeelaWindow {
       this.contextMenu(tab, params);
     });
     contents.on('enter-html-full-screen', () => {
-      this.pageFullscreen = true;
+      this.pageFullscreen = !this.agent;
       this.layout();
     });
     contents.on('leave-html-full-screen', () => {
@@ -602,7 +771,11 @@ export class KeelaWindow {
   }
 
   private opening(opener: Tab, details: HandlerDetails): WindowOpenHandlerResponse {
-    if (isOwnPage(details.url) || (this.agent && !isAgentAddress(details.url || 'about:blank')))
+    if (
+      !this.tabs.includes(opener) ||
+      isOwnPage(details.url) ||
+      (this.agent && (this.tabs.length >= MAX_AGENT_TABS || !isAgentAddress(details.url || 'about:blank')))
+    )
       return { action: 'deny' };
     return {
       action: 'allow',
@@ -622,6 +795,7 @@ export class KeelaWindow {
     if (this.agent && !isAgentAddress(url)) return;
     tab.failed = undefined;
     tab.pending = url;
+    tab.omitFromRecords = displayAddress(url) !== url;
     void tab.view.webContents.loadURL(url).catch(() => undefined);
     this.changed();
   }
@@ -680,7 +854,7 @@ export class KeelaWindow {
     if (index < 0) return;
     this.tabs.splice(index, 1);
     const url = tab.view.webContents.isDestroyed() ? '' : this.committed(tab);
-    if (isWeb(url)) {
+    if (!tab.omitFromRecords && isWeb(url) && displayAddress(url) === url) {
       this.reopenable.push(url);
       if (this.reopenable.length > MAX_REOPENABLE) this.reopenable.shift();
     }
@@ -730,14 +904,19 @@ export class KeelaWindow {
 
   private address(tab: Tab): string {
     if (tab.kind === 'agents') return AGENTS_ADDRESS;
-    const url = tab.pending ?? this.committed(tab);
+    const current = tab.view.webContents.getURL();
+    if (current.startsWith(ERROR_URL) && tab.failed !== undefined) return tab.failed;
+    const url = current === '' ? (tab.asleep?.url ?? '') : current;
     return url.startsWith(NEW_TAB_URL) ? '' : url;
   }
 
   private title(tab: Tab): string {
-    if (tab.failed !== undefined) return tab.failed;
+    if (tab.failed !== undefined) return displayAddress(tab.failed);
+    const address = this.address(tab);
+    const safeAddress = displayAddress(address);
+    if (tab.omitFromRecords || address !== safeAddress) return safeAddress;
     if (tab.asleep !== undefined) return tab.asleep.title;
-    return tab.view.webContents.getTitle() || this.address(tab) || 'New Tab';
+    return redactUrlText(tab.view.webContents.getTitle() || address || 'New Tab');
   }
 
   private icon(tab: Tab): { favicon?: string } {
@@ -751,8 +930,12 @@ export class KeelaWindow {
     return { id: tab.id, title, loading: tab.view.webContents.isLoading(), ...this.icon(tab) };
   }
 
+  private recordable(tab: Tab): boolean {
+    return !this.agent && tab.kind === 'web' && tab.failed === undefined && !tab.omitFromRecords;
+  }
+
   private remember(tab: Tab): void {
-    if (tab.kind !== 'web' || tab.failed !== undefined) return;
+    if (!this.recordable(tab)) return;
     const contents = tab.view.webContents;
     const url = contents.getURL();
     if (!isWeb(url) || contents.isLoading()) return;
@@ -786,12 +969,9 @@ export class KeelaWindow {
     if (params.isEditable) {
       items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' });
     } else if (selection !== '') {
-      const search = resolveAddress(selection.includes(' ') ? selection : selection + ' ');
       items.push({ role: 'copy' });
-      if (search !== undefined) {
-        const shown = selection.length > 30 ? selection.slice(0, 30) + '…' : selection;
-        items.push(openInTab(`Search Google for “${shown}”`, search));
-      }
+      const shown = selection.length > 30 ? selection.slice(0, 30) + '…' : selection;
+      items.push(openInTab(`Search Google for “${shown}”`, searchAddress(selection)));
     } else {
       items.push(
         {

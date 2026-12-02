@@ -3,12 +3,20 @@ export interface CodexSharingState {
   url?: string;
 }
 
+export interface CodexPagePreview {
+  id: string;
+  title: string;
+  text: string;
+}
+
 export type AgentBrowserState =
   { running: false } | { running: true; control: 'agent' | 'user'; agentConnected: boolean };
 
 export interface KeelaApi {
   getCodexState(): Promise<CodexSharingState>;
-  shareCodexPage(url: string): Promise<CodexSharingState>;
+  previewCodexPage(url: string): Promise<CodexPagePreview>;
+  discardCodexPreview(previewId: string): Promise<void>;
+  shareCodexPage(previewId: string): Promise<CodexSharingState>;
   stopCodexSharing(): Promise<CodexSharingState>;
   copyCodexCommand(): Promise<void>;
   getAgentBrowserState(): Promise<AgentBrowserState>;
@@ -46,6 +54,7 @@ export interface WindowState {
   activeId: number;
   activeContentsId: number;
   address: string;
+  secure: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
   loading: boolean;

@@ -30,14 +30,17 @@ export function close(server: Server): Promise<void> {
   );
 }
 
-// Launches keela from source, or the packaged app named by BROWSERCLAW_KEELA_EXECUTABLE.
-export function launchKeela(userData: string, env: Record<string, string> = {}): Promise<ElectronApplication> {
+export function launchOptions(userData: string, env: Record<string, string> = {}) {
   const packaged = process.env.BROWSERCLAW_KEELA_EXECUTABLE ?? '';
-  return electron.launch({
+  const source =
+    env.KEELA_TEST_PROMPT_ANSWER === undefined
+      ? [root]
+      : ['-r', join(root, 'dist', 'tools', 'test', 'startup-fixture.cjs'), root];
+  return {
     ...(packaged !== '' ? { executablePath: packaged } : {}),
     cwd: root,
     args: [
-      ...(packaged !== '' ? [] : [root]),
+      ...(packaged !== '' ? [] : source),
       ...(process.platform === 'linux' ? ['--no-sandbox', '--password-store=basic'] : []),
     ],
     env: {
@@ -48,7 +51,11 @@ export function launchKeela(userData: string, env: Record<string, string> = {}):
       BROWSERCLAW_KEELA_USER_DATA: userData,
       ...env,
     },
-  });
+  };
+}
+
+export function launchKeela(userData: string, env: Record<string, string> = {}): Promise<ElectronApplication> {
+  return electron.launch(launchOptions(userData, env));
 }
 
 export async function pageAt(app: ElectronApplication, path: string): Promise<Page> {

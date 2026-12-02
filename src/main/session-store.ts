@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { visits } from './library';
+import { readVisitFile, visits } from './library';
 import type { Visit } from './library';
+import { displayAddress } from '../shared/address';
 import { writePrivateFile } from './private-file';
 
 export interface Frame {
@@ -21,7 +21,8 @@ const MAX_TABS = 200;
 
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
-export const restorable = (url: string): boolean => /^(https?|file):\/\//i.test(url);
+export const restorable = (url: string): boolean =>
+  /^(https?|file):\/\//i.test(url) && URL.canParse(url) && displayAddress(url) === url;
 
 function frame(value: unknown): Frame | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
@@ -53,7 +54,7 @@ export class SessionStore {
 
   load(): SavedWindow[] {
     try {
-      return savedWindows(JSON.parse(readFileSync(this.file, 'utf8')));
+      return savedWindows(readVisitFile(this.file));
     } catch {
       return [];
     }

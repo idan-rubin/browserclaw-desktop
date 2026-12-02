@@ -9,15 +9,19 @@ import type {
   WebFrameMain,
 } from 'electron';
 import { ElectronChromeExtensions } from 'electron-chrome-extensions';
-import { setTimeout as delay } from 'node:timers/promises';
-import { describeAccess, describeIncrease } from '../extension-access';
+import {
+  describeIncrease,
+  extensionLabel,
+  extensionName,
+  installAccessDetails,
+  menuOwnerNames,
+} from '../extension-access';
 import { EXTENSION_ID, ExtensionPackages } from './extension-packages';
+import { protectMenuRendering } from './extension-menus';
 import type { Staged } from './extension-packages';
 import { enforceExtensionAccess, extensionPage } from './extension-policy';
 import { ExtensionUpdates } from './extension-updates';
 import { serveWebStore } from './web-store';
-
-const START_PATIENCE_MS = 3000;
 
 export interface ExtensionHost {
   createTab(url: string | undefined, active: boolean): [WebContents, BaseWindow];
@@ -25,6 +29,7 @@ export interface ExtensionHost {
   removeTab(contents: WebContents): void;
   createWindow(url: string | undefined): BaseWindow;
   removeWindow(window: Electron.BaseWindow): void;
+  selectedTab(toolbar: WebContents): number | undefined;
   windowOf(contents: WebContents): BaseWindow | undefined;
 }
 
@@ -46,6 +51,37 @@ function strings(value: unknown): string[] {
 
 function ask(owner: BaseWindow | undefined, options: MessageBoxOptions): Promise<{ response: number }> {
   return owner === undefined ? dialog.showMessageBox(options) : dialog.showMessageBox(owner, options);
+}
+
+async function approve(
+  owner: BaseWindow | undefined,
+  message: string,
+  detail: string,
+  action: string,
+): Promise<boolean> {
+  const limit = 640;
+  const pages: string[] = [];
+  let left = detail;
+  while (left.length > limit) {
+    const breakAt = Math.max(left.lastIndexOf('\n', limit), left.lastIndexOf(' ', limit));
+    const end = breakAt > 0 ? breakAt : limit;
+    pages.push(left.slice(0, end));
+    left = left.slice(end).trimStart();
+  }
+  pages.push(left);
+  for (const [i, page] of pages.entries()) {
+    const next = i + 1 < pages.length;
+    const { response } = await ask(owner, {
+      type: 'question',
+      message,
+      detail: pages.length > 1 ? `Permissions (${String(i + 1)} of ${String(pages.length)})\n\n${page}` : page,
+      buttons: [next ? 'Continue' : action, 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    if (response !== 0) return false;
+  }
+  return true;
 }
 
 export class Extensions {
@@ -75,7 +111,8 @@ export class Extensions {
         host.removeWindow(window);
       },
     });
-    enforceExtensionAccess(this.api, session.defaultSession);
+    enforceExtensionAccess(this.api, session.defaultSession, (toolbar) => host.selectedTab(toolbar));
+    protectMenuRendering(this.api);
     ElectronChromeExtensions.handleCRXProtocol(session.defaultSession);
     const changed = (): void => {
       for (const listener of this.listeners) listener();
@@ -92,19 +129,13 @@ export class Extensions {
     this.updates = new ExtensionUpdates(browsing, this.packages, changed);
   }
 
-  start(): Promise<void> {
-    const loading = serveWebStore(this.browsing, this.packages, {
+  async start(): Promise<string[]> {
+    const unstarted = await serveWebStore(this.browsing, this.packages, {
       confirmInstall: (staged, frame) => this.confirm(staged, frame),
       confirmRemoval: (extension, frame) => this.remove(extension.id, this.owner(frame)),
-    }).then(
-      () => {
-        this.updates.start();
-      },
-      (error: unknown) => {
-        console.error('keela could not load its extensions.', error);
-      },
-    );
-    return Promise.race([loading, delay(START_PATIENCE_MS)]);
+    });
+    this.updates.start();
+    return unstarted;
   }
 
   onChange(listener: () => void): void {
@@ -112,6 +143,18 @@ export class Extensions {
   }
 
   addTab(contents: WebContents, window: BaseWindow): void {
+    const clearFavicon = (): void => {
+      delete (contents as WebContents & { favicon?: string }).favicon;
+    };
+    const navigating = (event: { isMainFrame: boolean; isSameDocument: boolean }): void => {
+      if (event.isMainFrame && !event.isSameDocument) clearFavicon();
+    };
+    contents.on('did-start-navigation', navigating);
+    contents.on('did-redirect-navigation', navigating);
+    contents.on('did-navigate', () => {
+      clearFavicon();
+      contents.emit('tab-updated');
+    });
     this.api.addTab(contents, window);
   }
 
@@ -120,7 +163,15 @@ export class Extensions {
   }
 
   menuItems(contents: WebContents, params: ContextMenuParams): Electron.MenuItem[] {
-    return this.api.getContextMenuItems(contents, params);
+    const items = this.api.getContextMenuItems(contents, params);
+    const owners = menuOwnerNames(this.loaded.values());
+    return items.filter((item) => {
+      const grouped = item.id.startsWith('group');
+      const owner = owners.get((grouped ? item.id.slice('group'.length) : item.id.split('/')[0]) ?? '');
+      if (owner === undefined) return false;
+      item.label = grouped ? owner : `${owner} — ${extensionName(item.label)}`;
+      return true;
+    });
   }
 
   installed(): Installed[] {
@@ -141,7 +192,7 @@ export class Extensions {
     if (extension === null || !EXTENSION_ID.test(extension.id)) return false;
     const { response } = await ask(owner, {
       type: 'question',
-      message: `Remove “${extension.name}” from keela?`,
+      message: `Remove ${extensionLabel(extension.name)} from keela?\nExtension ID ${extension.id}`,
       buttons: ['Remove', 'Cancel'],
       defaultId: 1,
       cancelId: 1,
@@ -149,25 +200,40 @@ export class Extensions {
     if (response !== 0) return false;
     return this.packages.exclusively(extension.id, async () => {
       if (this.browsing.extensions.getExtension(extension.id) === null) return false;
-      this.browsing.extensions.removeExtension(extension.id);
-      await this.packages.remove(extension.id);
+      try {
+        await this.packages.remove(extension.id, () => {
+          this.browsing.extensions.removeExtension(extension.id);
+        });
+      } catch {
+        await ask(owner?.isDestroyed() === true ? undefined : owner, {
+          type: 'error',
+          message: 'keela could not finish removing this extension.',
+          detail: 'Check that the app can write to your browser profile, then try Remove again.',
+        });
+        return false;
+      }
       this.updates.forget(extension.id);
       return true;
     });
   }
 
-  update(id: string, owner: BaseWindow | undefined): Promise<void> {
-    return this.updates.update(id, async (current, staged) => {
-      const { response } = await ask(owner, {
-        type: 'question',
-        message: `Update “${staged.name}”?`,
-        detail: `The new version asks for more than the one you have.\n\n${describeIncrease(current.manifest, staged.manifest)}`,
-        buttons: ['Update', 'Not Now'],
-        defaultId: 1,
-        cancelId: 1,
+  async update(id: string, owner: BaseWindow | undefined): Promise<void> {
+    try {
+      await this.updates.update(id, (current, staged) =>
+        approve(
+          owner,
+          `Update ${extensionLabel(current.name)}?\nNew version name ${extensionLabel(staged.name)}\nExtension ID ${current.id}`,
+          describeIncrease(current.manifest, staged.manifest),
+          'Update',
+        ),
+      );
+    } catch (error) {
+      await ask(owner?.isDestroyed() === true ? undefined : owner, {
+        type: 'error',
+        message: 'keela could not update this extension.',
+        detail: error instanceof Error ? error.message : String(error),
       });
-      return response === 0;
-    });
+    }
   }
 
   private owner(frame: WebFrameMain): BaseWindow | undefined {
@@ -175,15 +241,12 @@ export class Extensions {
     return page === undefined ? undefined : this.host.windowOf(page);
   }
 
-  private async confirm(staged: Staged, frame: WebFrameMain): Promise<boolean> {
-    const { response } = await ask(this.owner(frame), {
-      type: 'question',
-      message: `Add “${staged.name}” to keela?`,
-      detail: `${describeAccess(staged.manifest)}\n\nExtensions run in your personal browsing windows.`,
-      buttons: ['Add Extension', 'Cancel'],
-      defaultId: 1,
-      cancelId: 1,
-    });
-    return response === 0;
+  private confirm(staged: Staged, frame: WebFrameMain): Promise<boolean> {
+    return approve(
+      this.owner(frame),
+      `Add ${extensionLabel(staged.name)} to keela?\nExtension ID ${staged.id}`,
+      installAccessDetails(staged.manifest),
+      'Add Extension',
+    );
   }
 }

@@ -9,17 +9,12 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type {
-  chromium as chromeBrowserType,
-  ConnectOverCDPTransport,
-  ElectronApplication,
-  Page,
-} from 'playwright-core';
+import type { ElectronApplication, Page } from 'playwright-core';
 import type { AgentChrome } from '../src/main/agent-browser';
 import { localFilesAreIsolated } from '../src/main/browser/local-files';
 import { callKeelaTool } from './codex-model';
 import { eventually } from './eventually';
-import { close, codexCli, launchKeela, listen, openAgentsPage, registerWithCodex, root } from './harness';
+import { close, codexCli, launchKeela, listen, openAgentsPage, registerWithCodex, root, pageAt } from './harness';
 
 const agentScript = join(root, 'dist', 'tools', 'test', 'agent-script.js');
 
@@ -73,6 +68,8 @@ const RECORDED = new Set(['/submitted', '/confirmed', '/receipt', '/partner-offe
 function shop() {
   const events = new EventEmitter();
   const publish = once(events, 'publish');
+  const pendingNavigation = once(events, 'pending-navigation');
+  const finishNavigation = once(events, 'finish-navigation');
   const password = `secret-${randomBytes(12).toString('hex')}`;
   const cookie = `shop_session=${randomBytes(20).toString('hex')}`;
   const seen: string[] = [];
@@ -93,6 +90,11 @@ function shop() {
         void publish.then(() => res.writeHead(200, { 'content-type': 'text/plain' }).end('Order status updated.'));
         return;
       }
+      if (path === '/pending-navigation') {
+        events.emit('pending-navigation');
+        void finishNavigation.then(() => res.writeHead(303, { location: '/account' }).end());
+        return;
+      }
       let reply = { status: 404, headers: {}, body: '' };
       if (path === '/order') reply = page(orderHtml);
       else if (path === '/sign-in') reply = page(signInHtml);
@@ -109,7 +111,14 @@ function shop() {
       res.writeHead(reply.status, reply.headers).end(reply.body);
     });
   });
-  return { server, password, seen, publishOrderStatus: () => events.emit('publish') };
+  return {
+    server,
+    password,
+    seen,
+    pendingNavigation,
+    finishNavigation: () => events.emit('finish-navigation'),
+    publishOrderStatus: () => events.emit('publish'),
+  };
 }
 
 interface Agent {
@@ -121,7 +130,7 @@ interface Agent {
 
 // Starts the stand-in for the script Codex writes. On macOS it runs inside Codex's own sandbox, with the
 // network access that keela's setup notes ask for, to prove that those notes are enough.
-function runAgent(connectionFile: string, cwd: string, codexHome: string, ...step: string[]): Agent {
+function runAgent(connectionFile: string, cwd: string, codexHome: string, ...step: [string, ...string[]]): Agent {
   const script = [process.execPath, agentScript, connectionFile, ...step];
   const [command, ...args] =
     process.platform === 'darwin'
@@ -156,7 +165,7 @@ function runAgent(connectionFile: string, cwd: string, codexHome: string, ...ste
   });
   child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
   const finished = once(child, 'close').then(([code]) => {
-    assert.equal(code, 0, `The agent script failed: ${stderr.trim()}`);
+    assert.equal(code, 0, `Agent step ${step[0]} failed: ${stderr.trim()}`);
   });
   return {
     process: child,
@@ -181,48 +190,110 @@ function agentWindowIsOpen(application: ElectronApplication): Promise<boolean> {
   return application.evaluate(() => (globalThis as MainWithTestChrome).__keelaTestAgentChrome !== undefined);
 }
 
-async function signIn(application: ElectronApplication, base: string, password: string): Promise<void> {
-  await application.evaluate(
-    async (_electron, fixture) => {
-      const chrome = (globalThis as MainWithTestChrome).__keelaTestAgentChrome;
-      if (!chrome) throw new Error('The agent window is not open.');
-      const requireFromTests = process.getBuiltinModule('node:module').createRequire(fixture.root + '/package.json');
-      const { chromium } = requireFromTests('playwright-core') as { chromium: typeof chromeBrowserType };
-      const transport: ConnectOverCDPTransport = {
-        send(message) {
-          session.send(JSON.stringify(message));
-        },
-        close() {
-          session.close();
-          transport.onclose?.();
-        },
-      };
-      const session = await chrome.transport.connect(
-        (message: string) => transport.onmessage?.(JSON.parse(message) as object),
-        () => transport.onclose?.(),
-      );
-      const person = await chromium.connectOverCDP(transport, { noDefaults: true });
-      try {
-        const tab = person
-          .contexts()
-          .flatMap((context) => context.pages())
-          .find((page) => page.url() === fixture.base + '/sign-in');
-        if (!tab) throw new Error('The sign-in page the agent left must still be open.');
-        // An action the agent sent before takeover updated the page while its connections were blocked.
-        await tab.getByText('Order status updated.', { exact: true }).waitFor();
-        await tab.getByLabel('Password').fill(fixture.password);
-        await tab.getByLabel('Password').press('Enter');
-        await tab.waitForURL(fixture.base + '/account');
-      } finally {
-        await person.close();
-      }
-    },
-    { base, password, root },
-  );
+async function agentToolbar(application: ElectronApplication): Promise<Page> {
+  for (const page of application.windows()) {
+    const toolbar = page.url().split('?')[0]?.endsWith('/renderer/browser/index.html') === true;
+    if (toolbar && (await page.locator('#window-hand-back').isVisible())) return page;
+  }
+  assert.fail('The agent window must offer to hand the browser back.');
 }
 
-const status = (window: Page, text: string): Promise<void> =>
-  window.locator('#agent-status').filter({ hasText: text }).waitFor();
+async function closeDuringHandback(application: ElectronApplication, controls: Page, data: string): Promise<void> {
+  type Fixture = typeof globalThis & { writing?: number; acknowledge?: () => void };
+  const marker = join(data, 'agent-sign-in-recovery.json');
+  writeFileSync(marker, JSON.stringify(['0'.repeat(64)]), { mode: 0o600 });
+  await application.evaluate(({ session, webContents }) => {
+    const agent = session.fromPartition('persist:agent-browser');
+    const cookies = agent.cookies;
+    const flush = cookies.flushStore.bind(cookies);
+    cookies.flushStore = () => {
+      cookies.flushStore = flush;
+      const staging = webContents.getAllWebContents().find((tab) => tab.session === agent && tab.debugger.isAttached());
+      if (staging === undefined) throw new Error('Missing staging debugger.');
+      const fixture = globalThis as Fixture;
+      fixture.writing = staging.id;
+      return new Promise<void>((resolve) => {
+        fixture.acknowledge = resolve;
+      });
+    };
+  });
+  await controls.locator('#hand-back').click();
+  await eventually(async () => {
+    if (await controls.locator('#agent-error').isVisible())
+      throw new Error(await controls.locator('#agent-error').innerText());
+    return application.evaluate(() => (globalThis as Fixture).writing !== undefined);
+  }, 'the cookie write starts');
+  assert.ok(await controls.locator('#close-agent-browser').isEnabled());
+  await application.evaluate(({ BaseWindow }) => {
+    const window = BaseWindow.getAllWindows().find((candidate) => !candidate.isEnabled());
+    if (window === undefined) throw new Error('Missing agent window during handback.');
+    window.close();
+  });
+  await status(controls, 'The agent browser is closed.');
+  await eventually(
+    () =>
+      application.evaluate(({ webContents }) => {
+        const id = (globalThis as Fixture).writing;
+        return id !== undefined && webContents.fromId(id) === undefined;
+      }),
+    'the staging debugger is disposed',
+  );
+  assert.equal(existsSync(join(data, 'agent-browser.json')), false);
+  assert.ok(existsSync(marker));
+  await application.evaluate(() => (globalThis as Fixture).acknowledge?.());
+}
+
+async function recordErrorBoxes(application: ElectronApplication): Promise<() => Promise<string[][]>> {
+  await application.evaluate(({ dialog }) => {
+    const shown: string[][] = [];
+    (globalThis as unknown as { __keelaTestErrors: string[][] }).__keelaTestErrors = shown;
+    dialog.showErrorBox = (title, content) => {
+      shown.push([title, content]);
+    };
+  });
+  return () =>
+    application.evaluate(() => (globalThis as unknown as { __keelaTestErrors: string[][] }).__keelaTestErrors);
+}
+
+async function signIn(application: ElectronApplication, base: string, password: string): Promise<Page> {
+  const signInTab = await application.evaluate(async ({ session, webContents }, address) => {
+    const privateSession = session.fromPartition('agent-private-sign-in');
+    const tab = webContents.getAllWebContents().find((contents) => contents.session === privateSession);
+    if (tab?.getURL() !== 'about:blank') throw new Error('Private sign-in must start with a new blank page.');
+    await tab.loadURL(address);
+    return tab.getURL();
+  }, base + '/sign-in');
+  const tab = await pageAt(application, signInTab);
+  await tab.getByLabel('Password').fill(password);
+  await tab.getByLabel('Password').press('Enter');
+  await tab.waitForURL(base + '/account');
+  await tab.evaluate(() => {
+    document.cookie = 'private_chips=fixture; Path=/; Secure; SameSite=None; Partitioned';
+  });
+  const cdp = await tab.context().newCDPSession(tab);
+  try {
+    const stored = await cdp.send('Network.getCookies', { urls: [tab.url()] });
+    assert.ok(
+      stored.cookies.some((cookie) => cookie.name === 'private_chips' && cookie.partitionKey !== undefined),
+      'The fixture must have a real partitioned cookie.',
+    );
+  } finally {
+    await cdp.detach();
+  }
+  return tab;
+}
+
+async function status(window: Page, text: string): Promise<void> {
+  const note = window.locator('#agent-status');
+  try {
+    await note.filter({ hasText: text }).waitFor();
+  } catch (error) {
+    throw new Error(
+      `Expected ${text} Saw ${await note.innerText()} ${await window.locator('#agent-error').innerText()}`,
+      { cause: error },
+    );
+  }
+}
 
 async function checkLocalDocuments(app: ElectronApplication, dir: string): Promise<void> {
   const documentPath = join(dir, 'local document.html');
@@ -305,7 +376,9 @@ async function main(): Promise<void> {
     told.push(...closed.modelInput);
 
     await window.locator('#open-agent-browser').click();
-    await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+    await status(window, 'You have control.');
+    await window.locator('#hand-back').click();
+    await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
     if (process.platform !== 'win32') assert.equal(statSync(connectionFile).mode & 0o777, 0o600);
     const { token } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
     assert.equal(await agentWindowIsOpen(app), true);
@@ -358,15 +431,94 @@ async function main(): Promise<void> {
     const keela = app;
     let handedBack: Promise<void> | undefined;
     const waited = await codex('wait_for_control', 'Wait until the agent browser is yours again.', async () => {
-      await signIn(keela, base, site.password);
+      const tab = await signIn(keela, base, site.password);
+      const stopped = createServer();
+      const unreachable = await listen(stopped);
+      await close(stopped);
+      await tab.goto(unreachable).catch(() => undefined);
+      await eventually(
+        () =>
+          keela.evaluate(({ session, webContents }) => {
+            const signing = session.fromPartition('agent-private-sign-in');
+            return webContents.getAllWebContents().some((page) => page.session === signing && !page.isLoading());
+          }),
+        'the failed load has finished',
+      );
+      await window.locator('#hand-back').click();
+      await window.locator('#agent-error').filter({ hasText: 'The selected page did not load.' }).waitFor();
+      await tab.goto(base + '/account');
+      const navigating = tab.goto(base + '/pending-navigation');
+      try {
+        await site.pendingNavigation;
+        await window.locator('#hand-back').click();
+        await window.locator('#agent-error').filter({ hasText: 'finish navigating' }).waitFor();
+        const errorBoxes = await recordErrorBoxes(keela);
+        await (await agentToolbar(keela)).locator('#window-hand-back').click();
+        await eventually(async () => (await errorBoxes()).length > 0, 'keela says why it kept control');
+        assert.deepEqual(await errorBoxes(), [
+          [
+            'Could not hand back the browser',
+            'Wait for the selected sign-in page to finish navigating, then hand it back again.\n\n' +
+              'The agent is still disconnected.',
+          ],
+        ]);
+        assert.equal(
+          await keela.evaluate(
+            async ({ session }) =>
+              (await session.fromPartition('persist:agent-browser').cookies.get({ name: 'shop_session' })).length,
+          ),
+          0,
+        );
+      } finally {
+        site.finishNavigation();
+        await navigating;
+      }
+      await keela.evaluate(async ({ session, WebContentsView }, url) => {
+        const profile = session.fromPartition('persist:agent-browser');
+        const view = new WebContentsView({ webPreferences: { session: profile } });
+        try {
+          view.webContents.debugger.attach('1.3');
+          const cookies = ['http://127.0.0.1', 'https://other.example'].map((topLevelSite) => ({
+            url,
+            name: 'old_partition',
+            value: topLevelSite,
+            path: '/',
+            secure: true,
+            sameSite: 'None',
+            partitionKey: { topLevelSite, hasCrossSiteAncestor: false },
+          }));
+          await view.webContents.debugger.sendCommand('Network.setCookies', { cookies });
+        } finally {
+          view.webContents.close();
+        }
+        if ((await profile.cookies.get({ name: 'old_partition' })).length !== 2)
+          throw new Error('Expected both fixture partitions.');
+      }, base);
       // Late enough that Codex is normally already waiting; either order must end the wait.
       handedBack = delay(1_500).then(() => window.locator('#hand-back').click());
     });
     await handedBack;
     assert.match(waited.output, /The browser is yours again\./);
     told.push(...waited.modelInput);
-    await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+    await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
 
+    assert.equal(
+      await keela.evaluate(
+        async ({ session }) =>
+          (await session.fromPartition('persist:agent-browser').cookies.get({ name: 'private_chips' })).length,
+      ),
+      0,
+      'A partitioned sign-in cookie must stay private.',
+    );
+    assert.deepEqual(
+      await keela.evaluate(async ({ session }) =>
+        (await session.fromPartition('persist:agent-browser').cookies.get({ name: 'old_partition' })).map(
+          ({ value }) => value,
+        ),
+      ),
+      ['https://other.example'],
+      'Only the selected top-level site should lose its previous partitioned credential.',
+    );
     const { token: renewed } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
     assert.ok(renewed !== token, 'Handback must issue a fresh credential.');
     working.process.stdin.end('handed back');
@@ -408,7 +560,12 @@ async function main(): Promise<void> {
     await eventually(async () => !(await agentWindowIsOpen(keela)), 'the agent window has closed', 15_000);
 
     await window.locator('#open-agent-browser').click();
-    await status(window, 'Open. Ask Codex to use the browser with browserclaw keela.');
+    await status(window, 'You have control.');
+    await closeDuringHandback(keela, window, keelaData);
+    await window.locator('#open-agent-browser').click();
+    await status(window, 'You have control.');
+    await window.locator('#hand-back').click();
+    await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
     assert.equal(await agentWindowIsOpen(app), true);
     await app.close();
     app = undefined;

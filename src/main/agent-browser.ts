@@ -2,6 +2,7 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentBrowserState } from '../shared/api';
 import { AgentGateway } from './agent-gateway';
+import { waitForHandback } from './browser/sign-in-cookies';
 import type { ChromeTransport } from './chrome-transport';
 import type { BridgeRoute } from './codex-bridge';
 import { writePrivateFile } from './private-file';
@@ -9,12 +10,15 @@ import { writePrivateFile } from './private-file';
 export interface AgentChrome {
   readonly transport: ChromeTransport;
   exited: Promise<void>;
+  beginPrivateSignIn(): void;
+  finishPrivateSignIn(signal: AbortSignal): Promise<void>;
   stop(): Promise<void>;
 }
 
 const WAIT_MS = 25_000;
 
 interface Running {
+  closing: AbortController;
   chrome: AgentChrome;
   gateway: AgentGateway;
   control: 'agent' | 'user';
@@ -24,6 +28,7 @@ export class AgentBrowser {
   private readonly connectionFile: string;
   private readonly waiting = new Set<() => void>();
   private running: Running | undefined;
+  private handback: Promise<void> | undefined;
   private changes = 0;
   private lifecycle = Promise.resolve();
   private announced = JSON.stringify(this.state());
@@ -62,25 +67,44 @@ export class AgentBrowser {
   }
 
   stop(): Promise<void> {
+    this.running?.closing.abort(new DOMException('The agent window closed during handback.', 'AbortError'));
     return this.change(() => this.close());
   }
 
   takeControl(): void {
     const running = this.required();
+    if (running.control === 'user') return;
     running.control = 'user';
     running.gateway.lock();
+    running.chrome.beginPrivateSignIn();
     this.announce();
   }
 
-  handBack(): void {
+  async handBack(): Promise<void> {
+    if (this.handback !== undefined) return this.handback;
+    if (this.changes > 0)
+      throw new Error('Wait for the agent browser to finish opening or closing, then hand it back.');
     const running = this.required();
     if (running.control === 'agent') return;
-    // Keep the gateway locked if publishing the new credential fails. The person can retry.
-    running.gateway.unlock((endpoint) => {
-      writePrivateFile(this.connectionFile, JSON.stringify(endpoint));
+    const endpoint = running.gateway.nextEndpoint();
+    writePrivateFile(this.connectionFile, JSON.stringify(endpoint));
+    const signal = running.closing.signal;
+    const transfer = running.chrome.finishPrivateSignIn(signal);
+    this.handback = this.change(async () => {
+      try {
+        await waitForHandback(transfer, signal);
+        signal.throwIfAborted();
+      } catch (error) {
+        rmSync(this.connectionFile, { force: true });
+        throw error;
+      }
+      running.gateway.unlock(endpoint);
+      running.control = 'agent';
+      this.announce();
+    }).finally(() => {
+      this.handback = undefined;
     });
-    running.control = 'agent';
-    this.announce();
+    return this.handback;
   }
 
   // Resolves once the agent may act again, the browser has closed, or the wait has run out.
@@ -121,12 +145,15 @@ export class AgentBrowser {
       if (this.running !== undefined) this.announce();
     });
     try {
-      writePrivateFile(this.connectionFile, JSON.stringify(await gateway.start()));
+      chrome.beginPrivateSignIn();
+      await gateway.start();
+      gateway.lock();
+      rmSync(this.connectionFile, { force: true });
     } catch (error) {
       await this.stopServices(gateway, chrome);
       throw error;
     }
-    const running: Running = { chrome, gateway, control: 'agent' };
+    const running: Running = { chrome, gateway, closing: new AbortController(), control: 'user' };
     this.running = running;
     void chrome.exited.then(() => {
       if (this.running === running) void this.stop().catch(() => undefined);
@@ -139,10 +166,10 @@ export class AgentBrowser {
     if (running === undefined) return;
     this.running = undefined;
     try {
-      await this.stopServices(running.gateway, running.chrome);
+      rmSync(this.connectionFile, { force: true });
     } finally {
       try {
-        rmSync(this.connectionFile, { force: true });
+        await this.stopServices(running.gateway, running.chrome);
       } finally {
         this.announce();
       }

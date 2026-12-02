@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { IconRequests, pageIcon } from '../src/main/browser/favicon';
+import { MAX_ICON_BYTES, isStoredIcon } from '../src/shared/favicon';
+
+void test('tries each icon of the page’s own site in turn and leaves other sites, oversized and unsupported ones out', async () => {
+  const signal = new AbortController().signal;
+  const page = 'https://site.example/';
+  const requested: string[] = [];
+  const replies = new Map<string, [string, number]>([
+    ['https://site.example/too-big.png', ['image/png', MAX_ICON_BYTES + 1]],
+    ['https://site.example/page.html', ['text/html', 3]],
+    ['https://site.example/icon.svg', ['image/svg+xml', 3]],
+  ]);
+  const browsing = {
+    fetch: (address: string, init?: RequestInit) => {
+      requested.push(address);
+      assert.equal(init?.credentials, 'omit');
+      assert.equal(init.redirect, 'error');
+      if (address.endsWith('/moved.png')) return Promise.reject(new Error('Fixture redirect.'));
+      const [type, size] = replies.get(address) ?? ['image/png', 0];
+      const status = size === 0 ? 404 : 200;
+      return Promise.resolve(new Response(new Uint8Array(size), { status, headers: { 'content-type': type } }));
+    },
+  };
+  const icons = [
+    'http://cdn.example.net/plain.png',
+    'https://fixture-user@site.example/icon.png',
+    'https://site.example/moved.png',
+    'https://site.example/too-big.png',
+    'https://site.example/page.html',
+    'https://cdn.example.net/icon.svg',
+    'https://site.example/icon.svg',
+  ];
+  assert.equal(await pageIcon(browsing, page, icons, signal), 'data:image/svg+xml;base64,AAAA');
+  assert.deepEqual(requested, [
+    'https://site.example/moved.png',
+    'https://site.example/too-big.png',
+    'https://site.example/page.html',
+    'https://site.example/icon.svg',
+  ]);
+  requested.length = 0;
+  assert.equal(await pageIcon(browsing, page, ['https://site.example/page.html'], signal), undefined);
+  assert.deepEqual(requested, ['https://site.example/page.html', 'https://site.example/favicon.ico']);
+  requested.length = 0;
+  const many = Array.from({ length: 6 }, (_, index) => `https://site.example/${String(index)}.png`);
+  assert.equal(await pageIcon(browsing, page, many, signal), undefined);
+  assert.equal(requested.length, 4);
+  requested.length = 0;
+  assert.equal(await pageIcon(browsing, page, many, AbortSignal.abort()), undefined);
+  assert.deepEqual(requested, []);
+  assert.equal(await pageIcon(browsing, page, ['data:image/png;base64,AQID'], signal), 'data:image/png;base64,AQID');
+  assert.equal(await pageIcon(browsing, 'file:///tmp/page.html', many, signal), undefined);
+  assert.equal(isStoredIcon('https://site.example/legacy-icon'), false);
+});
+
+function iconFetches() {
+  const started: { icons: string[]; signal: AbortSignal; finish(error?: Error): void }[] = [];
+  const requests = new IconRequests(
+    (icons, signal) =>
+      new Promise<void>((resolve, reject) => {
+        started.push({
+          icons,
+          signal,
+          finish: (error) => {
+            if (error === undefined) resolve();
+            else reject(error);
+          },
+        });
+      }),
+  );
+  const settled = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  return { requests, started, settled };
+}
+
+void test('fetches a changed page icon after the request in progress, newest only', async () => {
+  const { requests, started, settled } = iconFetches();
+  requests.announce([]);
+  assert.equal(started.length, 0);
+  requests.announce(['https://site.example/first.png']);
+  requests.announce(['https://site.example/second.png']);
+  requests.announce(['https://site.example/third.png']);
+  assert.deepEqual(
+    started.map((request) => request.icons),
+    [['https://site.example/first.png']],
+    'One request runs at a time.',
+  );
+  started[0]?.finish();
+  await settled();
+  assert.deepEqual(started[1]?.icons, ['https://site.example/third.png']);
+  started[1].finish(new Error('Fixture network error.'));
+  await settled();
+  assert.equal(started.length, 2, 'Nothing is fetched again without a new announcement.');
+  requests.announce(['https://site.example/fourth.png']);
+  assert.equal(started.length, 3, 'A later change is fetched once the earlier requests have ended, even failed ones.');
+});
+
+void test('drops icon work for a page that navigated away', async () => {
+  const { requests, started, settled } = iconFetches();
+  requests.announce(['https://site.example/old.png']);
+  requests.announce(['https://site.example/old-later.png']);
+  requests.cancel();
+  assert.equal(started[0]?.signal.aborted, true);
+  requests.announce(['https://next.example/icon.png']);
+  assert.equal(started.length, 2, 'The next page does not wait for the abandoned request.');
+  started[0].finish();
+  await settled();
+  assert.equal(started.length, 2, 'The abandoned request cannot start the icon that was waiting behind it.');
+  assert.equal(started[1]?.signal.aborted, false);
+});

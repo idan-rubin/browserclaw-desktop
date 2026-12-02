@@ -1,3 +1,4 @@
+import { resolveAddress } from '../../shared/address.js';
 import type { TabState, WindowApi, WindowState } from '../../shared/api';
 
 declare global {
@@ -50,6 +51,7 @@ const DRAG_THRESHOLD = 6;
 const drawn = new Map<number, HTMLElement>();
 let shown: WindowState | undefined;
 let editing = false;
+let draft: { text: string; over: string } | undefined;
 let dragging = false;
 
 function drag(item: HTMLElement, id: number, origin: number): void {
@@ -161,7 +163,7 @@ function renderAgent(state: WindowState): void {
   takeControl.hidden = mine;
   handBack.hidden = !mine;
   if (mine) agentStatus.textContent = 'You have control';
-  else agentStatus.textContent = browser.agentConnected ? 'Agent connected' : 'Waiting for an agent';
+  else agentStatus.textContent = browser.agentConnected ? 'Agent connected' : 'Agent access enabled';
 }
 
 function renderFind(state: WindowState): void {
@@ -180,9 +182,14 @@ function seek(forward: boolean, again: boolean): void {
 }
 
 function renderExtensions(state: WindowState): void {
-  extensions.hidden = state.agent;
+  extensions.hidden = state.agent || state.activeContentsId < 0;
   if (state.activeContentsId < 0) extensions.removeAttribute('tab');
-  else extensions.setAttribute('tab', String(state.activeContentsId));
+  else {
+    const tab = String(state.activeContentsId);
+    if (extensions.getAttribute('tab') === tab) return;
+    extensions.setAttribute('tab', tab);
+    for (const action of extensions.shadowRoot?.querySelectorAll('button') ?? []) action.setAttribute('tab', tab);
+  }
 }
 
 function render(state: WindowState): void {
@@ -195,11 +202,12 @@ function render(state: WindowState): void {
   document.body.classList.toggle('loading', state.loading);
   renderTabs(state);
   renderExtensions(state);
+  if (switched) draft = undefined;
   if (switched || !editing) {
     editing = false;
     address.value = state.address;
   }
-  document.body.classList.toggle('secure', !editing && state.address.startsWith('https://'));
+  document.body.classList.toggle('secure', !editing && state.secure);
   back.disabled = !state.canGoBack;
   forward.disabled = !state.canGoForward;
   reload.title = state.loading ? 'Stop' : 'Reload';
@@ -240,14 +248,26 @@ act(handBack, () => {
 });
 
 address.addEventListener('input', () => {
+  address.removeAttribute('aria-invalid');
   editing = true;
   document.body.classList.remove('secure');
 });
 address.addEventListener('focus', () => {
+  if (draft?.over === (shown?.address ?? '')) {
+    editing = true;
+    address.value = draft.text;
+    document.body.classList.remove('secure');
+  }
+  draft = undefined;
   address.select();
 });
 address.addEventListener('blur', () => {
-  if (address.value === (shown?.address ?? '')) editing = false;
+  address.removeAttribute('aria-invalid');
+  const over = shown?.address ?? '';
+  if (editing && address.value !== over) draft = { text: address.value, over };
+  editing = false;
+  address.value = over;
+  document.body.classList.toggle('secure', shown?.secure === true);
 });
 address.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
@@ -260,6 +280,10 @@ form.addEventListener('submit', (event) => {
   event.preventDefault();
   const text = address.value.trim();
   if (text === '') return;
+  if (resolveAddress(text) === undefined) {
+    address.setAttribute('aria-invalid', 'true');
+    return;
+  }
   editing = false;
   address.blur();
   api.run({ type: 'navigate', text });

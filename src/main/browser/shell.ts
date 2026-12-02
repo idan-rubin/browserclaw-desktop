@@ -1,19 +1,20 @@
 import { app, dialog, screen, session, systemPreferences } from 'electron';
 import type { Session, WebContents } from 'electron';
-import { existsSync } from 'node:fs';
-import { basename, extname, join } from 'node:path';
 import { isAgentAddress } from '../../shared/address';
 import { waitForPopupGuard } from '../popup-guard';
 import type { AgentBrowserState, WindowCommand } from '../../shared/api';
+import { saveDownloads } from '../downloads';
+import { hiddenReaderOn } from '../hidden-readers';
 import type { Library } from '../library';
 import { permissionOrigin, question, requested } from '../permissions';
 import type { Device, Permissions } from '../permissions';
 import type { Frame, SavedWindow, SessionStore } from '../session-store';
 import { handle, listen, trust } from '../trusted-ipc';
-import { isBackgroundPage } from './background-pages';
+import { startedWithin } from '../unstarted-extensions';
+import { canRequestSystemAccess } from './background-pages';
 import { Extensions } from './extensions';
 import { serveOwnPages } from './own-pages';
-import { AGENT_PARTITION, KeelaWindow, PARTITION } from './window';
+import { AGENT_PARTITION, KeelaWindow, PARTITION, SIGN_IN_PARTITION } from './window';
 
 const NEW_TAB_TILES = 'renderer/newtab/tiles.json';
 const TILES_SHOWN = 8;
@@ -68,26 +69,8 @@ function command(value: unknown): WindowCommand | undefined {
   return value as WindowCommand;
 }
 
-function freeDownloadPath(folder: string, name: string): string {
-  const extension = extname(name);
-  const stem = basename(name, extension);
-  let candidate = join(folder, name);
-  for (let copy = 1; existsSync(candidate); copy++) candidate = join(folder, `${stem} (${String(copy)})${extension}`);
-  return candidate;
-}
-
-function saveDownloads(browsing: Session): void {
-  browsing.on('will-download', (event, item, contents) => {
-    if (isBackgroundPage(contents)) {
-      event.preventDefault();
-      return;
-    }
-    const saved = freeDownloadPath(app.getPath('downloads'), item.getFilename());
-    item.setSavePath(saved);
-    item.once('done', (_done, state) => {
-      if (state === 'completed') app.dock?.downloadFinished(saved);
-    });
-  });
+function downloadFinished(path: string): void {
+  app.dock?.downloadFinished(path);
 }
 
 async function systemAllows(devices: readonly Device[]): Promise<boolean> {
@@ -109,11 +92,12 @@ export class BrowserShell {
   private front: KeelaWindow | undefined;
   private saving: NodeJS.Timeout | undefined;
   private frozen = false;
+  private readyForWindows = false;
 
   constructor(
     readonly library: Library,
-    permissions: Permissions,
-    agentPermissions: Permissions,
+    readonly permissions: Permissions,
+    readonly agentPermissions: Permissions,
     private readonly sessions: SessionStore,
     localFilesAllowed: boolean,
   ) {
@@ -126,7 +110,13 @@ export class BrowserShell {
           .slice(0, TILES_SHOWN)
           .map(({ url, title, favicon }) => ({ url, title, favicon })),
     });
-    saveDownloads(browsing);
+    saveDownloads(browsing, {
+      folder: () => app.getPath('downloads'),
+      clicked: 'save',
+      unclicked: 'ask',
+      allowed: canRequestSystemAccess,
+      finished: downloadFinished,
+    });
     this.guard(browsing, permissions);
     if (!localFilesAllowed)
       browsing.protocol.handle(
@@ -153,7 +143,26 @@ export class BrowserShell {
         },
       );
     });
-    saveDownloads(agent);
+    saveDownloads(agent, {
+      folder: () => app.getPath('downloads'),
+      clicked: 'ask',
+      unclicked: 'refuse',
+      allowed: canRequestSystemAccess,
+      finished: downloadFinished,
+    });
+    const signIn = session.fromPartition(SIGN_IN_PARTITION);
+    signIn.protocol.handle('file', () => new Response(null, { status: 403 }));
+    signIn.webRequest.onBeforeRequest((details, decide) => {
+      const document = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame';
+      decide({ cancel: document && !isAgentAddress(details.url) && details.url !== 'about:srcdoc' });
+    });
+    signIn.on('will-download', (event) => {
+      event.preventDefault();
+    });
+    signIn.setPermissionRequestHandler((_contents, _permission, decide) => {
+      decide(false);
+    });
+    signIn.setPermissionCheckHandler(() => false);
     this.guard(agent, agentPermissions);
     this.extensions = new Extensions(browsing, {
       createTab: (url, active) => {
@@ -173,6 +182,7 @@ export class BrowserShell {
       removeWindow: (window) => {
         void this.keela(window)?.close();
       },
+      selectedTab: (toolbar) => this.windowOf(toolbar)?.state().activeContentsId,
       windowOf: (contents) => this.holder(contents)?.window,
     });
     library.onChange(() => {
@@ -185,6 +195,14 @@ export class BrowserShell {
     });
   }
 
+  start(): Promise<string[]> {
+    return startedWithin(this.extensions.start(), 60_000);
+  }
+
+  allowWindows(): void {
+    this.readyForWindows = true;
+  }
+
   restore(): boolean {
     const saved = this.sessions.load();
     for (const window of saved) this.open({ saved: window });
@@ -195,10 +213,12 @@ export class BrowserShell {
     if (this.frozen) return;
     clearTimeout(this.saving);
     this.save();
+    this.library.flushIcons();
     this.frozen = true;
   }
 
   open(options: { agent?: boolean; address?: string; saved?: SavedWindow } = {}): KeelaWindow {
+    if (!this.readyForWindows) throw new Error('keela is still loading your extensions.');
     const window = new KeelaWindow(
       {
         library: this.library,
@@ -223,7 +243,7 @@ export class BrowserShell {
         pageMenu: (contents, params) => this.extensions.menuItems(contents, params),
         opensInBackground: process.env.BROWSERCLAW_KEELA_TEST === '1',
         openAgents: () => {
-          this.openAgents();
+          this.openAgents(window);
         },
         takeControl: () => {
           this.agent?.takeControl();
@@ -279,6 +299,15 @@ export class BrowserShell {
     for (const window of this.windows) window.changed();
   }
 
+  clearHistory(): void {
+    for (const window of this.windows) window.forgetClosedTabs();
+    if (!this.library.clearHistory())
+      dialog.showErrorBox(
+        'Could not clear saved history',
+        'History was cleared in this session. The saved history file could not be updated.',
+      );
+  }
+
   openPersonalTab(url: string): void {
     const window = this.mine();
     if (window === undefined) this.open({ address: url }).focus();
@@ -288,65 +317,87 @@ export class BrowserShell {
     }
   }
 
-  openAgents(): void {
-    const window = this.mine() ?? this.open();
-    window.openAgents();
+  openAgents(source = this.current()): void {
+    const window = source !== undefined && !source.agent ? source : (this.mine() ?? this.open());
+    window.openAgents(window === source);
     window.focus();
   }
 
   private guard(browsing: Session, permissions: Permissions): void {
-    const asking = new Map<string, Promise<boolean>>();
     browsing.setPermissionRequestHandler((contents, permission, decide, details) => {
+      if (!canRequestSystemAccess(contents)) {
+        decide(false);
+        return;
+      }
       if (GRANTED_PERMISSIONS.has(permission)) {
-        decide(true);
+        decide(browsing !== session.fromPartition(AGENT_PARTITION));
         return;
       }
       const devices = requested(permission, 'mediaTypes' in details ? details.mediaTypes : undefined);
       const origin = permissionOrigin(details.requestingUrl);
-      if (devices === undefined || origin === undefined || isBackgroundPage(contents)) {
+      if (devices === undefined || origin === undefined) {
         decide(false);
         return;
       }
-      const key = `${origin} ${devices.join(' ')}`;
-      let pending = asking.get(key);
-      if (pending === undefined) {
-        pending = this.ask(contents, origin, devices, permissions).finally(() => asking.delete(key));
-        asking.set(key, pending);
-      }
-      void pending.then(decide, () => {
+      const owner = this.holder(contents);
+      if (owner === undefined) {
         decide(false);
-      });
+        return;
+      }
+      const ask = async (): Promise<boolean> => {
+        const { response } = await dialog.showMessageBox(owner.window, {
+          type: 'question',
+          message: question(origin, devices),
+          detail: 'keela remembers your answer. You can reset it in the Site Permissions menu.',
+          buttons: ['Allow', 'Don’t Allow'],
+          defaultId: 1,
+          cancelId: 1,
+        });
+        return response === 0;
+      };
+      void permissions
+        .request(origin, devices, ask, () => systemAllows(devices))
+        .then(decide, () => {
+          decide(false);
+          dialog.showErrorBox(
+            'Permission request failed',
+            'keela could not apply the permission decision. Access was denied.',
+          );
+        });
     });
     browsing.setPermissionCheckHandler((contents, permission, origin, details) => {
-      if (GRANTED_PERMISSIONS.has(permission)) return true;
-      if (isBackgroundPage(contents)) return false;
+      if (
+        contents === null
+          ? hiddenReaderOn(browsing, origin, details.embeddingOrigin)
+          : !canRequestSystemAccess(contents)
+      )
+        return false;
+      if (GRANTED_PERMISSIONS.has(permission)) return browsing !== session.fromPartition(AGENT_PARTITION);
       const devices = requested(permission, details.mediaType === undefined ? undefined : [details.mediaType]);
       const webOrigin = permissionOrigin(origin);
       return devices !== undefined && webOrigin !== undefined && permissions.answer(webOrigin, devices) === true;
     });
   }
 
-  private async ask(
-    contents: WebContents,
-    origin: string,
-    devices: Device[],
-    permissions: Permissions,
-  ): Promise<boolean> {
-    const known = permissions.answer(origin, devices);
-    if (known === false) return false;
-    if (known === true) return systemAllows(devices);
-    const owner = this.holder(contents);
-    if (owner === undefined) return false;
-    const { response } = await dialog.showMessageBox(owner.window, {
+  async resetSitePermissions(profile: 'Personal' | 'Agent', origin: string): Promise<void> {
+    const { response } = await dialog.showMessageBox({
       type: 'question',
-      message: question(new URL(origin).host, devices),
-      detail: 'keela remembers your answer for this site.',
-      buttons: ['Allow', 'Don’t Allow'],
-      defaultId: 1,
-      cancelId: 1,
+      message: `Reset saved permissions for ${origin}?`,
+      detail: `The ${profile.toLowerCase()} profile will ask again for camera, microphone, location and notifications. Close any tabs using this site to end access already in progress.`,
+      buttons: ['Cancel', 'Reset Permissions'],
+      defaultId: 0,
+      cancelId: 0,
     });
-    permissions.remember(origin, devices, response === 0);
-    return response === 0 && (await systemAllows(devices));
+    if (response !== 1) return;
+    const permissions = profile === 'Personal' ? this.permissions : this.agentPermissions;
+    try {
+      permissions.reset(origin);
+    } catch {
+      dialog.showErrorBox(
+        'Could not reset site permissions',
+        'The previous permissions are still saved. Check that keela can write to its app data folder, then try again.',
+      );
+    }
   }
 
   private mine(): KeelaWindow | undefined {

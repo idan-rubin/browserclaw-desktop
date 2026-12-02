@@ -3,12 +3,13 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
-import { MAX_CDP_MESSAGE_BYTES } from './chrome-transport';
+import { MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
 import type { ChromeSession, ChromeTransport } from './chrome-transport';
 
 const BROWSER_PATH = '/devtools/browser/keela';
 const PAGE_PATH = /^\/devtools\/page\/([\w-]+)$/;
 const MAX_DISCOVERY_BYTES = 1024 * 1024;
+const MAX_UNSENT_BYTES = 2 * MAX_CDP_REPLY_BYTES;
 
 export const USER_HAS_CONTROL = 'The person took control of the browser. Wait until they hand it back.';
 
@@ -32,6 +33,8 @@ export class AgentGateway {
   private host = '';
   private authorization = Buffer.alloc(0);
   private locked = false;
+  private discoveries = 0;
+  private attaching = 0;
   private readonly sockets = new WebSocketServer({
     noServer: true,
     clientTracking: false,
@@ -73,12 +76,12 @@ export class AgentGateway {
     this.host = '127.0.0.1:' + String(address.port);
     this.server = server;
     this.locked = false;
-    const endpoint = this.newEndpoint();
+    const endpoint = this.nextEndpoint();
     this.authorization = Buffer.from('Bearer ' + endpoint.token);
     return endpoint;
   }
 
-  private newEndpoint(): AgentEndpoint {
+  nextEndpoint(): AgentEndpoint {
     return { endpoint: 'http://' + this.host, token: randomBytes(32).toString('hex') };
   }
 
@@ -101,10 +104,8 @@ export class AgentGateway {
     this.drop();
   }
 
-  unlock(publish: (endpoint: AgentEndpoint) => void): void {
+  unlock(endpoint: AgentEndpoint): void {
     if (!this.locked) return;
-    const endpoint = this.newEndpoint();
-    publish(endpoint);
     this.authorization = Buffer.from('Bearer ' + endpoint.token);
     this.locked = false;
   }
@@ -152,6 +153,11 @@ export class AgentGateway {
       res.writeHead(404).end();
       return;
     }
+    if (this.discoveries >= 8) {
+      res.writeHead(429).end();
+      return;
+    }
+    this.discoveries++;
     try {
       const body = JSON.stringify(await (path === '/json/list' ? this.targets() : this.version()));
       if (Buffer.byteLength(body) > MAX_DISCOVERY_BYTES) throw new Error('Chrome sent too much.');
@@ -159,6 +165,8 @@ export class AgentGateway {
       if (permitted()) res.writeHead(200, { 'Content-Type': 'application/json' }).end(body);
     } catch {
       res.writeHead(502).end();
+    } finally {
+      this.discoveries--;
     }
   }
 
@@ -190,6 +198,7 @@ export class AgentGateway {
   }
 
   private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    socket.on('error', () => socket.destroy());
     const refuse = (status: string): void => {
       socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n', () => socket.destroy());
     };
@@ -207,6 +216,11 @@ export class AgentGateway {
       return;
     }
 
+    if (this.attaching >= 8) {
+      refuse('429 Too Many Requests');
+      return;
+    }
+    this.attaching++;
     const peer: Peer = { socket };
     this.peers.add(peer);
     const disconnect = (): void => {
@@ -220,7 +234,7 @@ export class AgentGateway {
         (text) => {
           const ws = peer.websocket;
           if (ws?.readyState !== WebSocket.OPEN) return;
-          if (ws.bufferedAmount > MAX_CDP_MESSAGE_BYTES) disconnect();
+          if (ws.bufferedAmount + Buffer.byteLength(text) > MAX_UNSENT_BYTES) disconnect();
           else ws.send(text);
         },
         disconnect,
@@ -248,6 +262,8 @@ export class AgentGateway {
       });
     } catch {
       if (this.peers.has(peer)) refuse('502 Bad Gateway');
+    } finally {
+      this.attaching--;
     }
   }
 }

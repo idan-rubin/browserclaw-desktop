@@ -31,11 +31,8 @@ async function fixture(t: TestContext): Promise<Fixture> {
 }
 
 function restore(gateway: AgentGateway): AgentEndpoint {
-  let fresh: AgentEndpoint | undefined;
-  gateway.unlock((credentials) => {
-    fresh = credentials;
-  });
-  assert.ok(fresh);
+  const fresh = gateway.nextEndpoint();
+  gateway.unlock(fresh);
   return fresh;
 }
 
@@ -203,7 +200,7 @@ void test('a socket requires the token, a supported path and a valid handshake',
 
 void test('taking control drops every session and handback grants only the newly published token', async (t) => {
   const { chrome, gateway, endpoint, token, authorized } = await fixture(t);
-  gateway.unlock(() => assert.fail('Already handed back.'));
+  gateway.unlock(gateway.nextEndpoint());
   const clients = await Promise.all([
     connect(endpoint, BROWSER_PATH, token),
     connect(endpoint, '/devtools/page/PAGE1', token),
@@ -221,11 +218,9 @@ void test('taking control drops every session and handback grants only the newly
   await refusedSocket.closed;
   assert.equal((await request(endpoint, '/json/version', {})).status, 403);
 
-  assert.throws(() => {
-    gateway.unlock(() => {
-      throw new Error('File unavailable.');
-    });
-  }, /File unavailable/);
+  const unpublished = gateway.nextEndpoint();
+  const early = { authorization: 'Bearer ' + unpublished.token };
+  assert.equal((await request(endpoint, '/json/version', early)).status, 403);
   assert.notEqual((await request(endpoint, '/json/version', authorized)).status, 200);
   const fresh = restore(gateway);
   assert.equal(fresh.endpoint, endpoint);
@@ -237,6 +232,33 @@ void test('taking control drops every session and handback grants only the newly
   const client = await connect(endpoint, BROWSER_PATH, fresh.token);
   assert.deepEqual(await sendCommand(client, 1, 'Page.enable'), { id: 1, result: { command: 'Page.enable' } });
   client.close();
+});
+
+void test('limits pending discoveries and attachments until Chrome answers', async (t) => {
+  const { chrome, endpoint, token, authorized } = await fixture(t);
+  const wait = eventGate();
+  const query = chrome.transport.query.bind(chrome.transport);
+  const attach = chrome.transport.connect.bind(chrome.transport);
+  const queries = t.mock.method(chrome.transport, 'query', async (...args: Parameters<typeof query>) => {
+    await wait.wait;
+    return query(...args);
+  });
+  const attaches = t.mock.method(chrome.transport, 'connect', async (...args: Parameters<typeof attach>) => {
+    await wait.wait;
+    return attach(...args);
+  });
+  const reads = Array.from({ length: 8 }, () => request(endpoint, '/json/version', authorized));
+  const sockets = Array.from({ length: 8 }, () => openSocket(endpoint, BROWSER_PATH, handshake(token)));
+  try {
+    await eventually(() => queries.mock.callCount() === 8 && attaches.mock.callCount() === 8, 'both pools are busy');
+    assert.equal((await request(endpoint, '/json/version', authorized)).status, 429);
+    assert.match((await openSocket(endpoint, BROWSER_PATH, handshake(token))).status, /429/);
+  } finally {
+    wait.release();
+  }
+  assert.ok((await Promise.all(reads)).every((response) => response.status === 200));
+  for (const connected of await Promise.all(sockets)) connected.socket.destroy();
+  assert.equal((await request(endpoint, '/json/version', authorized)).status, 200);
 });
 
 void test('a pending discovery cannot return data across a takeover or handback', async (t) => {

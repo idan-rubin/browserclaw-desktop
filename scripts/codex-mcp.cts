@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { get } from 'node:http';
@@ -28,8 +29,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function readDiscovery(dir: string): { port: number; token: string } {
-  const fd = openSync(join(dir, 'codex-bridge.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+function readDiscovery(file: string): { port: number; token: string } {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > 1024) throw new Error('Unusable discovery file.');
@@ -57,7 +58,9 @@ function readDiscovery(dir: string): { port: number; token: string } {
 }
 
 async function ask(dir: string, path: string, timeoutMs: number): Promise<{ status: number; reply: unknown }> {
-  const { port, token } = readDiscovery(dir);
+  const file = path === '/read-shared-page' ? 'codex-page-bridge.json' : 'codex-bridge.json';
+  const { port, token } = readDiscovery(join(dir, file));
+  const nonce = randomBytes(32).toString('hex');
   // A direct socket keeps the bearer token away from proxies and redirects.
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const request = get(
@@ -66,7 +69,10 @@ async function ask(dir: string, path: string, timeoutMs: number): Promise<{ stat
         port,
         path,
         agent: false,
-        headers: { authorization: 'Bearer ' + token },
+        headers: {
+          authorization: 'Keela ' + createHmac('sha256', token).update(`request\0${nonce}${path}`).digest('hex'),
+          'x-keela-challenge': nonce,
+        },
         signal: AbortSignal.timeout(timeoutMs),
       },
       resolve,
@@ -83,7 +89,12 @@ async function ask(dir: string, path: string, timeoutMs: number): Promise<{ stat
       if (total > MAX_RESPONSE_BYTES) throw new Error('The reply was too large.');
       parts.push(chunk);
     }
-    return { status, reply: JSON.parse(Buffer.concat(parts, total).toString('utf8')) };
+    const body = Buffer.concat(parts, total);
+    const proof = Buffer.from(String(response.headers['x-keela-proof'] ?? ''), 'hex');
+    const expected = createHmac('sha256', token).update(`response\0${nonce}${path}\0`).update(body).digest();
+    if (proof.length !== expected.length || !timingSafeEqual(proof, expected))
+      throw new Error('Unverified keela reply.');
+    return { status, reply: JSON.parse(body.toString('utf8')) };
   } finally {
     response.destroy();
   }
@@ -154,7 +165,7 @@ const NO_ARGUMENTS = { type: 'object', properties: {}, additionalProperties: fal
 const TOOLS = [
   {
     name: 'read_shared_page',
-    description: 'Read the title and visible text of the page explicitly shared in browserclaw keela.',
+    description: 'Read the page title and text the person reviewed and shared in browserclaw keela.',
     run: readSharedPage,
   },
   {
