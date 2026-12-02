@@ -172,6 +172,37 @@ void test('extension tab and navigation grants expose only web documents', async
   assert.deepEqual(delivered, [['crx-' + navEvent, navigation]]);
 });
 
+void test('cookie events wake only authorized workers and recheck grants after startup', async () => {
+  const id = 'c'.repeat(32);
+  const name = 'cookies.onChanged';
+  const started: string[] = [];
+  const delivered: unknown[][] = [];
+  const worker = { send: (...args: unknown[]) => delivered.push(args) };
+  const workers = Object.assign(new EventEmitter(), {
+    startWorkerForScope: (scope: string) => {
+      started.push(scope);
+      return Promise.resolve(worker);
+    },
+  });
+  const router = {
+    onExtensionMessage: () => Promise.resolve(),
+    addListener: () => undefined,
+    sendEvent: (...args: unknown[]) => assert.fail(String(args[1])),
+    listeners: new Map([[name, [{ type: 'service-worker', extensionId: id }]]]),
+    filterListeners: () => undefined,
+  };
+  const grants = { permissions: ['cookies'], origins: ['https://one.test/*'] };
+  protect(router, { [id]: grants }, { session: { serviceWorkers: workers } });
+  const change = (domain: string) => router.sendEvent(undefined, name, { cookie: { domain, secure: true } });
+  change('two.test');
+  assert.equal(started.length, 0);
+  change('one.test');
+  assert.equal(started.length, 1);
+  grants.origins = [];
+  await Promise.resolve();
+  assert.deepEqual(delivered, []);
+});
+
 void test('loopback cookie mutations require access to both schemes', async () => {
   const id = 'b'.repeat(32);
   const cookie = { name: 'consent', value: 'fixture', domain: 'localhost', secure: false };

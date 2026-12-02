@@ -482,10 +482,14 @@ export function enforceExtensionAccess(
       if (targetId !== undefined && id !== targetId) continue;
       const grants = permissions.get(id);
       if (grants === undefined) continue;
+      const allowed = (): boolean =>
+        permissions.get(id) === grants &&
+        authorizedAPI(grants, name) &&
+        (name !== 'cookies.onChanged' || cookieAllowed(grants, fields(fields(args[0]).cookie)));
+      if (!allowed()) continue;
       const deliver = (recipient: Pick<WebContents, 'send'>): void => {
-        if (permissions.get(id) !== grants || !authorizedAPI(grants, name)) return;
+        if (!allowed()) return;
         if (router.listeners.get(name)?.includes(listener) !== true) return;
-        if (name === 'cookies.onChanged' && !cookieAllowed(grants, fields(fields(args[0]).cookie))) return;
         let visible = args;
         if (name === 'tabs.onUpdated') {
           const tab = fields(args[2]);
