@@ -120,6 +120,58 @@ void test('toolbar state belongs to a live personal tab and notification heading
   await assert.rejects(call('notifications.create', options));
 });
 
+void test('extension tab and navigation grants expose only web documents', async () => {
+  const id = 'd'.repeat(32);
+  const web = { id: 1, url: 'https://example.test/', title: 'Example' };
+  const file = { id: 2, url: 'file:///sample.html', title: 'Sample' };
+  const blank = { id: 3, url: 'about:blank', title: 'New tab' };
+  const pending = { ...web, id: 4, pendingUrl: file.url };
+  const tabs = [web, file, blank, pending];
+  const tabEvent = 'tabs.onUpdated';
+  const navEvent = 'webNavigation.onCommitted';
+  const delivered: unknown[][] = [];
+  const listener = {
+    type: 'frame',
+    extensionId: id,
+    host: {
+      isDestroyed: () => false,
+      mainFrame: { origin: 'chrome-extension://' + id, send: (...args: unknown[]) => delivered.push(args) },
+    },
+  };
+  const results = new Map<string, unknown>([
+    ['tabs.query', tabs],
+    ['windows.get', { tabs }],
+    ['webNavigation.getAllFrames', [web, file, blank]],
+    ['webNavigation.getFrame', file],
+  ]);
+  const router = {
+    onExtensionMessage: (...args: unknown[]) => Promise.resolve(results.get(String(args[2]))),
+    addListener: () => undefined,
+    sendEvent: (...args: unknown[]) => assert.fail(String(args[1])),
+    listeners: new Map([
+      [tabEvent, [listener]],
+      [navEvent, [listener]],
+    ]),
+    filterListeners: () => undefined,
+  };
+  const store = { getTabById: (tabId: number) => ({ getURL: () => tabs.find((tab) => tab.id === tabId)?.url }) };
+  protect(router, { [id]: { permissions: ['tabs', 'webNavigation'], origins: [] } }, { store });
+  const call = (name: string, query: unknown = {}) => router.onExtensionMessage(frame(id), id, name, query);
+  assert.deepEqual(await call('tabs.query'), [web, { id: 2 }, { id: 3 }, { id: 4 }]);
+  assert.deepEqual(await call('tabs.query', { title: '*' }), [web]);
+  assert.deepEqual(await call('windows.get'), { tabs: [web, { id: 2 }, { id: 3 }, { id: 4 }] });
+  assert.deepEqual(await call('webNavigation.getAllFrames', { tabId: web.id }), [web]);
+  assert.deepEqual(await call('webNavigation.getAllFrames', { tabId: file.id }), []);
+  assert.equal(await call('webNavigation.getFrame', { tabId: web.id }), null);
+  router.sendEvent(id, tabEvent, file.id, { title: file.title }, file);
+  router.sendEvent(id, navEvent, { tabId: web.id, frameId: 0, url: file.url });
+  router.sendEvent(id, navEvent, { tabId: file.id, frameId: 2, url: web.url });
+  assert.deepEqual(delivered, []);
+  const navigation = { tabId: web.id, frameId: 2, url: web.url };
+  router.sendEvent(id, navEvent, navigation);
+  assert.deepEqual(delivered, [['crx-' + navEvent, navigation]]);
+});
+
 void test('loopback cookie mutations require access to both schemes', async () => {
   const id = 'b'.repeat(32);
   const cookie = { name: 'consent', value: 'fixture', domain: 'localhost', secure: false };

@@ -1,4 +1,5 @@
 import type { ContextMenuParams, MenuItem, MenuItemConstructorOptions, WebContents } from 'electron';
+import { isWeb } from '../../shared/address';
 import { wildcard } from './extension-pattern';
 
 type Fields = Record<string, unknown>;
@@ -200,6 +201,7 @@ export function protectMenuRendering(instance: unknown): void {
   };
   const build = sdk.buildMenuItemsForParams;
   sdk.buildMenuItemsForParams = (contents, params) => {
+    if (!isWeb(params.pageURL) || !isWeb(params.frameURL || params.pageURL)) return [];
     const document = menuAddress(params.frameURL || params.pageURL);
     const targetUrl = params.srcURL || params.linkURL;
     const target = targetUrl ? menuAddress(targetUrl) : undefined;

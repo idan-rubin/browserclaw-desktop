@@ -6,6 +6,9 @@ const LOCAL_NETWORK_HOST =
 const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?(?:[/?#]|$)/i;
 const TYPED_SCHEMES = new Set(['http', 'https', 'file', 'about']);
 
+export const isWeb = (url: unknown): boolean =>
+  typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
+
 export function redactUrlText(text: string): string {
   if (!text.includes('@')) return text;
   return text.replace(

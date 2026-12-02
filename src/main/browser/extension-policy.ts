@@ -1,6 +1,7 @@
 import { menuKey, prepareMenuItem, removeMenuChildren, type MenuRegistry } from './extension-menus';
 import { wildcard } from './extension-pattern';
 import { extensionLabel } from '../extension-access';
+import { isWeb } from '../../shared/address';
 import type {
   Session,
   IpcMainInvokeEvent,
@@ -92,7 +93,11 @@ function tabHost(grants: Grants, tab: Fields): boolean {
 }
 
 function readTab(grants: Grants, tab: Fields): boolean {
-  return grants.permissions.includes('tabs') || tabHost(grants, tab);
+  return (
+    isWeb(tab.url) &&
+    (tab.pendingUrl === undefined || isWeb(tab.pendingUrl)) &&
+    (grants.permissions.includes('tabs') || tabHost(grants, tab))
+  );
 }
 
 function tabFields(grants: Grants, tab: Fields, values: Fields = tab): Fields {
@@ -251,6 +256,7 @@ export function enforceExtensionAccess(
 ): void {
   const sdk = instance as ExtensionSDK;
   const { router, store, session } = sdk.ctx;
+  const webTab = (id: unknown): boolean => typeof id === 'number' && isWeb(store.getTabById(id)?.getURL());
   const invoke = router.onExtensionMessage.bind(router);
   const add = router.addListener.bind(router);
   const permissions = sdk.api.permissions.permissionMap;
@@ -431,6 +437,11 @@ export function enforceExtensionAccess(
     if (method === 'cookies.get' || method === 'cookies.set') {
       return cookieAllowed(grants, fields(result)) ? result : null;
     }
+    if (method.startsWith('webNavigation.')) {
+      const visible = webTab(details.tabId);
+      if (Array.isArray(result)) return visible ? result.filter((frame: unknown) => isWeb(fields(frame).url)) : [];
+      return visible && isWeb(fields(result).url) ? result : null;
+    }
     if (method.startsWith('tabs.') || method.startsWith('windows.')) {
       if (filterTabs && Array.isArray(result)) {
         return result.filter((value: unknown) => {
@@ -451,6 +462,10 @@ export function enforceExtensionAccess(
   };
   router.sendEvent = (targetId, name, ...args: unknown[]) => {
     if (!router.listeners.has(name)) return;
+    if (name.startsWith('webNavigation.')) {
+      const navigation = fields(args[0]);
+      if (!isWeb(navigation.url) || (navigation.frameId !== 0 && !webTab(navigation.tabId))) return;
+    }
     if (name === 'contextMenus.onClicked') {
       if (targetId === undefined) return;
       const info = fields(args[0]);

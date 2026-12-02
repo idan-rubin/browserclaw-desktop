@@ -53,6 +53,9 @@ void test('personal context menu items match the requested site and target and k
       { pageURL, linkURL, frameURL, srcURL, selectionText } as ContextMenuParams,
     );
   const link = 'https://files.example.test/book';
+  assert.deepEqual(render('file:///sample.html'), []);
+  assert.deepEqual(render('file:///sample.html', '', 'https://example.test/frame'), []);
+  assert.deepEqual(render('https://example.test/', '', 'about:blank'), []);
   assert.deepEqual(
     render('https://example.test/docs/index/chapter-1', link).map((item) => item.label),
     ['Always', 'Read A short selection'],

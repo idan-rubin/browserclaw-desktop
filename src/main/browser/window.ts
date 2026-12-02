@@ -8,7 +8,7 @@ import type {
   WindowOpenHandlerResponse,
 } from 'electron';
 import { join } from 'node:path';
-import { displayAddress, isAgentAddress, redactUrlText, resolveAddress } from '../../shared/address';
+import { displayAddress, isAgentAddress, isWeb, redactUrlText, resolveAddress } from '../../shared/address';
 import type { AgentBrowserState, FindState, TabState, WindowCommand, WindowFrame, WindowState } from '../../shared/api';
 import type { Library, Visit } from '../library';
 import { restorable } from '../session-store';
@@ -70,7 +70,6 @@ export interface WindowHost {
   handBack(): void;
 }
 
-const isWeb = (url: string): boolean => url.startsWith('http://') || url.startsWith('https://');
 const site = (url: string): string => (URL.canParse(url) ? new URL(url).origin : '');
 
 export class BrowserclawWindow {
