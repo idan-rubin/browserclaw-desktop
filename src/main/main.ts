@@ -1,4 +1,4 @@
-import { app, Menu } from 'electron';
+import { app, autoUpdater, dialog, Menu } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { registerAgentBrowser } from './agent-browser-ipc';
@@ -12,6 +12,7 @@ import { localFilesAreIsolated } from './browser/local-files';
 import { Library } from './library';
 import { Permissions } from './permissions';
 import { SessionStore } from './session-store';
+import { startUpdates } from './updates';
 
 if (process.env.BROWSERCLAW_TEST === '1') {
   const dir = process.env.BROWSERCLAW_USER_DATA;
@@ -92,6 +93,29 @@ if (!app.requestSingleInstanceLock()) {
         app.exit(0);
       });
     });
+    if (app.isPackaged && process.platform === 'darwin' && process.env.BROWSERCLAW_TEST !== '1') {
+      startUpdates(autoUpdater, {
+        platform: process.platform,
+        arch: process.arch,
+        version: app.getVersion(),
+        restart: async () => {
+          const { response } = await dialog.showMessageBox({
+            type: 'info',
+            message: `A new version of ${APP_NAME} is ready`,
+            detail:
+              'Restart to finish updating. Your windows and tabs reopen. If you choose Later, it updates the next time you open it.',
+            buttons: ['Restart', 'Later'],
+            defaultId: 0,
+            cancelId: 1,
+          });
+          return response === 0;
+        },
+        beforeRestart: () => {
+          browser.freeze();
+        },
+      });
+    }
+
     let started = false;
     void browser.extensions.start().then(() => {
       started = true;

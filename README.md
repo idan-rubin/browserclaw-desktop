@@ -35,6 +35,7 @@ Early. What works today:
 - **Agents that act.** Codex attaches through the browserclaw library to the app's agent window, so it can click and type as well as read. A tab that a page opens there stays blank until the library has checked its address against the agent's navigation rules, and a refused address is never requested.
 - **Take control and resume.** Disconnect Codex while you use the agent window. When you hand it back, Codex makes a new connection and reads the page you left open.
 - **Read a shared page.** Share one page you are signed in to in browserclaw with a local Codex CLI session. browserclaw loads it out of sight each time Codex asks and returns its title and visible text. Codex uses its own model access, and browserclaw asks for no API key.
+- **Updates.** The released app checks for a new release when it opens and every four hours, downloads it in the background and asks to restart. If you choose **Later**, it updates the next time you open it.
 
 Not built yet:
 
@@ -145,6 +146,8 @@ APPLE_API_KEY_ID=XXXXXXXXXX
 APPLE_API_ISSUER=00000000-0000-0000-0000-000000000000
 ```
 
+To release a version, set `version` in `package.json`, run `dist:mac:release`, and publish a GitHub release tagged `v<version>` with both the dmg and the zip attached. The released app finds updates through [update.electronjs.org](https://github.com/electron/update.electronjs.org), which reads this repository's releases and serves the zip. Builds signed ad hoc cannot install updates.
+
 All packaged builds disable Electron’s Node.js mode and ignore `NODE_OPTIONS`. The Node inspector is disabled in `dist:mac`, `dist:dir` and `dist:mac:release`. Only `dist:test` enables it. CI keeps its `release/e2e/mac-arm64/browserclaw.app` out of user downloads.
 
 ## How the pieces talk
@@ -158,6 +161,7 @@ All packaged builds disable Electron’s Node.js mode and ignore `NODE_OPTIONS`.
 - **Tabs a page opens** in the agent window start paused. browserclaw holds their first request, tells the connected agent client a new tab is waiting, and sends the request only when that client allows it. With no client connected, such as while you have control, they load straight away.
 - **Extensions** come from the Chrome Web Store through [electron-chrome-extensions](https://github.com/samuelmaddock/electron-browser-shell) and are stored with the rest of your app data. Only the store’s own address can ask browserclaw to add or remove an extension, and browserclaw asks you each time. The install prompt is written from the package browserclaw downloaded, including the sites its content scripts run on. The download waits outside the extensions folder until you agree, so quitting with the prompt open installs nothing.
 - **Local HTML files** use Chromium’s file isolation in the packaged app and in development launches prepared by `npm start`. They open in personal windows.
+- **Updates** come from update.electronjs.org, which the app asks with its version, platform and architecture. macOS installs an update only if it is signed with the same Developer ID as the running app.
 - **App data** lives in the OS app-data folder (`~/Library/Application Support/browserclaw` on macOS), including the browsing profile, extensions, bookmarks, history, your open tabs and your answers to site permission prompts. browserclaw does not store the pages Codex reads.
 
 ## Layout
