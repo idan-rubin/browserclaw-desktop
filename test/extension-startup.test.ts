@@ -85,6 +85,11 @@ void test('startup awaits the latest installed extension and its worker, and rep
     await packages.activate(session, id, await stageUpdate());
     assert.deepEqual(await new ExtensionPackages(root).loadInstalled(session), []);
     assert.deepEqual(sources.slice(2), [updated, updated]);
+    const legacy = join(location, '3');
+    await mkdir(legacy);
+    await writeFile(join(legacy, 'manifest.json'), JSON.stringify({ ...manifest, version: '3' }));
+    assert.deepEqual(await packages.loadInstalled(session), []);
+    assert.equal(sources.at(-1), legacy);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

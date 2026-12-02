@@ -247,22 +247,28 @@ export class ExtensionPackages {
         continue;
       }
       const version = canonical.get(path);
-      if (verifiedVersion !== undefined && (version === undefined || isNewer(verifiedVersion, version))) continue;
+      if (verifiedVersion !== undefined && version !== undefined && isNewer(verifiedVersion, version)) continue;
+      const legacySibling = verifiedVersion !== undefined && version === undefined;
       const unreadable = new Error('Its saved manifest could not be read.');
       const source = await readFile(join(path, 'manifest.json'), 'utf8').catch((error: unknown) => {
-        if (error instanceof Error && 'code' in error && error.code === 'ENOENT' && expected === undefined)
+        if (
+          legacySibling ||
+          (expected === undefined && error instanceof Error && 'code' in error && error.code === 'ENOENT')
+        )
           return undefined;
         throw unreadable;
       });
       if (source === undefined) continue;
       const manifest = parsed(source) as Manifest | null | undefined;
       if (typeof manifest?.key !== 'string' || typeof manifest.version !== 'string') {
-        if (expected !== undefined) throw unreadable;
+        if (expected !== undefined && !legacySibling) throw unreadable;
         continue;
       }
       const id = idFor(createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest().subarray(0, 16));
-      if (expected !== undefined && expected !== id)
+      if (expected !== undefined && expected !== id) {
+        if (legacySibling) continue;
         throw new Error('Its saved manifest belongs to a different extension.');
+      }
       if (path === newest && manifest.version === version) verifiedVersion = version;
       if (expected === undefined) {
         const paths = this.legacyPaths.get(id) ?? new Set<string>();

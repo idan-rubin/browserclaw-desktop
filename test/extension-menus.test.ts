@@ -47,10 +47,10 @@ void test('personal context menu items match the requested site and target and k
     targetUrlPatterns: ['https://files.example.test/*'],
   });
   const selectionText = 'A short selection';
-  const render = (pageURL: string, linkURL = '', frameURL = '') =>
+  const render = (pageURL: string, linkURL = '', frameURL = '', srcURL = '') =>
     contextMenus.buildMenuItemsForParams(
       {} as unknown as WebContents,
-      { pageURL, linkURL, frameURL, selectionText } as ContextMenuParams,
+      { pageURL, linkURL, frameURL, srcURL, selectionText } as ContextMenuParams,
     );
   const link = 'https://files.example.test/book';
   assert.deepEqual(
@@ -65,6 +65,11 @@ void test('personal context menu items match the requested site and target and k
   );
   assert.equal(render('https://example.test/docs/index/chapter-1').length, 2);
   assert.equal(render('https://example.test/docs/index/chapter-1', 'https://other.test/book').length, 1);
+  const page = 'https://example.test/docs/index/chapter-1';
+  const longLink = 'https://other.test/' + 'a'.repeat(8192);
+  assert.equal(render(page, longLink).length, 1);
+  assert.equal(render(page, link, '', longLink).length, 1);
+  assert.equal(render(page, 'invalid URL').length, 1);
   assert.deepEqual(
     render('https://example.test/docs/index/chapter-1', link).map((item) => item.selection),
     [selectionText, selectionText],

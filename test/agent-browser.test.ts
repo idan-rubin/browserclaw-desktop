@@ -187,6 +187,29 @@ void test('repeated handback clicks cannot approve a newly selected page', async
   assert.deepEqual(browser.state(), OPEN);
 });
 
+void test('closing or exiting during a stalled handback withdraws access immediately', async (t) => {
+  for (const nativeClose of [false, true]) {
+    let finish!: () => void;
+    const { browser, file, launches } = await fixture(
+      t,
+      undefined,
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
+    await browser.start();
+    const refused = assert.rejects(browser.handBack(), /closed during handback/);
+    if (nativeClose) launches[0]?.quit();
+    else await browser.stop();
+    await refused;
+    await eventually(() => !browser.busy, 'the stalled window closes');
+    assert.equal(existsSync(file), false);
+    await browser.start();
+    finish();
+    await Promise.resolve();
+    assert.deepEqual(browser.state(), TAKEN);
+    assert.equal(existsSync(file), false);
+  }
+});
+
 void test('waiting for control ends when the browser is handed back, closed, or the wait runs out', async (t) => {
   const { browser } = await fixture(t);
   const never = new AbortController().signal;

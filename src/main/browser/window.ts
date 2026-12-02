@@ -16,7 +16,7 @@ import type { SavedWindow } from '../session-store';
 import { shareable } from '../shared-page';
 import { isOwnPage, ownPage } from './own-pages';
 import { IconRequests, pageIcon } from './favicon';
-import { finishCookieHandback, signInCookies } from './sign-in-cookies';
+import { finishCookieHandback, signInCookies, waitForHandback } from './sign-in-cookies';
 
 const PRELOADS = join(__dirname, '..', '..', 'preload');
 const TOOLBAR_PAGE = 'renderer/browser/index.html';
@@ -189,8 +189,9 @@ export class KeelaWindow {
     this.focusAddress();
   }
 
-  async finishPrivateSignIn(): Promise<void> {
+  async finishPrivateSignIn(closing: AbortSignal): Promise<void> {
     if (!this.privateSignIn) return;
+    const signal = AbortSignal.any([closing, AbortSignal.timeout(30_000)]);
     const tab = this.active;
     const contents = tab?.view.webContents;
     const unstable = 'Wait for the selected sign-in page to finish navigating, then hand it back again.';
@@ -238,7 +239,7 @@ export class KeelaWindow {
         verifySelection();
         contents.debugger.attach('1.3');
         try {
-          selected = { address, approved: await signInCookies(contents.debugger, address) };
+          selected = { address, approved: await waitForHandback(signInCookies(contents.debugger, address), signal) };
         } finally {
           if (!contents.isDestroyed() && contents.debugger.isAttached()) contents.debugger.detach();
         }
@@ -249,15 +250,21 @@ export class KeelaWindow {
     }
 
     this.window.setEnabled(false);
-    let staging: WebContents | undefined;
+    let staging: WebContentsView | undefined;
     let destination: Tab;
     try {
       this.replaceTabs();
-      staging = this.webView(undefined, AGENT_PARTITION).webContents;
-      const store = staging.session.cookies;
-      staging.debugger.attach('1.3');
-      destination = await finishCookieHandback(
-        { inspector: staging.debugger, flush: () => store.flushStore() },
+      staging = this.webView(undefined, AGENT_PARTITION);
+      const contents = staging.webContents;
+      const store = contents.session.cookies;
+      contents.debugger.attach('1.3');
+      const detached = new AbortController();
+      contents.debugger.once('detach', () => {
+        detached.abort(new Error('The sign-in debugger disconnected.'));
+      });
+      const connected = AbortSignal.any([signal, detached.signal]);
+      const transfer = finishCookieHandback(
+        { inspector: contents.debugger, flush: () => store.flushStore(), signal: connected },
         join(app.getPath('userData'), 'agent-sign-in-recovery.json'),
         selected,
         () => {
@@ -266,14 +273,15 @@ export class KeelaWindow {
           return this.replaceTabs();
         },
       );
+      destination = await waitForHandback(transfer, connected);
     } catch (error) {
-      if (!this.gone) {
+      if (!this.gone && !closing.aborted) {
         this.privateSignIn = true;
         this.replaceTabs(selected?.address);
       }
       throw error;
     } finally {
-      if (staging !== undefined && !staging.isDestroyed()) staging.close();
+      if (staging !== undefined && !staging.webContents.isDestroyed()) staging.webContents.close();
       if (!this.gone) this.window.setEnabled(true);
     }
     if (selected !== undefined && !destination.view.webContents.isDestroyed()) this.load(destination, selected.address);

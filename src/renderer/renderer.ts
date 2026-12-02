@@ -147,6 +147,7 @@ function initAgentBrowser(): void {
   const status = element('agent-status', HTMLParagraphElement);
   const error = element('agent-error', HTMLParagraphElement);
   const buttons = [open, take, hand, close];
+  let sequence = 0;
 
   function describe(state: AgentBrowserState): string {
     if (!state.running) return 'The agent browser is closed.';
@@ -164,27 +165,32 @@ function initAgentBrowser(): void {
     status.textContent = describe(state);
   }
 
-  async function run(action: () => Promise<AgentBrowserState>, progress?: string): Promise<void> {
-    for (const button of buttons) button.disabled = true;
+  async function run(action: () => Promise<AgentBrowserState>, progress?: string, canClose = false): Promise<void> {
+    const request = ++sequence;
+    for (const button of buttons) button.disabled = !(canClose && button === close);
     clearError(error);
     if (progress !== undefined) status.textContent = progress;
     try {
-      render(await action());
+      const state = await action();
+      if (request === sequence) render(state);
     } catch (err) {
-      showError(error, messageOf(err));
+      if (request !== sequence) return;
       try {
-        render(await api.getAgentBrowserState());
+        const state = await api.getAgentBrowserState();
+        if (request !== sequence) return;
+        if (!canClose || state.running) showError(error, messageOf(err));
+        render(state);
       } catch {
-        status.textContent = 'Agent browser status unavailable.';
+        if (request === sequence) status.textContent = 'Agent browser status unavailable.';
       }
     } finally {
-      for (const button of buttons) button.disabled = false;
+      if (request === sequence) for (const button of buttons) button.disabled = false;
     }
   }
 
   open.addEventListener('click', () => void run(() => api.openAgentBrowser(), 'Opening the agent window…'));
   take.addEventListener('click', () => void run(() => api.takeControl()));
-  hand.addEventListener('click', () => void run(() => api.handBack()));
+  hand.addEventListener('click', () => void run(() => api.handBack(), 'Handing the agent browser back…', true));
   close.addEventListener('click', () => void run(() => api.closeAgentBrowser(), 'Closing the agent window…'));
   api.onAgentBrowserState(render);
   void run(() => api.getAgentBrowserState());

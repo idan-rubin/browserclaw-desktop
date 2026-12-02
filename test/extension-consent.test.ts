@@ -36,6 +36,8 @@ void test('the selected personal tab receives temporary access until a cross-ori
   const id = 'a'.repeat(32);
   const origin = 'https://example.test';
   const contents = Object.assign(new EventEmitter(), { id: 10, getURL: () => origin + '/' });
+  const previous = Object.assign(new EventEmitter(), { id: 11, getURL: () => 'https://previous.test/' });
+  const tabs = new Map([contents, previous].map((tab) => [tab.id, tab]));
   const page = { url: 'keela://app/renderer/browser/index.html' };
   const toolbar = { session: TOOLBAR, mainFrame: page };
   const clickEvent = { type: 'frame', sender: toolbar, senderFrame: page };
@@ -50,7 +52,7 @@ void test('the selected personal tab receives temporary access until a cross-ori
   protect(
     router,
     { [id]: { permissions: ['activeTab'], origins: [] } },
-    { store: { getTabById: (tab: number) => (tab === contents.id ? contents : undefined) } },
+    { store: { getTabById: (tab: number) => tabs.get(tab) } },
     (source) => (source === (toolbar as unknown) ? selected : undefined),
   );
   const click = (tabId = contents.id) =>
@@ -63,7 +65,9 @@ void test('the selected personal tab receives temporary access until a cross-ori
   await assert.rejects(click());
   assert.deepEqual(await read(), { id: contents.id });
   selected = contents.id;
-  await click(contents.id + 1);
+  await assert.rejects(click(previous.id));
+  assert.deepEqual(await read(), { id: contents.id });
+  await click();
   contents.emit('did-start-navigation', { isMainFrame: true, url: origin + '/account' });
   contents.emit('did-navigate', {}, origin + '/account');
   assert.deepEqual(await read(), { id: contents.id, url: origin + '/' });

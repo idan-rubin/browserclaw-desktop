@@ -2,6 +2,7 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentBrowserState } from '../shared/api';
 import { AgentGateway } from './agent-gateway';
+import { waitForHandback } from './browser/sign-in-cookies';
 import type { ChromeTransport } from './chrome-transport';
 import type { BridgeRoute } from './codex-bridge';
 import { writePrivateFile } from './private-file';
@@ -10,13 +11,14 @@ export interface AgentChrome {
   readonly transport: ChromeTransport;
   exited: Promise<void>;
   beginPrivateSignIn(): void;
-  finishPrivateSignIn(): Promise<void>;
+  finishPrivateSignIn(signal: AbortSignal): Promise<void>;
   stop(): Promise<void>;
 }
 
 const WAIT_MS = 25_000;
 
 interface Running {
+  closing: AbortController;
   chrome: AgentChrome;
   gateway: AgentGateway;
   control: 'agent' | 'user';
@@ -65,6 +67,7 @@ export class AgentBrowser {
   }
 
   stop(): Promise<void> {
+    this.running?.closing.abort(new DOMException('The agent window closed during handback.', 'AbortError'));
     return this.change(() => this.close());
   }
 
@@ -85,12 +88,16 @@ export class AgentBrowser {
     if (running.control === 'agent') return;
     const endpoint = running.gateway.nextEndpoint();
     writePrivateFile(this.connectionFile, JSON.stringify(endpoint));
-    const transfer = running.chrome.finishPrivateSignIn().catch((error: unknown) => {
-      rmSync(this.connectionFile, { force: true });
-      throw error;
-    });
+    const signal = running.closing.signal;
+    const transfer = running.chrome.finishPrivateSignIn(signal);
     this.handback = this.change(async () => {
-      await transfer;
+      try {
+        await waitForHandback(transfer, signal);
+        signal.throwIfAborted();
+      } catch (error) {
+        rmSync(this.connectionFile, { force: true });
+        throw error;
+      }
       running.gateway.unlock(endpoint);
       running.control = 'agent';
       this.announce();
@@ -146,7 +153,7 @@ export class AgentBrowser {
       await this.stopServices(gateway, chrome);
       throw error;
     }
-    const running: Running = { chrome, gateway, control: 'user' };
+    const running: Running = { chrome, gateway, closing: new AbortController(), control: 'user' };
     this.running = running;
     void chrome.exited.then(() => {
       if (this.running === running) void this.stop().catch(() => undefined);

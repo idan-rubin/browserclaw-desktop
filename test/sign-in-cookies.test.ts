@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { finishCookieHandback, signInCookies } from '../src/main/browser/sign-in-cookies';
+import { finishCookieHandback, signInCookies, waitForHandback } from '../src/main/browser/sign-in-cookies';
+import { eventually } from './eventually';
 
 type Approved = Awaited<ReturnType<typeof signInCookies>>;
 type Cookie = Approved['cookies'][number];
@@ -244,6 +245,53 @@ void test('recovers an interrupted write before a blank handback after restart',
   assert.deepEqual(jar, retained);
   assert.equal(existsSync(file), false);
   assert.equal(opened, 1);
+});
+
+void test('interrupting a write preserves recovery until the native acknowledgement', async (t) => {
+  for (const confirmed of [true, false]) {
+    const file = journal(t);
+    const stop = new AbortController();
+    const agent = inspector([], [signedIn], true);
+    const store = { inspector: agent, flush: () => Promise.resolve() };
+    const send = agent.sendCommand.bind(agent);
+    let finish!: () => void;
+    agent.sendCommand = async (method, params) => {
+      const result = await send(method, params);
+      if (method === 'Network.setCookies')
+        await new Promise<void>((resolve, reject) => {
+          finish = confirmed
+            ? resolve
+            : () => {
+                reject(new Error('Debugger closed.'));
+              };
+        });
+      return result;
+    };
+    const transfer = finishCookieHandback(
+      { ...store, signal: stop.signal },
+      file,
+      { address, approved: approved(signedIn) },
+      () => assert.fail('The old handback cannot open a tab.'),
+    );
+    const stopped = assert.rejects(waitForHandback(transfer, stop.signal), /closed/);
+    await eventually(() => typeof finish === 'function', 'the cookie write is pending');
+    stop.abort(new Error('Window closed.'));
+    await stopped;
+    assert.ok(existsSync(file));
+    const retry = () => finishCookieHandback(store, file, undefined, () => true);
+    await assert.rejects(retry(), /unconfirmed/);
+    agent.sendCommand = send;
+    finish();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (confirmed) {
+      assert.equal(await retry(), true);
+      assert.deepEqual(agent.writes, [installed, expired]);
+      assert.equal(existsSync(file), false);
+    } else {
+      await assert.rejects(retry(), /unconfirmed/);
+      assert.ok(existsSync(file));
+    }
+  }
 });
 
 void test('keeps the marker through agent window creation and cleans up if the window closes', async (t) => {

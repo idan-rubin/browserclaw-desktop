@@ -291,12 +291,11 @@ export function enforceExtensionAccess(
       const click = fields(args[0]);
       if (method === 'browserAction.activate' && click.eventType === 'click' && typeof click.extensionId === 'string') {
         const active = selectedTab(event.sender);
-        if (active === undefined || active < 0) denied();
+        if (active === undefined || active < 0 || click.tabId !== active) denied();
         const target = store.getTabById(active);
         if (target === undefined) denied();
         const grants = permissions.get(click.extensionId);
         if (grants !== undefined) grantActiveTab(grants, target);
-        args[0] = { ...click, tabId: active };
       }
       return invoke(event, undefined, method, ...args);
     }

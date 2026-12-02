@@ -137,6 +137,13 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
           )
             throw new Error('An extension notification was missing its authenticated sender or original contents.');
           if (fixture.permitted) {
+            const toolbar = webContents
+              .getAllWebContents()
+              .find((contents) => contents.getURL() === 'keela://app/renderer/browser/index.html');
+            if (toolbar === undefined) throw new Error('The personal toolbar is missing.');
+            const existingTabs: unknown = await toolbar.executeJavaScript(
+              'keelaWindow.getState().then(state => state.tabs.map(tab => tab.id))',
+            );
             const tab = (await window.webContents.executeJavaScript(
               "chrome.tabs.create({url:'page.html',active:false})",
             )) as { id: number };
@@ -154,6 +161,38 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
                   throw new Error(`Expected the new tab at ${initial}, got ${target.getURL()}.`);
                 await new Promise<void>((resolve) => setTimeout(resolve, 25));
               }
+              const binding = (await toolbar.executeJavaScript(`(async () => {
+                await browserAction.getState('persist:browser');
+                const existing = ${JSON.stringify(existingTabs)};
+                const opened = (await keelaWindow.getState()).tabs.find(tab => !existing.includes(tab.id));
+                if (!opened || !existing.length) throw new Error('The toolbar fixture needs two tabs.');
+                const list = document.getElementById('extensions');
+                const button = () => list.shadowRoot?.getElementById('${extension.id}');
+                keelaWindow.run({type: 'select-tab', id: existing[0]});
+                const deadline = Date.now() + 5000;
+                while ((await keelaWindow.getState()).activeId !== existing[0] || !button() || list.tab === ${String(tab.id)} || button().tab !== list.tab) {
+                  if (Date.now() >= deadline) throw new Error('The initial toolbar tab did not settle.');
+                  await new Promise(resolve => setTimeout(resolve, 25));
+                }
+                const previous = button().tab;
+                return new Promise(resolve => {
+                  const finish = event => {
+                    observer.disconnect();
+                    clearTimeout(timeout);
+                    resolve({previous, event, selected: list.tab, button: button()?.tab});
+                  };
+                  const observer = new MutationObserver(() => {
+                    if (list.getAttribute('tab') === '${String(tab.id)}') finish('switch');
+                  });
+                  const timeout = setTimeout(() => finish('timeout'), 5000);
+                  observer.observe(list, {attributes: true, attributeFilter: ['tab']});
+                  keelaWindow.run({type: 'select-tab', id: opened.id});
+                });
+              })()`)) as { event: string; button?: number };
+              if (binding.event !== 'switch' || binding.button !== tab.id)
+                throw new Error(
+                  `Expected the toolbar button on tab ${String(tab.id)}, got ${JSON.stringify(binding)}.`,
+                );
 
               const editor = fixture.base + '/editor';
               const update = 'chrome.tabs.update(' + String(tab.id) + ',{url:';
@@ -181,10 +220,6 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
             await window.webContents.executeJavaScript(
               `chrome.action.setTitle({tabId:${String(tab.id)},title:'Closed tab'})`,
             );
-            const toolbar = webContents
-              .getAllWebContents()
-              .find((contents) => contents.getURL() === 'keela://app/renderer/browser/index.html');
-            if (toolbar === undefined) throw new Error('The personal toolbar is missing.');
             const state = (await toolbar.executeJavaScript("browserAction.getState('persist:browser')")) as {
               actions: { id: string; tabs: Record<string, unknown> }[];
             };

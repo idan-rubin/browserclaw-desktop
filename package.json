@@ -22,6 +22,7 @@
     "lint": "eslint --max-warnings 0 src test scripts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "pretest": "install-electron",
     "test": "c8 node --enable-source-maps --test dist/tools/test/*.test.js",
     "test:codex": "tsx test/codex-e2e.ts",
     "test:agent": "tsx test/agent-e2e.ts",

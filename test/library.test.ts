@@ -126,7 +126,7 @@ void test('browsing records keep each page and drop the URL credentials, includi
   const privatePage = { url: 'https://example.test/private', title: 'https://example.test/private' };
   const titleOnly = {
     url: 'https://example.test/opened',
-    title: 'Opened https://fixture-user:fixture-secret@example.test/x',
+    title: 'Opened https:/fixture-user:fixture-secret@example.test/x',
   };
   const iconOnly = {
     url: 'https://example.test/icon',
@@ -135,7 +135,7 @@ void test('browsing records keep each page and drop the URL credentials, includi
   };
   const history = [
     safe,
-    { url: titleOnly.url, title: 'Opened https://example.test/x' },
+    { url: titleOnly.url, title: 'Opened https:/example.test/x' },
     { url: iconOnly.url, title: 'Icon' },
   ];
   writeFileSync(
@@ -153,6 +153,13 @@ void test('browsing records keep each page and drop the URL credentials, includi
     url: 'https://example.test/account',
     title: 'https://example.test/account',
   });
+  const live = { ...titleOnly, title: 'Report (HTTP:fixture-user:fixture-secret@example.test)' };
+  const cleaned = { ...live, title: 'Report (HTTP:example.test)' };
+  assert.equal(library.toggleBookmark(live), true);
+  library.visited(live);
+  assert.deepEqual(library.history()[0], cleaned);
+  assert.deepEqual(library.bookmarks().at(-1), cleaned);
+  assert.ok(!readFileSync(file, 'utf8').includes('fixture-secret'));
 });
 
 void test(

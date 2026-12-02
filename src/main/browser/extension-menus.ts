@@ -100,11 +100,11 @@ function matches(pattern: Pattern, address: URL): boolean {
   return wildcard(pattern.path, address.pathname + address.search);
 }
 
-const allowed = (patterns: Pattern[], address: URL | undefined): boolean =>
-  patterns.length === 0 || (address !== undefined && patterns.some((pattern) => matches(pattern, address)));
+const allowed = (patterns: Pattern[], address: URL | null): boolean =>
+  patterns.length === 0 || (address !== null && patterns.some((pattern) => matches(pattern, address)));
 
-function menuAddress(raw: string | undefined): URL | undefined {
-  return raw !== undefined && raw.length <= MAX_ADDRESS && URL.canParse(raw) ? new URL(raw) : undefined;
+function menuAddress(raw: string | undefined): URL | null {
+  return raw !== undefined && raw.length <= MAX_ADDRESS ? URL.parse(raw) : null;
 }
 
 export function prepareMenuItem(registry: MenuRegistry, owner: string, details: Fields): Item {
@@ -174,7 +174,7 @@ export function removeMenuChildren(registry: MenuRegistry, owner: string, parent
 export function protectMenuRendering(instance: unknown): void {
   const adapter = instance as { api: { contextMenus: NativeMenus }; ctx: { store: MenuStore } };
   const sdk = adapter.api.contextMenus;
-  const scoped = (id: string, document: URL | undefined, target: URL | undefined): NativeMenus => {
+  const scoped = (id: string, document: URL | null, target?: URL | null): NativeMenus => {
     const visible = new Map<string, Item>();
     for (const [key, item] of sdk.menus.get(id) ?? []) {
       const rule = item[filters];
@@ -201,7 +201,8 @@ export function protectMenuRendering(instance: unknown): void {
   const build = sdk.buildMenuItemsForParams;
   sdk.buildMenuItemsForParams = (contents, params) => {
     const document = menuAddress(params.frameURL || params.pageURL);
-    const target = menuAddress(params.srcURL || params.linkURL);
+    const targetUrl = params.srcURL || params.linkURL;
+    const target = targetUrl ? menuAddress(targetUrl) : undefined;
     const result: MenuItem[] = [];
     for (const id of sdk.menus.keys()) {
       try {
@@ -216,7 +217,7 @@ export function protectMenuRendering(instance: unknown): void {
   store.buildMenuItems = (id, kind) => {
     try {
       const active = store.getActiveTabOfCurrentWindow();
-      const view = scoped(id, menuAddress(active?.getURL()), undefined);
+      const view = scoped(id, menuAddress(active?.getURL()));
       return view.buildMenuItemsForExtension(id, kind);
     } catch (error) {
       console.warn('keela could not display an extension action menu.', error);

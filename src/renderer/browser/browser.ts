@@ -184,7 +184,12 @@ function seek(forward: boolean, again: boolean): void {
 function renderExtensions(state: WindowState): void {
   extensions.hidden = state.agent || state.activeContentsId < 0;
   if (state.activeContentsId < 0) extensions.removeAttribute('tab');
-  else extensions.setAttribute('tab', String(state.activeContentsId));
+  else {
+    const tab = String(state.activeContentsId);
+    if (extensions.getAttribute('tab') === tab) return;
+    extensions.setAttribute('tab', tab);
+    for (const action of extensions.shadowRoot?.querySelectorAll('button') ?? []) action.setAttribute('tab', tab);
+  }
 }
 
 function render(state: WindowState): void {

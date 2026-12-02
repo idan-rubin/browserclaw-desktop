@@ -68,7 +68,7 @@ function openAgentWindow(shell: BrowserShell): AgentChrome {
     beginPrivateSignIn: () => {
       window.beginPrivateSignIn();
     },
-    finishPrivateSignIn: () => window.finishPrivateSignIn(),
+    finishPrivateSignIn: (signal) => window.finishPrivateSignIn(signal),
     stop: () => window.close(),
   };
   if (process.env.BROWSERCLAW_KEELA_TEST === '1') {
@@ -134,6 +134,7 @@ export function registerAgentBrowser(
       },
       handBack: () => {
         void browser.handBack().catch((error: unknown) => {
+          if (error instanceof Error && error.name === 'AbortError') return;
           dialog.showErrorBox(
             'Could not hand back the browser',
             `${error instanceof Error ? error.message : String(error)}\n\nThe agent is still disconnected.`,

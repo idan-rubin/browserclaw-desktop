@@ -85,7 +85,25 @@ void test('limits inspectable agent documents to web pages and the empty page', 
 void test('browser labels redact parsed userinfo and URL-shaped text while preserving ordinary addresses', () => {
   assert.equal(displayAddress('https://sample:p%40ss@example.test/a?q=1#b'), 'https://example.test/a?q=1#b');
   assert.equal(displayAddress('https://sample@example.test/'), 'https://example.test/');
+  assert.equal(displayAddress('https:/sample:two words@example.test/'), 'https://example.test/');
   assert.equal(displayAddress('https://example.test/u@site?q=x@y'), 'https://example.test/u@site?q=x@y');
   assert.equal(displayAddress('https://user:fixture@'), 'https://');
   assert.equal(redactUrlText('Report (https://sample:fixture@example.test/a)'), 'Report (https://example.test/a)');
+});
+
+void test('redacts browser-accepted userinfo in URL tokens without changing surrounding title text', () => {
+  for (const prefix of ['HTTP:', 'https:/', 'http:\\', 'https:/\\', 'https:////']) {
+    assert.equal(
+      redactUrlText(`Inbox (${prefix}sample:two%20words@team@example.test:8080/a@b?q=x@y) — mail me@example.test`),
+      `Inbox (${prefix}example.test:8080/a@b?q=x@y) — mail me@example.test`,
+    );
+  }
+  assert.equal(
+    redactUrlText('See https://example.test and ask me@example.test about https:/sample@other.test'),
+    'See https://example.test and ask me@example.test about https:/other.test',
+  );
+  assert.equal(
+    redactUrlText('Issue https://one.test,https:/sample@two.test'),
+    'Issue https://one.test,https:/two.test',
+  );
 });

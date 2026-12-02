@@ -130,7 +130,7 @@ interface Agent {
 
 // Starts the stand-in for the script Codex writes. On macOS it runs inside Codex's own sandbox, with the
 // network access that keela's setup notes ask for, to prove that those notes are enough.
-function runAgent(connectionFile: string, cwd: string, codexHome: string, ...step: string[]): Agent {
+function runAgent(connectionFile: string, cwd: string, codexHome: string, ...step: [string, ...string[]]): Agent {
   const script = [process.execPath, agentScript, connectionFile, ...step];
   const [command, ...args] =
     process.platform === 'darwin'
@@ -165,7 +165,7 @@ function runAgent(connectionFile: string, cwd: string, codexHome: string, ...ste
   });
   child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
   const finished = once(child, 'close').then(([code]) => {
-    assert.equal(code, 0, `The agent script failed: ${stderr.trim()}`);
+    assert.equal(code, 0, `Agent step ${step[0]} failed: ${stderr.trim()}`);
   });
   return {
     process: child,
@@ -196,6 +196,51 @@ async function agentToolbar(application: ElectronApplication): Promise<Page> {
     if (toolbar && (await page.locator('#window-hand-back').isVisible())) return page;
   }
   assert.fail('The agent window must offer to hand the browser back.');
+}
+
+async function closeDuringHandback(application: ElectronApplication, controls: Page, data: string): Promise<void> {
+  type Fixture = typeof globalThis & { writing?: number; acknowledge?: () => void };
+  const marker = join(data, 'agent-sign-in-recovery.json');
+  writeFileSync(marker, JSON.stringify(['0'.repeat(64)]), { mode: 0o600 });
+  await application.evaluate(({ session, webContents }) => {
+    const agent = session.fromPartition('persist:agent-browser');
+    const cookies = agent.cookies;
+    const flush = cookies.flushStore.bind(cookies);
+    cookies.flushStore = () => {
+      cookies.flushStore = flush;
+      const staging = webContents.getAllWebContents().find((tab) => tab.session === agent && tab.debugger.isAttached());
+      if (staging === undefined) throw new Error('Missing staging debugger.');
+      const fixture = globalThis as Fixture;
+      fixture.writing = staging.id;
+      return new Promise<void>((resolve) => {
+        fixture.acknowledge = resolve;
+      });
+    };
+  });
+  await controls.locator('#hand-back').click();
+  await eventually(async () => {
+    if (await controls.locator('#agent-error').isVisible())
+      throw new Error(await controls.locator('#agent-error').innerText());
+    return application.evaluate(() => (globalThis as Fixture).writing !== undefined);
+  }, 'the cookie write starts');
+  assert.ok(await controls.locator('#close-agent-browser').isEnabled());
+  await application.evaluate(({ BaseWindow }) => {
+    const window = BaseWindow.getAllWindows().find((candidate) => !candidate.isEnabled());
+    if (window === undefined) throw new Error('Missing agent window during handback.');
+    window.close();
+  });
+  await status(controls, 'The agent browser is closed.');
+  await eventually(
+    () =>
+      application.evaluate(({ webContents }) => {
+        const id = (globalThis as Fixture).writing;
+        return id !== undefined && webContents.fromId(id) === undefined;
+      }),
+    'the staging debugger is disposed',
+  );
+  assert.equal(existsSync(join(data, 'agent-browser.json')), false);
+  assert.ok(existsSync(marker));
+  await application.evaluate(() => (globalThis as Fixture).acknowledge?.());
 }
 
 async function recordErrorBoxes(application: ElectronApplication): Promise<() => Promise<string[][]>> {
@@ -238,8 +283,17 @@ async function signIn(application: ElectronApplication, base: string, password: 
   return tab;
 }
 
-const status = (window: Page, text: string): Promise<void> =>
-  window.locator('#agent-status').filter({ hasText: text }).waitFor();
+async function status(window: Page, text: string): Promise<void> {
+  const note = window.locator('#agent-status');
+  try {
+    await note.filter({ hasText: text }).waitFor();
+  } catch (error) {
+    throw new Error(
+      `Expected ${text} Saw ${await note.innerText()} ${await window.locator('#agent-error').innerText()}`,
+      { cause: error },
+    );
+  }
+}
 
 async function checkLocalDocuments(app: ElectronApplication, dir: string): Promise<void> {
   const documentPath = join(dir, 'local document.html');
@@ -505,6 +559,9 @@ async function main(): Promise<void> {
     assert.equal(existsSync(connectionFile), false);
     await eventually(async () => !(await agentWindowIsOpen(keela)), 'the agent window has closed', 15_000);
 
+    await window.locator('#open-agent-browser').click();
+    await status(window, 'You have control.');
+    await closeDuringHandback(keela, window, keelaData);
     await window.locator('#open-agent-browser').click();
     await status(window, 'You have control.');
     await window.locator('#hand-back').click();

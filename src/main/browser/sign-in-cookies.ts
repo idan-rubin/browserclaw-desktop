@@ -2,6 +2,7 @@ import type { Debugger } from 'electron';
 import { createHash } from 'node:crypto';
 import { closeSync, fsyncSync, openSync, readFileSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { aborted } from 'node:util';
 import { writePrivateFile } from '../private-file';
 
 interface Cookie {
@@ -149,6 +150,31 @@ function clearMarker(file: string): void {
 interface AgentCookieStore {
   inspector: Inspector;
   flush(): Promise<void>;
+  signal?: AbortSignal;
+}
+
+export async function waitForHandback<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  await Promise.race([work, aborted(signal, work)]);
+  signal.throwIfAborted();
+  return work;
+}
+
+const pendingWrites = new Set<string>();
+
+async function setCookies(
+  store: AgentCookieStore,
+  file: string,
+  cookies: ReturnType<typeof parameters>[],
+): Promise<void> {
+  store.signal?.throwIfAborted();
+  pendingWrites.add(file);
+  try {
+    await store.inspector.sendCommand('Network.setCookies', { cookies });
+  } catch (error) {
+    if (store.signal?.aborted !== true) pendingWrites.delete(file);
+    throw error;
+  }
+  pendingWrites.delete(file);
 }
 
 async function recover(store: AgentCookieStore, file: string): Promise<void> {
@@ -175,11 +201,11 @@ async function recover(store: AgentCookieStore, file: string): Promise<void> {
     );
   };
   const installed = await matching();
-  if (installed.length > 0)
-    await store.inspector.sendCommand('Network.setCookies', { cookies: installed.map(expired) });
+  if (installed.length > 0) await setCookies(store, file, installed.map(expired));
   await store.flush();
   if ((await matching()).length > 0)
     throw new Error('The interrupted sign-in could not be removed. Hand back again to retry.');
+  store.signal?.throwIfAborted();
   clearMarker(file);
 }
 
@@ -189,7 +215,10 @@ export async function finishCookieHandback<T>(
   selection: { address: string; approved: ApprovedCookies } | undefined,
   prepareAgentTab: () => T,
 ): Promise<T> {
+  if (pendingWrites.has(file))
+    throw new Error('The previous cookie write is still unconfirmed. Try again or restart keela.');
   await recover(store, file);
+  store.signal?.throwIfAborted();
   if (selection === undefined) return prepareAgentTab();
   const { address, approved } = selection;
   const url = new URL(address);
@@ -200,6 +229,7 @@ export async function finishCookieHandback<T>(
     return ordinary.concat(cookies.filter((cookie) => partitionApplies(cookie, url, approved.topLevelSite)));
   };
   const previous = await current();
+  store.signal?.throwIfAborted();
   const stale = previous.filter(
     (cookie) => !unpartitioned(cookie) || cookie.domain !== url.hostname || !expected.has(identity(cookie)),
   );
@@ -214,13 +244,15 @@ export async function finishCookieHandback<T>(
     syncDirectory(file);
   }
   try {
-    if (cookies.length > 0) await store.inspector.sendCommand('Network.setCookies', { cookies });
+    if (cookies.length > 0) await setCookies(store, file, cookies);
     verifyInstalled(await current(), url.hostname, expected);
     await store.flush();
+    store.signal?.throwIfAborted();
     const tab = prepareAgentTab();
     if (keys.size > 0) clearMarker(file);
     return tab;
   } catch (error) {
+    store.signal?.throwIfAborted();
     if (keys.size > 0) await recover(store, file);
     throw error;
   }

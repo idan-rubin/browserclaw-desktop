@@ -221,6 +221,48 @@ void test('attaches a browser client to every agent tab before answering', async
   ]);
 });
 
+void test('recovers an initial native attach failure before reporting existing tabs ready', async () => {
+  const { transport, replies, ran } = chrome();
+  const agent = await client(transport);
+  let attempts = 0;
+  replies.set('Target.attachToTarget', (params) => {
+    if (params?.targetId === 'TAB1' && ++attempts === 1) throw new Error('Debugger is starting');
+    return { sessionId: 'session-' + String(params?.targetId) };
+  });
+  const enabled = { autoAttach: true, flatten: true };
+  const results = await Promise.all([
+    agent.call('Target.setAutoAttach', enabled),
+    agent.call('Target.setAutoAttach', enabled),
+  ]);
+  assert.deepEqual(
+    results.map((reply) => reply.result),
+    [{}, {}],
+  );
+  assert.deepEqual(attached(agent).sort(), ['session-TAB1', 'session-TAB2']);
+  assert.equal(ran('Target.attachToTarget').length, 3);
+  assert.deepEqual(agent.messages.slice(0, 2), agent.events('Target.attachedToTarget'));
+});
+
+void test('reports persistent native attach failure for an existing tab and preserves other sessions', async () => {
+  const { transport, replies, ran } = chrome();
+  const agent = await client(transport);
+  replies.set('Target.attachToTarget', (params) => {
+    if (params?.targetId === 'TAB2') throw new Error('Debugger unavailable');
+    return { sessionId: 'first' };
+  });
+  const enabled = { autoAttach: true, flatten: true };
+  assert.deepEqual((await agent.call('Target.setAutoAttach', enabled)).error, {
+    code: -32000,
+    message: 'Debugger unavailable',
+  });
+  assert.deepEqual(attached(agent), ['first']);
+  assert.equal(ran('Target.attachToTarget').length, 3);
+  replies.delete('Target.attachToTarget');
+  assert.deepEqual((await agent.call('Target.setAutoAttach', enabled)).result, {});
+  assert.deepEqual(attached(agent), ['first', 'S1']);
+  assert.equal(ran('Target.attachToTarget').length, 4);
+});
+
 void test('lets a client use the frames and workers of its tabs until they detach', async () => {
   const { transport, emit } = chrome();
   const agent = await client(transport);
@@ -1007,7 +1049,10 @@ void test('retries automatic attachment after capacity returns and retains succe
   await agent.call('Target.attachToTarget', { targetId: 'TAB1', flatten: true });
   for (let i = 0; i < 127; i++) emit('Target.attachedToTarget', frameSession('f' + String(i)), 'S1');
   const enabled = { autoAttach: true, flatten: true };
-  await agent.call('Target.setAutoAttach', enabled);
+  assert.deepEqual((await agent.call('Target.setAutoAttach', enabled)).error, {
+    code: -32000,
+    message: 'Too many debugger sessions.',
+  });
   assert.equal(ran('Target.attachToTarget').length, 1);
   for (let i = 0; i < 2; i++) emit('Target.detachedFromTarget', { sessionId: 'f' + String(i) }, 'S1');
   await agent.call('Target.setAutoAttach', enabled);
@@ -1186,15 +1231,17 @@ void test('passes Chrome’s errors on to the client', async () => {
 });
 
 void test('abandons a tab that closes while Chrome attaches', async () => {
-  const { transport, replies, ran } = chrome();
+  const { transport, replies, ran, closeTab } = chrome();
   const agent = await client(transport);
-  replies.set('Target.getTargetInfo', () => {
-    throw new Error('No target with given id found');
+  replies.set('Target.getTargetInfo', (params) => {
+    if (params?.targetId === 'TAB2') closeTab('TAB2');
+    return { targetInfo: page(String(params?.targetId)) };
   });
   assert.deepEqual((await agent.call('Target.setAutoAttach', { autoAttach: true, flatten: true })).result, {});
-  assert.deepEqual(attached(agent), []);
-  assert.equal(ran('Target.detachFromTarget').length, 2);
-  assert.equal((await agent.call('Runtime.enable', {}, 'S1')).error !== undefined, true);
+  assert.deepEqual(attached(agent), ['S1']);
+  assert.equal(ran('Target.attachToTarget').length, 2);
+  assert.equal(ran('Target.detachFromTarget').length, 1);
+  assert.equal((await agent.call('Runtime.enable', {}, 'S2')).error !== undefined, true);
 
   replies.set('Target.attachToTarget', () => ({}));
   assert.deepEqual((await agent.call('Target.attachToTarget', { targetId: 'TAB1', flatten: true })).error, {

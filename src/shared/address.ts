@@ -30,7 +30,11 @@ function parsed(candidate: string): string | undefined {
 }
 
 export function redactUrlText(text: string): string {
-  return text.replace(/(:[/\\]{2})[^/\\?#\s]*@/g, '$1');
+  if (!text.includes('@')) return text;
+  return text.replace(
+    /((?<=\bhttps?:)[/\\]*|(?<=:)[/\\]{2})([^/\\?#\s]+)/gi,
+    (_match: string, slashes: string, authority: string) => slashes + authority.slice(authority.lastIndexOf('@') + 1),
+  );
 }
 
 export function displayAddress(address: string): string {

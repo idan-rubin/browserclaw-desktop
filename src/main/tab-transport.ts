@@ -50,7 +50,7 @@ interface BrowserSession {
   pausesNewTabs: boolean;
   pausesDocuments: boolean;
   discover: boolean;
-  attaching: Map<string, Promise<string | undefined>>;
+  attaching: Map<string, Promise<string>>;
 }
 
 interface Popup {
@@ -619,6 +619,7 @@ export class TabTransport implements ChromeTransport {
         throw unknownSession();
       const targetInfo = await this.targetInfo(targetId);
       if (!this.tabSessions.has(sessionId)) throw unknownSession();
+      this.allowed(targetId);
       const popup = this.popups.get(targetId);
       const waits = autoAttachments !== undefined && browser.pausesNewTabs && popup?.announcing === true;
       if (waits) popup.waiting.add(sessionId);
@@ -634,16 +635,32 @@ export class TabTransport implements ChromeTransport {
     }
   }
 
-  private autoAttach(browser: BrowserSession, targetId: string): Promise<string | undefined> {
+  private autoAttach(browser: BrowserSession, targetId: string): Promise<string> {
     const attachments = browser.attaching;
     const current = attachments.get(targetId);
     if (current !== undefined) return current;
-    const pending = this.attach(browser.client, targetId, browser, attachments).catch(() => {
+    const pending = this.attach(browser.client, targetId, browser, attachments).catch((error: unknown) => {
       if (attachments.get(targetId) === pending) attachments.delete(targetId);
-      return undefined;
+      throw error;
     });
     attachments.set(targetId, pending);
     return pending;
+  }
+
+  private async attachExisting(browser: BrowserSession, targetId: string, retry = true): Promise<void> {
+    const attachments = browser.attaching;
+    try {
+      await this.autoAttach(browser, targetId);
+    } catch (error) {
+      if (
+        browser.attaching !== attachments ||
+        !this.clients.has(browser.client) ||
+        !this.tabs.list().includes(targetId)
+      )
+        return;
+      if (!retry || error instanceof ProtocolError) throw error;
+      await this.attachExisting(browser, targetId, false);
+    }
   }
 
   private sessions(): BrowserSession[] {
@@ -659,7 +676,7 @@ export class TabTransport implements ChromeTransport {
           if (targetInfo !== undefined) this.emit(browser, 'Target.targetCreated', { targetInfo });
         }
         if (browser.autoAttach) {
-          const session = await this.autoAttach(browser, targetId);
+          const session = await this.autoAttach(browser, targetId).catch(() => undefined);
           if (session === undefined && browser.pausesNewTabs && this.popups.has(targetId)) this.tabs.close(targetId);
         }
       });
@@ -1055,7 +1072,7 @@ export class TabTransport implements ChromeTransport {
         browser.autoAttach = params.autoAttach === true;
         browser.pausesNewTabs = browser.autoAttach && params.waitForDebuggerOnStart === true;
         if (browser.autoAttach) {
-          await Promise.all(this.tabs.list().map((targetId) => this.autoAttach(browser, targetId)));
+          await Promise.all(this.tabs.list().map((targetId) => this.attachExisting(browser, targetId)));
         } else {
           this.release(browser, false);
         }
