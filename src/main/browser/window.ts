@@ -15,7 +15,7 @@ import { restorable } from '../session-store';
 import type { SavedWindow } from '../session-store';
 import { shareable } from '../shared-page';
 import { isOwnPage, ownPage } from './own-pages';
-import { pageIcon } from './favicon';
+import { IconRequests, pageIcon } from './favicon';
 
 const PRELOADS = join(__dirname, '..', '..', 'preload');
 const TOOLBAR_PAGE = 'renderer/browser/index.html';
@@ -722,32 +722,18 @@ export class KeelaWindow {
 
   private watch(tab: Tab): void {
     const contents = tab.view.webContents;
-    let iconRequest: AbortController | undefined;
-    let laterIcons: string[] | undefined;
     const update = (): void => {
       this.changed();
     };
-    const requestIcon = (icons: string[]): void => {
-      const request = new AbortController();
-      iconRequest = request;
+    const icons = new IconRequests(async (candidates, signal) => {
       const page = contents.getURL();
-      void pageIcon(contents.session, page, icons, request.signal)
-        .then((icon) => {
-          if (request.signal.aborted || contents.isDestroyed() || page !== contents.getURL()) return;
-          tab.favicon = icon;
-          tab.faviconSite = site(page);
-          this.remember(tab);
-          update();
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          if (iconRequest !== request) return;
-          iconRequest = undefined;
-          const next = laterIcons;
-          laterIcons = undefined;
-          if (next !== undefined && !contents.isDestroyed()) requestIcon(next);
-        });
-    };
+      const icon = await pageIcon(contents.session, page, candidates, signal);
+      if (signal.aborted || contents.isDestroyed() || page !== contents.getURL()) return;
+      tab.favicon = icon;
+      tab.faviconSite = site(page);
+      this.remember(tab);
+      update();
+    });
     contents.on('did-start-navigation', (event) => {
       if (!event.isMainFrame || event.isSameDocument || event.url.startsWith(ERROR_URL)) return;
       const requested = tab.pending ?? event.url;
@@ -762,9 +748,7 @@ export class KeelaWindow {
       update();
     });
     contents.on('did-navigate', (_event, url) => {
-      iconRequest?.abort();
-      iconRequest = undefined;
-      laterIcons = undefined;
+      icons.cancel();
       tab.pending = undefined;
       tab.asleep = undefined;
       if (site(url) !== tab.faviconSite) tab.favicon = undefined;
@@ -776,14 +760,11 @@ export class KeelaWindow {
       this.finding = { current: result.activeMatchOrdinal, total: result.matches };
       this.changed();
     });
-    contents.on('page-favicon-updated', (_event, icons) => {
-      if (icons.length === 0) return;
-      // One request at a time. A page that changes its icon again gets the newest one once this request ends.
-      if (iconRequest === undefined) requestIcon(icons);
-      else laterIcons = icons;
+    contents.on('page-favicon-updated', (_event, announced) => {
+      icons.announce(announced);
     });
     contents.once('destroyed', () => {
-      iconRequest?.abort();
+      icons.cancel();
       this.closeTab(tab);
     });
     if (tab.kind !== 'web') return;

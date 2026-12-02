@@ -190,6 +190,36 @@ function agentWindowIsOpen(application: ElectronApplication): Promise<boolean> {
   return application.evaluate(() => (globalThis as MainWithTestChrome).__keelaTestAgentChrome !== undefined);
 }
 
+async function showsError(page: Page, expected: string): Promise<void> {
+  const error = page.locator('#agent-error');
+  try {
+    await error.filter({ hasText: expected }).waitFor({ timeout: 15_000 });
+  } catch {
+    assert.fail(`The agents page should say "${expected}". It says "${(await error.textContent()) ?? ''}".`);
+  }
+}
+
+async function agentToolbar(application: ElectronApplication): Promise<Page> {
+  for (const page of application.windows()) {
+    const toolbar = page.url().split('?')[0]?.endsWith('/renderer/browser/index.html') === true;
+    if (toolbar && (await page.locator('#window-hand-back').isVisible())) return page;
+  }
+  assert.fail('The agent window must offer to hand the browser back.');
+}
+
+// A native error box cannot be read from a test. This keeps what keela would have shown.
+async function recordErrorBoxes(application: ElectronApplication): Promise<() => Promise<string[][]>> {
+  await application.evaluate(({ dialog }) => {
+    const shown: string[][] = [];
+    (globalThis as unknown as { __keelaTestErrors: string[][] }).__keelaTestErrors = shown;
+    dialog.showErrorBox = (title, content) => {
+      shown.push([title, content]);
+    };
+  });
+  return () =>
+    application.evaluate(() => (globalThis as unknown as { __keelaTestErrors: string[][] }).__keelaTestErrors);
+}
+
 async function signIn(application: ElectronApplication, base: string, password: string): Promise<Page> {
   const signInTab = await application.evaluate(async ({ session, webContents }, address) => {
     const privateSession = session.fromPartition('agent-private-sign-in');
@@ -369,11 +399,37 @@ async function main(): Promise<void> {
     let handedBack: Promise<void> | undefined;
     const waited = await codex('wait_for_control', 'Wait until the agent browser is yours again.', async () => {
       const tab = await signIn(keela, base, site.password);
+      const stopped = createServer();
+      const unreachable = await listen(stopped);
+      await close(stopped);
+      await tab.goto(unreachable).catch(() => undefined);
+      // Chromium answers the navigation before it reports the failed load.
+      await eventually(
+        () =>
+          keela.evaluate(({ session, webContents }) => {
+            const signing = session.fromPartition('agent-private-sign-in');
+            return webContents.getAllWebContents().some((page) => page.session === signing && !page.isLoading());
+          }),
+        'the failed load has finished',
+      );
+      await window.locator('#hand-back').click();
+      await showsError(window, 'The selected page did not load.');
+      await tab.goto(base + '/account');
       const navigating = tab.goto(base + '/pending-navigation');
       try {
         await site.pendingNavigation;
         await window.locator('#hand-back').click();
         await window.locator('#agent-error').filter({ hasText: 'finish navigating' }).waitFor();
+        const errorBoxes = await recordErrorBoxes(keela);
+        await (await agentToolbar(keela)).locator('#window-hand-back').click();
+        await eventually(async () => (await errorBoxes()).length > 0, 'keela says why it kept control');
+        assert.deepEqual(await errorBoxes(), [
+          [
+            'Could not hand back the browser',
+            'Wait for the selected sign-in page to finish navigating, then hand it back again.\n\n' +
+              'The agent is still disconnected.',
+          ],
+        ]);
         assert.equal(
           await keela.evaluate(
             async ({ session }) =>

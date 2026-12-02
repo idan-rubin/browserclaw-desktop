@@ -31,12 +31,18 @@ export function close(server: Server): Promise<void> {
 }
 
 // Launches keela from source, or the packaged app named by BROWSERCLAW_KEELA_EXECUTABLE.
-export function launchKeela(userData: string, env: Record<string, string> = {}): Promise<ElectronApplication> {
+// A preload script runs in the main process before keela starts.
+export function launchKeela(
+  userData: string,
+  env: Record<string, string> = {},
+  preload?: string,
+): Promise<ElectronApplication> {
   const packaged = process.env.BROWSERCLAW_KEELA_EXECUTABLE ?? '';
   return electron.launch({
     ...(packaged !== '' ? { executablePath: packaged } : {}),
     cwd: root,
     args: [
+      ...(preload === undefined ? [] : ['-r', preload]),
       ...(packaged !== '' ? [] : [root]),
       ...(process.platform === 'linux' ? ['--no-sandbox', '--password-store=basic'] : []),
     ],

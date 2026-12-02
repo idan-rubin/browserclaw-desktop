@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { crc32, deflateSync } from 'node:zlib';
 import type { ElectronApplication, Page } from 'playwright-core';
 import type { KeelaApi } from '../src/shared/api';
 import { callKeelaTool } from './codex-model';
 import { checkExtensionPermissions } from './extension-policy-e2e';
+import { checkDamagedExtensionStartup } from './extension-startup-e2e';
 import {
   close,
   codexCli,
@@ -35,6 +37,52 @@ const editorHtml = `<!doctype html><title>My editor</title><label>Draft <textare
   });
 </script>`;
 
+// A one-pixel PNG, so the toolbar can draw the icon it stored.
+function pixel(red: number): Buffer {
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, sum]);
+  };
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0])),
+    chunk('IDAT', deflateSync(Buffer.from([0, red, 0, 0, 255]))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+// Push notifications are checked in a service worker, where Chromium names no page.
+const WORKER = `self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('message', (event) => event.ports[0].postMessage(Notification.permission));`;
+
+const notificationAccess = (page: Page): Promise<string> =>
+  page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.register('/notification-check/worker.js', {
+      scope: '/notification-check/',
+    });
+    const worker = registration.active ?? registration.waiting ?? registration.installing;
+    if (worker === null) throw new Error('The notification worker did not start.');
+    if (worker.state !== 'activated') {
+      await new Promise<void>((resolve) => {
+        worker.addEventListener('statechange', () => {
+          if (worker.state === 'activated') resolve();
+        });
+      });
+    }
+    const channel = new MessageChannel();
+    const answer = new Promise<string>((resolve) => {
+      channel.port1.onmessage = (event) => {
+        resolve(String(event.data));
+      };
+    });
+    worker.postMessage('check', [channel.port2]);
+    return answer;
+  });
+
 function fixture(redirectDestination: string) {
   const cookie = `fixture_session=${randomBytes(20).toString('hex')}`;
   const reportText = `Approved report ${randomBytes(12).toString('hex')}`;
@@ -49,8 +97,16 @@ function fixture(redirectDestination: string) {
   const release = once(events, 'release');
   const navigationStarted = once(events, 'navigation-started');
   const finishNavigation = once(events, 'finish-navigation');
+  const icons = [pixel(200), pixel(40)] as const;
   const server = createServer((req, res) => {
-    if (req.url === '/login') {
+    if (req.url === '/notification-check/worker.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript' }).end(WORKER);
+    } else if (req.url === '/icons') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><title>Icons</title><link rel="icon" href="/icon-one.png">');
+    } else if (req.url === '/icon-one.png' || req.url === '/icon-two.png') {
+      res.writeHead(200, { 'content-type': 'image/png' }).end(icons[req.url === '/icon-one.png' ? 0 : 1]);
+    } else if (req.url === '/login') {
       res.writeHead(303, { 'set-cookie': `${cookie}; Path=/; HttpOnly; SameSite=Strict`, location: '/editor' }).end();
     } else if (req.url === '/waiting') {
       events.emit('navigation-started');
@@ -89,6 +145,7 @@ requestAnimationFrame(() => setTimeout(() => { document.querySelector('main').te
   });
   return {
     server,
+    icons,
     reportText,
     maskedText,
     blurredText,
@@ -157,6 +214,9 @@ async function main(): Promise<void> {
   const site = fixture((await listen(destination)) + '/final-report');
   const base = await listen(site.server);
   assert.equal((await fetch(base + '/report', { redirect: 'manual' })).status, 303);
+  await checkDamagedExtensionStartup();
+  // The person allowed this site to notify them in an earlier session.
+  writeFileSync(join(keelaData, 'permissions.json'), JSON.stringify({ [base]: { notifications: true } }));
   let app: ElectronApplication | undefined;
   try {
     app = await launchKeela(keelaData);
@@ -164,6 +224,11 @@ async function main(): Promise<void> {
     await bar.locator('#address').fill(base + '/login');
     await bar.locator('#address').press('Enter');
     const editor = await pageAt(app, '/editor');
+    assert.equal(
+      await notificationAccess(editor),
+      'granted',
+      'A site’s service worker keeps the notification access saved for it.',
+    );
     assert.equal(editor.url(), base + '/editor');
     const address = bar.locator('#address');
     await address.fill('unsubmitted address');
@@ -208,8 +273,14 @@ async function main(): Promise<void> {
       delete document.body.dataset.interrupted;
     });
     await checkFocus(editor, 'draft | suffix');
+    assert.equal(
+      await notificationAccess(editor),
+      'denied',
+      'A check that names no page is refused for a site while keela reads it in the background.',
+    );
     site.release();
     await verifyClosedReport(app, report, original);
+    assert.equal(await notificationAccess(editor), 'granted', 'The saved access returns once the read has ended.');
     await editor.keyboard.insertText('kept typing');
     await checkFocus(editor, 'draft kept typing| suffix');
     await bar.locator('#open-agents').click();
@@ -281,6 +352,25 @@ async function main(): Promise<void> {
     );
     assert.equal(site.otherReportVisits(), 0, 'A page-initiated top-level navigation cannot request another query.');
     await checkExtensionPermissions(app, temp, base);
+    await bar.locator('#new-tab').click();
+    await address.fill(base + '/icons');
+    await address.press('Enter');
+    const icons = await pageAt(app, '/icons');
+    const tabShows = (icon: Buffer, why: string): Promise<unknown> =>
+      bar
+        .waitForFunction(
+          (stored) =>
+            document.querySelector<HTMLImageElement>('.tab[aria-selected="true"] img.favicon')?.src === stored,
+          'data:image/png;base64,' + icon.toString('base64'),
+        )
+        .catch(() => assert.fail(why));
+    await tabShows(site.icons[0], 'A tab must show its page icon.');
+    await icons.evaluate(() => {
+      const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+      if (link !== null) link.href = '/icon-two.png';
+    });
+    await tabShows(site.icons[1], 'A tab must show the icon its page changed to.');
+    await bar.locator('.tab[aria-selected="true"] .close').click();
     await bar.locator('#new-tab').click();
     const failedAddress = base.replace('http:', 'https:') + '/requires-tls';
     await address.fill(failedAddress);

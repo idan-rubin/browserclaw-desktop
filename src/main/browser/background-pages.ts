@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { BaseWindow, WebContentsView } from 'electron';
 import type { WebContents } from 'electron';
+import { hiddenReaderOpened } from '../hidden-readers';
 import { CHANGED_PAGE } from '../shared-page';
 import type { PageHost, PageLink } from '../shared-page';
 import { PARTITION } from './window';
@@ -23,15 +24,9 @@ const READER_COMMANDS = new Set([
 ]);
 
 const background = new WeakSet<WebContents>();
-const reading = new Map<string, number>();
 
 export const canRequestSystemAccess = (contents: WebContents | null): boolean =>
   contents !== null && !background.has(contents);
-
-// Chromium names no page when it checks notifications or a cross-origin frame,
-// so a hidden reader open on the same site could be the one asking.
-export const hiddenReaderOn = (...addresses: (string | undefined)[]): boolean =>
-  addresses.some((address) => reading.has(URL.parse(address ?? '')?.origin ?? ''));
 
 interface Command {
   id: number;
@@ -119,13 +114,7 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
     view.setBounds(VIEWPORT);
     const contents = view.webContents;
     background.add(contents);
-    const site = URL.parse(this.address)?.origin ?? '';
-    reading.set(site, (reading.get(site) ?? 0) + 1);
-    contents.once('destroyed', () => {
-      const others = (reading.get(site) ?? 1) - 1;
-      if (others > 0) reading.set(site, others);
-      else reading.delete(site);
-    });
+    contents.once('destroyed', hiddenReaderOpened(this.address));
     const guard = (event: { isMainFrame: boolean; url: string; preventDefault(): void }): void => {
       if (event.isMainFrame && event.url !== this.address) {
         this.blocked = true;

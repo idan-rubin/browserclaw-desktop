@@ -4,12 +4,14 @@ import { basename, join } from 'node:path';
 import { isAgentAddress } from '../../shared/address';
 import { waitForPopupGuard } from '../popup-guard';
 import type { AgentBrowserState, WindowCommand } from '../../shared/api';
+import { hiddenReaderOn } from '../hidden-readers';
 import type { Library } from '../library';
 import { permissionOrigin, question, requested } from '../permissions';
 import type { Device, Permissions } from '../permissions';
 import type { Frame, SavedWindow, SessionStore } from '../session-store';
 import { handle, listen, trust } from '../trusted-ipc';
-import { canRequestSystemAccess, hiddenReaderOn } from './background-pages';
+import { startedWithin } from '../unstarted-extensions';
+import { canRequestSystemAccess } from './background-pages';
 import { Extensions } from './extensions';
 import { serveOwnPages } from './own-pages';
 import { AGENT_PARTITION, KeelaWindow, PARTITION, SIGN_IN_PARTITION } from './window';
@@ -195,20 +197,9 @@ export class BrowserShell {
 
   // Resolves with the installed extensions that are not running, so the person decides whether to browse without them.
   async start(): Promise<string[]> {
-    let timeout: NodeJS.Timeout | undefined;
-    const slow = new Promise<string[]>((resolve) => {
-      timeout = setTimeout(() => {
-        resolve(['An installed extension has not finished starting after one minute.']);
-      }, 60_000);
-    });
-    const starting = this.extensions.start();
-    try {
-      const unstarted = await Promise.race([starting, slow]);
-      this.readyForWindows = true;
-      return unstarted;
-    } finally {
-      clearTimeout(timeout);
-    }
+    const unstarted = await startedWithin(this.extensions.start(), 60_000);
+    this.readyForWindows = true;
+    return unstarted;
   }
 
   restore(): boolean {

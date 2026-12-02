@@ -45,3 +45,38 @@ export async function pageIcon(
   if (bytes) return `data:${type};base64,${Buffer.concat(chunks).toString('base64')}`;
   return undefined;
 }
+
+// Fetches a page's icon one request at a time. Icons announced during a request are fetched once it ends,
+// so a page that changes its icon, or whose first request failed, still ends up with the newest one.
+export class IconRequests {
+  private current: AbortController | undefined;
+  private later: string[] | undefined;
+
+  constructor(private readonly request: (icons: string[], signal: AbortSignal) => Promise<void>) {}
+
+  announce(icons: string[]): void {
+    if (icons.length === 0) return;
+    if (this.current !== undefined) {
+      this.later = icons;
+      return;
+    }
+    const current = new AbortController();
+    this.current = current;
+    void this.request(icons, current.signal)
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.current !== current) return;
+        this.current = undefined;
+        const later = this.later;
+        this.later = undefined;
+        if (later !== undefined) this.announce(later);
+      });
+  }
+
+  // The page navigated away or closed.
+  cancel(): void {
+    this.current?.abort();
+    this.current = undefined;
+    this.later = undefined;
+  }
+}
