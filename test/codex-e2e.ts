@@ -30,6 +30,7 @@ declare global {
 }
 
 const editorHtml = `<!doctype html><title>My editor</title><label>Draft <textarea id="draft"></textarea></label>
+<button onclick="document.documentElement.requestFullscreen()">Full screen</button>
 <script>
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) document.body.dataset.interrupted = 'hidden';
@@ -227,6 +228,29 @@ async function main(): Promise<void> {
     );
     assert.equal(editor.url(), base + '/editor');
     const address = bar.locator('#address');
+    await editor.getByRole('button', { name: 'Full screen' }).click();
+    await editor.waitForFunction(() => document.fullscreenElement !== null, undefined, { timeout: 5000 });
+    if (process.platform === 'darwin')
+      await bar.locator('body.fullscreen').waitFor({ state: 'attached', timeout: 5000 });
+    const addressBounds = await address.boundingBox();
+    assert.ok(addressBounds);
+    const pageTop = await app.evaluate(
+      ({ BaseWindow, WebContentsView }, urls) => {
+        const views = BaseWindow.getAllWindows()
+          .flatMap((window) => window.contentView.children)
+          .filter((view): view is Electron.WebContentsView => view instanceof WebContentsView);
+        const toolbar = views.find((view) => view.webContents.getURL() === urls.toolbar);
+        if (toolbar?.getVisible() !== true) return undefined;
+        return views.find((view) => view.webContents.getURL() === urls.page)?.getBounds().y;
+      },
+      { toolbar: bar.url(), page: editor.url() },
+    );
+    assert.ok(pageTop !== undefined && pageTop >= addressBounds.y + addressBounds.height);
+    assert.equal(await address.inputValue(), editor.url());
+    await editor.evaluate(() => {
+      void document.exitFullscreen();
+    });
+    await editor.waitForFunction(() => document.fullscreenElement === null, undefined, { timeout: 5000 });
     await address.fill('unsubmitted address');
     await address.blur();
     assert.equal(await address.inputValue(), editor.url(), 'An abandoned edit must restore the committed address.');

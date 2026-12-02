@@ -85,7 +85,6 @@ export class BrowserclawWindow {
   private privateSignIn = false;
   private sequence = 0;
   private shows = 0;
-  private pageFullscreen = false;
   private announcing = false;
   private gone = false;
   private toolbarReady = false;
@@ -793,14 +792,6 @@ export class BrowserclawWindow {
     contents.on('context-menu', (_event, params) => {
       this.contextMenu(tab, params);
     });
-    contents.on('enter-html-full-screen', () => {
-      this.pageFullscreen = !this.agent;
-      this.layout();
-    });
-    contents.on('leave-html-full-screen', () => {
-      this.pageFullscreen = false;
-      this.layout();
-    });
   }
 
   private opening(opener: Tab, details: HandlerDetails): WindowOpenHandlerResponse {
@@ -916,10 +907,9 @@ export class BrowserclawWindow {
   private layout(): void {
     if (this.gone) return;
     const { width, height } = this.window.getContentBounds();
-    const frame = this.pageFullscreen ? NO_FRAME : this.frame();
+    const frame = this.frame();
     const find = this.finding === undefined ? 0 : FIND_HEIGHT;
-    const top = this.pageFullscreen ? 0 : frame.width + TOOLBAR_HEIGHT + find;
-    this.toolbar.setVisible(!this.pageFullscreen);
+    const top = frame.width + TOOLBAR_HEIGHT + find;
     this.toolbar.setBounds({ x: 0, y: 0, width, height });
     const page = this.active?.view;
     page?.setBorderRadius(frame.radius);
