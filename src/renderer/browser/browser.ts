@@ -50,6 +50,8 @@ const DRAG_THRESHOLD = 6;
 const drawn = new Map<number, HTMLElement>();
 let shown: WindowState | undefined;
 let editing = false;
+// What the person had typed when the address field lost focus, and the page it was typed over.
+let draft: { text: string; over: string } | undefined;
 let dragging = false;
 
 function drag(item: HTMLElement, id: number, origin: number): void {
@@ -195,6 +197,7 @@ function render(state: WindowState): void {
   document.body.classList.toggle('loading', state.loading);
   renderTabs(state);
   renderExtensions(state);
+  if (switched) draft = undefined;
   if (switched || !editing) {
     editing = false;
     address.value = state.address;
@@ -244,11 +247,20 @@ address.addEventListener('input', () => {
   document.body.classList.remove('secure');
 });
 address.addEventListener('focus', () => {
+  if (draft?.over === (shown?.address ?? '')) {
+    editing = true;
+    address.value = draft.text;
+    document.body.classList.remove('secure');
+  }
+  draft = undefined;
   address.select();
 });
+// Out of focus the field only ever names the page on screen. Unfinished typing returns with the focus.
 address.addEventListener('blur', () => {
+  const over = shown?.address ?? '';
+  if (editing && address.value !== over) draft = { text: address.value, over };
   editing = false;
-  address.value = shown?.address ?? '';
+  address.value = over;
   document.body.classList.toggle('secure', shown?.secure === true);
 });
 address.addEventListener('keydown', (event) => {

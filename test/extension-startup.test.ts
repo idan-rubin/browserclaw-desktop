@@ -9,7 +9,7 @@ import type { Session } from 'electron';
 import { ExtensionPackages } from '../src/main/browser/extension-packages';
 import { ExtensionUpdates } from '../src/main/browser/extension-updates';
 
-void test('startup awaits the latest installed extension and its worker, and surfaces load failures', async () => {
+void test('startup awaits the latest installed extension and its worker, and reports a damaged installation', async () => {
   const root = await mkdtemp(join(tmpdir(), 'keela-extension-startup-'));
   const packages = new ExtensionPackages(root);
   const key = Buffer.from('test installation identity');
@@ -75,12 +75,73 @@ void test('startup awaits the latest installed extension and its worker, and sur
     await new ExtensionPackages(root).loadInstalled(session);
     assert.deepEqual(sources, [join(location, '1.10_0'), join(location, '1.10_0')]);
     assert.deepEqual((await readdir(location)).sort(), ['1.10_0', '1.2_0']);
-    await writeFile(join(location, '1.10_0', 'manifest.json'), '{}');
-    await assert.rejects(packages.loadInstalled(session), /could not be read/);
+    // A damaged installation is reported and skipped. Its older version does not start in its place.
+    for (const damage of ['{}', '{']) {
+      await writeFile(join(location, '1.10_0', 'manifest.json'), damage);
+      assert.deepEqual(await packages.loadInstalled(session), [`${id}: Its saved manifest could not be read.`]);
+    }
+    assert.equal(sources.length, 2);
     await writeFile(join(location, '1.10_0', 'manifest.json'), JSON.stringify({ ...manifest, version: '1.10' }));
     await packages.activate(session, id, await stageUpdate());
     await new ExtensionPackages(root).loadInstalled(session);
     assert.deepEqual(sources.slice(2), [updated, updated]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+void test('an extension that cannot start is named and does not keep the others from starting', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'keela-extension-skip-'));
+  const packages = new ExtensionPackages(root);
+  const identity = (seed: string): { id: string; key: string } => {
+    const key = Buffer.from(seed);
+    const id = createHash('sha256')
+      .update(key)
+      .digest('hex')
+      .slice(0, 32)
+      .replace(/[a-f0-9]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
+    return { id, key: key.toString('base64') };
+  };
+  const [broken, working, legacy] = [identity('broken'), identity('working'), identity('legacy')];
+  const started: string[] = [];
+  const extensions = new EventEmitter();
+  const session = {
+    extensions: Object.assign(extensions, {
+      getExtension: () => null,
+      loadExtension: (path: string) => {
+        if (path.includes(broken.id)) return Promise.reject(new Error('Fixture load error.'));
+        const id = path.includes(working.id) ? working.id : legacy.id;
+        started.push(id);
+        queueMicrotask(() => {
+          extensions.emit('extension-ready', {}, { id });
+        });
+        return Promise.resolve({ id, manifest: {} });
+      },
+    }),
+  } as unknown as Session;
+  const install = async (folder: string, manifest: object): Promise<void> => {
+    await mkdir(join(packages.installed, folder), { recursive: true });
+    await writeFile(join(packages.installed, folder, 'manifest.json'), JSON.stringify(manifest));
+  };
+  try {
+    await install(join(broken.id, '1_0'), { key: broken.key, version: '1', name: 'Ad Shield' });
+    await install(join(working.id, '1_0'), { key: working.key, version: '1', name: 'Reader' });
+    // The current installation of this extension is damaged, and an older copy remains from before.
+    await install(join(legacy.id, '2_0'), { key: working.key, version: '2' });
+    await install(join('older', '1'), { key: legacy.key, version: '1' });
+    await writeFile(join(packages.installed, 'a'.repeat(32)), 'not a folder');
+    await mkdir(join(packages.installed, 'b'.repeat(32)));
+    await writeFile(join(packages.installed, 'b'.repeat(32), 'notes.txt'), '');
+    await mkdir(join(packages.installed, 'c'.repeat(32), '1_0'), { recursive: true });
+
+    assert.deepEqual((await packages.loadInstalled(session)).sort(), [
+      'Ad Shield: Fixture load error.',
+      `${'a'.repeat(32)}: Its installed folder is missing.`,
+      `${'b'.repeat(32)}: Its installed folder has no manifest.`,
+      `${'c'.repeat(32)}: Its saved manifest could not be read.`,
+      `${legacy.id}: Its saved manifest belongs to a different extension.`,
+    ]);
+    assert.deepEqual(started, [working.id]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

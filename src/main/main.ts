@@ -68,7 +68,29 @@ if (!app.requestSingleInstanceLock()) {
       app.isPackaged || (await localFilesAreIsolated(process.execPath).catch(() => false)),
     );
     try {
-      await browser.start();
+      const unstarted = await browser.start();
+      if (unstarted.length > 0) {
+        const one = unstarted.length === 1;
+        const { response } = await dialog.showMessageBox({
+          type: 'warning',
+          message: one ? 'An installed extension could not start.' : 'Some installed extensions could not start.',
+          detail: `${unstarted.join('\n')}\n\nkeela can open without ${one ? 'it' : 'them'}. Pages will load without ${one ? 'its' : 'their'} protection and features.`,
+          buttons: [
+            one ? 'Open Without It' : 'Open Without Them',
+            'Restart',
+            'Show Extensions Folder and Quit',
+            'Quit',
+          ],
+          defaultId: 0,
+          cancelId: 3,
+        });
+        if (response !== 0) {
+          if (response === 1) app.relaunch();
+          if (response === 2) desktop.showItemInFolder(join(userData, 'Extensions'));
+          app.quit();
+          return;
+        }
+      }
     } catch (error) {
       const { response } = await dialog.showMessageBox({
         type: 'error',

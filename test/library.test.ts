@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { Library } from '../src/main/library';
+import { SessionStore } from '../src/main/session-store';
+import { MAX_ICON_BYTES } from '../src/shared/favicon';
 
 function folder(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'keela-library-'));
@@ -66,8 +68,25 @@ void test('ignores pages it cannot record', (t) => {
   assert.deepEqual(library.history(), []);
   assert.deepEqual(library.bookmarks(), []);
 
-  library.visited({ url: 'https://a.example/', title: 'A', favicon: 'data:image/png;base64,' + 'a'.repeat(2048) });
+  const oversized = 'data:image/png;base64,' + Buffer.alloc(MAX_ICON_BYTES + 64).toString('base64');
+  library.visited({ url: 'https://a.example/', title: 'A', favicon: oversized });
   assert.deepEqual(library.history(), [{ url: 'https://a.example/', title: 'A' }]);
+});
+
+void test('keeps a full-size page icon on visits, bookmarks and restored tabs', (t) => {
+  const dir = folder(t);
+  const favicon = 'data:image/x-icon;base64,' + Buffer.alloc(MAX_ICON_BYTES, 7).toString('base64');
+  const page = { url: 'https://a.example/', title: 'A', favicon };
+  const library = new Library(join(dir, 'library.json'));
+  library.visited(page);
+  library.toggleBookmark(page);
+  const reopened = new Library(join(dir, 'library.json'));
+  assert.deepEqual(reopened.history(), [page]);
+  assert.deepEqual(reopened.bookmarks(), [page]);
+
+  const session = new SessionStore(join(dir, 'session.json'));
+  session.save([{ tabs: [page], active: 0 }]);
+  assert.deepEqual(session.load(), [{ tabs: [page], active: 0 }]);
 });
 
 void test('saves to a file only its owner can read and loads it again', (t) => {

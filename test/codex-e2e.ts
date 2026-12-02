@@ -169,6 +169,11 @@ async function main(): Promise<void> {
     await address.fill('unsubmitted address');
     await address.blur();
     assert.equal(await address.inputValue(), editor.url(), 'An abandoned edit must restore the committed address.');
+    await address.focus();
+    assert.equal(await address.inputValue(), 'unsubmitted address', 'Unfinished typing must return with the focus.');
+    await address.press('Escape');
+    await address.focus();
+    assert.equal(await address.inputValue(), editor.url(), 'Escape must discard unfinished typing.');
     await address.fill(base + '/waiting');
     await address.press('Enter');
     await site.navigationStarted;

@@ -270,6 +270,40 @@ void test('shows the complete approved patterns and built-in access at installat
   assert.match(installAccessDetails({ externally_connectable: {} }), /open, navigate, and close/);
 });
 
+void test('states each permission once at installation and lists patterns that share a wording together', () => {
+  const details = installAccessDetails({
+    permissions: ['storage', 'tabs'],
+    optional_permissions: ['cookies', 'history'],
+    host_permissions: ['https://one.example/*', 'https://two.example/*'],
+    optional_host_permissions: ['https://three.example/*'],
+    content_scripts: [
+      { matches: ['https://one.example/*', 'https://two.example/*'], js: ['a.js'], all_frames: true },
+      { matches: ['https://two.example/*'], js: ['b.js'], all_frames: true },
+      { matches: ['https://one.example/*'], css: ['a.css'] },
+    ],
+    web_accessible_resources: [{ resources: ['icon.png'], matches: ['https://one.example/*'] }],
+    externally_connectable: { matches: ['https://one.example/*'], ids: ['a'.repeat(32), 'b'.repeat(32)] },
+    devtools_page: 'devtools.html',
+    chrome_url_overrides: { newtab: 'tab.html' },
+  });
+  assert.deepEqual(details.split('\n'), [
+    'It can read and change your data on: one.example, two.example, three.example.',
+    'It also asks for: storage, tabs, cookies, history, messages from websites at one.example, ' +
+      `messages from the extension ${'a'.repeat(32)}, messages from the extension ${'b'.repeat(32)}, ` +
+      'developer tools, chrome_url_overrides, ' +
+      'expose icon.png to website https://one.example/* at a stable address.',
+    'Tab access reveals full addresses, titles, and icon URLs across all personal web tabs.',
+    'Cookie access can read and change cookies, including sign-in cookies, on sites the extension can access.',
+    BASE_ACCESS,
+    'required site access to https://one.example/*, https://two.example/*',
+    'optional cookies, history',
+    'optional site access to https://three.example/*',
+    'content scripts on https://one.example/*, https://two.example/* (all_frames = true)',
+    'stylesheets on https://one.example/* (all matching pages with default frame settings)',
+    'messages from websites at https://one.example/*',
+  ]);
+});
+
 void test('keeps extension names on their own line in the native confirmation', () => {
   assert.equal(extensionLabel('Reader'), '"Reader"');
   assert.equal(extensionLabel('Old\u202ename\nnew'), '"Old name new"');

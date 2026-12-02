@@ -1,6 +1,7 @@
 import { utilityProcess } from 'electron';
 import type { Extension, Session } from 'electron';
 import { createHash } from 'node:crypto';
+import type { Dirent } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -26,6 +27,13 @@ export interface Staged {
   id: string;
   path: string;
   name: string;
+  manifest: Manifest;
+}
+
+interface Found {
+  id: string;
+  path: string;
+  version: string;
   manifest: Manifest;
 }
 
@@ -149,67 +157,88 @@ export class ExtensionPackages {
     this.staging = join(userData, 'ExtensionStaging');
   }
 
-  async loadInstalled(browsing: Session): Promise<void> {
+  // An extension that cannot start is skipped and named in the result, so the others and the browser still start.
+  async loadInstalled(browsing: Session): Promise<string[]> {
     await mkdir(this.installed, { recursive: true, mode: 0o700 });
-    const latest = new Map<string, { path: string; version: string }>();
+    const latest = new Map<string, Found>();
+    const damaged = new Set<string>();
+    const unstarted: string[] = [];
+    const skip = (name: string, error: unknown): void => {
+      unstarted.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+    };
     for (const entry of await readdir(this.installed, { withFileTypes: true })) {
-      const expected = EXTENSION_ID.test(entry.name) ? entry.name : undefined;
-      if (!entry.isDirectory()) {
-        if (expected !== undefined) throw new Error(`Expected a folder for extension ${expected}.`);
-        continue;
-      }
-      const root = join(this.installed, entry.name);
-      const children = await readdir(root, { withFileTypes: true });
-      const files = new Set(children.filter((child) => child.isFile()).map((child) => child.name));
-      // Older installations can place a keyed manifest directly in the folder, or one level below.
-      const candidates = children.some((child) => child.name === 'manifest.json')
-        ? [root]
-        : children.filter((child) => child.isDirectory()).map((child) => join(root, child.name));
-      if (expected !== undefined && candidates.length === 0 && children.some((child) => !child.name.startsWith('.')))
-        throw new Error(`The installed folder for extension ${expected} has no manifest.`);
-      for (const path of candidates) {
-        if (expected !== undefined && path !== root && files.has(pendingName(path))) {
-          await this.discard(path).catch((error: unknown) => {
-            console.warn('keela could not finish clearing an incomplete extension installation.', error);
-          });
-          continue;
+      try {
+        for (const found of await this.versions(entry)) {
+          const prior = latest.get(found.id);
+          if (prior === undefined || isNewer(found.version, prior.version)) latest.set(found.id, found);
         }
-        const source = await readFile(join(path, 'manifest.json'), 'utf8').catch((error: unknown) => {
-          if (error instanceof Error && 'code' in error && error.code === 'ENOENT' && expected === undefined)
-            return undefined;
-          throw error;
-        });
-        if (source === undefined) continue;
-        const manifest = JSON.parse(source) as Manifest | null;
-        if (typeof manifest?.key !== 'string' || typeof manifest.version !== 'string') {
-          if (expected !== undefined)
-            throw new Error(`The saved manifest for extension ${expected} could not be read.`);
-          continue; // Unkeyed unpacked extensions have never been loaded by the store adapter.
-        }
-        const id = createHash('sha256')
-          .update(Buffer.from(manifest.key, 'base64'))
-          .digest('hex')
-          .slice(0, 32)
-          .replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
-        if (expected !== undefined && expected !== id)
-          throw new Error(`The saved manifest for ${expected} belongs to a different extension.`);
-        if (expected === undefined) {
-          const paths = this.legacyPaths.get(id) ?? new Set<string>();
-          paths.add(path);
-          this.legacyPaths.set(id, paths);
-        }
-        const prior = latest.get(id);
-        if (prior === undefined || isNewer(manifest.version, prior.version))
-          latest.set(id, { path, version: manifest.version });
+      } catch (error) {
+        // An older copy kept elsewhere must not start in place of a damaged installation.
+        damaged.add(entry.name);
+        skip(entry.name, error);
       }
     }
-    for (const [id, { path }] of latest) {
+    for (const [id, { path, manifest }] of latest) {
+      if (damaged.has(id)) continue;
       try {
         await loadStoreExtension(browsing, id, path);
       } catch (error) {
-        throw new Error(`Extension ${id} could not start. ${error instanceof Error ? error.message : String(error)}`);
+        skip((await displayName(path, manifest)) || id, error);
       }
     }
+    return unstarted;
+  }
+
+  private async versions(entry: Dirent): Promise<Found[]> {
+    const expected = EXTENSION_ID.test(entry.name) ? entry.name : undefined;
+    if (!entry.isDirectory()) {
+      if (expected !== undefined) throw new Error('Its installed folder is missing.');
+      return [];
+    }
+    const root = join(this.installed, entry.name);
+    const children = await readdir(root, { withFileTypes: true });
+    const files = new Set(children.filter((child) => child.isFile()).map((child) => child.name));
+    // Older installations can place a keyed manifest directly in the folder, or one level below.
+    const candidates = children.some((child) => child.name === 'manifest.json')
+      ? [root]
+      : children.filter((child) => child.isDirectory()).map((child) => join(root, child.name));
+    if (expected !== undefined && candidates.length === 0 && children.some((child) => !child.name.startsWith('.')))
+      throw new Error('Its installed folder has no manifest.');
+    const found: Found[] = [];
+    for (const path of candidates) {
+      if (expected !== undefined && path !== root && files.has(pendingName(path))) {
+        await this.discard(path).catch((error: unknown) => {
+          console.warn('keela could not finish clearing an incomplete extension installation.', error);
+        });
+        continue;
+      }
+      const unreadable = new Error('Its saved manifest could not be read.');
+      const source = await readFile(join(path, 'manifest.json'), 'utf8').catch((error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT' && expected === undefined)
+          return undefined;
+        throw unreadable;
+      });
+      if (source === undefined) continue;
+      const manifest = parsed(source) as Manifest | null | undefined;
+      if (typeof manifest?.key !== 'string' || typeof manifest.version !== 'string') {
+        if (expected !== undefined) throw unreadable;
+        continue; // Unkeyed unpacked extensions have never been loaded by the store adapter.
+      }
+      const id = createHash('sha256')
+        .update(Buffer.from(manifest.key, 'base64'))
+        .digest('hex')
+        .slice(0, 32)
+        .replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
+      if (expected !== undefined && expected !== id)
+        throw new Error('Its saved manifest belongs to a different extension.');
+      if (expected === undefined) {
+        const paths = this.legacyPaths.get(id) ?? new Set<string>();
+        paths.add(path);
+        this.legacyPaths.set(id, paths);
+      }
+      found.push({ id, path, version: manifest.version, manifest });
+    }
+    return found;
   }
 
   clearStaging(): Promise<void> {

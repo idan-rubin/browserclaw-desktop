@@ -9,7 +9,7 @@ import { permissionOrigin, question, requested } from '../permissions';
 import type { Device, Permissions } from '../permissions';
 import type { Frame, SavedWindow, SessionStore } from '../session-store';
 import { handle, listen, trust } from '../trusted-ipc';
-import { canRequestSystemAccess } from './background-pages';
+import { canRequestSystemAccess, hiddenReaderOn } from './background-pages';
 import { Extensions } from './extensions';
 import { serveOwnPages } from './own-pages';
 import { AGENT_PARTITION, KeelaWindow, PARTITION, SIGN_IN_PARTITION } from './window';
@@ -193,16 +193,19 @@ export class BrowserShell {
     });
   }
 
-  async start(): Promise<void> {
+  // Resolves with the installed extensions that are not running, so the person decides whether to browse without them.
+  async start(): Promise<string[]> {
     let timeout: NodeJS.Timeout | undefined;
-    const deadline = new Promise<never>((_resolve, reject) => {
+    const slow = new Promise<string[]>((resolve) => {
       timeout = setTimeout(() => {
-        reject(new Error('An installed extension did not finish starting within one minute.'));
+        resolve(['An installed extension has not finished starting after one minute.']);
       }, 60_000);
     });
+    const starting = this.extensions.start();
     try {
-      await Promise.race([this.extensions.start(), deadline]);
+      const unstarted = await Promise.race([starting, slow]);
       this.readyForWindows = true;
+      return unstarted;
     } finally {
       clearTimeout(timeout);
     }
@@ -370,7 +373,8 @@ export class BrowserShell {
         });
     });
     browsing.setPermissionCheckHandler((contents, permission, origin, details) => {
-      if (!canRequestSystemAccess(contents)) return false;
+      if (contents === null ? hiddenReaderOn(origin, details.embeddingOrigin) : !canRequestSystemAccess(contents))
+        return false;
       if (GRANTED_PERMISSIONS.has(permission)) return browsing !== session.fromPartition(AGENT_PARTITION);
       const devices = requested(permission, details.mediaType === undefined ? undefined : [details.mediaType]);
       const webOrigin = permissionOrigin(origin);

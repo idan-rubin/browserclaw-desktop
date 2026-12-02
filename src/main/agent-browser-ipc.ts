@@ -133,8 +133,11 @@ export function registerAgentBrowser(
         browser.takeControl();
       },
       handBack: () => {
-        void browser.handBack().catch(() => {
-          dialog.showErrorBox('Could not hand back the browser', 'The agent is still disconnected. Try again.');
+        void browser.handBack().catch((error: unknown) => {
+          dialog.showErrorBox(
+            'Could not hand back the browser',
+            `${error instanceof Error ? error.message : String(error)}\n\nThe agent is still disconnected.`,
+          );
         });
       },
     },

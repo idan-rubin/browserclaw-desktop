@@ -125,6 +125,10 @@ function featureDetails(permissions: Iterable<string>): string[] {
 }
 
 export function describeAccess(manifest: unknown): string {
+  return summary(manifest).text;
+}
+
+function summary(manifest: unknown): { text: string; features: Set<string> } {
   const { sites, features } = access(manifest);
   const reach = sites.has(EVERY_SITE)
     ? ['It can read and change your data on all websites.']
@@ -135,7 +139,7 @@ export function describeAccess(manifest: unknown): string {
   const lines = [...reach];
   if (features.size > 0) lines.push(`It ${reach.length > 0 ? 'also ' : ''}asks for: ${[...features].join(', ')}.`);
   lines.push(...featureDetails(features), 'It can open, navigate, and close personal tabs and windows.');
-  return lines.join('\n');
+  return { text: lines.join('\n'), features };
 }
 
 interface Grant {
@@ -144,7 +148,15 @@ interface Grant {
   optional?: boolean;
   restrictions?: string;
   label: string;
+  // The label's words before and after the permission, when other permissions can share them.
+  wording?: [string, string];
 }
+
+const worded = (before: string, permission: string, after = ''): Pick<Grant, 'permission' | 'label' | 'wording'> => ({
+  permission,
+  label: before + permission + after,
+  wording: [before, after],
+});
 
 // A resource declaration links files, their recipients, and whether their URLs are stable.
 function resourceGrants(manifest: Fields): Grant[] {
@@ -181,15 +193,13 @@ function grants(manifest: unknown): Grant[] {
     for (const permission of strings(data[prefix + 'permissions'])) {
       if (permission === 'nativeMessaging') continue;
       if (permission === '<all_urls>' || SITE_PATTERN.test(permission)) hosts.push(permission);
-      else
-        result.push({ kind: 'feature', permission, optional, label: optional ? `optional ${permission}` : permission });
+      else result.push({ kind: 'feature', optional, ...worded(optional ? 'optional ' : '', permission) });
     }
     for (const permission of hosts) {
       result.push({
         kind: 'host',
-        permission,
         optional,
-        label: `${optional ? 'optional' : 'required'} site access to ${permission}`,
+        ...worded(`${optional ? 'optional' : 'required'} site access to `, permission),
       });
     }
   }
@@ -209,9 +219,8 @@ function grants(manifest: unknown): Grant[] {
     for (const permission of strings(matches)) {
       result.push({
         kind: stylesOnly ? 'style' : 'script',
-        permission,
         restrictions,
-        label: `${stylesOnly ? 'stylesheets' : 'content scripts'} on ${permission} (${scope})`,
+        ...worded(`${stylesOnly ? 'stylesheets' : 'content scripts'} on `, permission, ` (${scope})`),
       });
     }
   }
@@ -221,10 +230,10 @@ function grants(manifest: unknown): Grant[] {
       const { matches, ids, ...settings } = fields(value);
       const restrictions = JSON.stringify(settings);
       for (const permission of strings(matches)) {
-        result.push({ kind: 'connection', permission, restrictions, label: `messages from websites at ${permission}` });
+        result.push({ kind: 'connection', restrictions, ...worded('messages from websites at ', permission) });
       }
       for (const permission of strings(ids)) {
-        result.push({ kind: 'extension-sender', permission, label: `messages from extension ${permission}` });
+        result.push({ kind: 'extension-sender', ...worded('messages from the extension ', permission) });
       }
     } else {
       const restrictions = key === 'devtools_page' ? '' : JSON.stringify(value);
@@ -243,9 +252,22 @@ function grants(manifest: unknown): Grant[] {
   return result;
 }
 
+// The summary names every feature in full. The lines after it give the exact patterns it shortens and the
+// conditions it leaves out, with the patterns that share a wording on one line.
 export function installAccessDetails(manifest: unknown): string {
-  const labels = [...new Set(grants(manifest).map((grant) => grant.label))];
-  return [describeAccess(manifest), ...labels].join('\n');
+  const { text, features } = summary(manifest);
+  const lines = new Map<string, { before: string; after: string; permissions: Set<string> }>();
+  for (const { label, permission, wording } of grants(manifest)) {
+    if (features.has(label)) continue;
+    const [before, after] = wording ?? [label, ''];
+    const line = lines.get(before + '\n' + after) ?? { before, after, permissions: new Set<string>() };
+    if (wording !== undefined) line.permissions.add(permission);
+    lines.set(before + '\n' + after, line);
+  }
+  const exact = [...lines.values()].map(
+    ({ before, after, permissions }) => before + [...permissions].join(', ') + after,
+  );
+  return [text, ...exact].join('\n');
 }
 
 function covers(approved: Grant, offered: Grant): boolean {

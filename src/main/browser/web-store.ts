@@ -77,7 +77,12 @@ function described(extension: Extension): object {
   };
 }
 
-export async function serveWebStore(browsing: Session, packages: ExtensionPackages, host: StoreHost): Promise<void> {
+// Resolves with the installed extensions that could not start.
+export async function serveWebStore(
+  browsing: Session,
+  packages: ExtensionPackages,
+  host: StoreHost,
+): Promise<string[]> {
   const answer = (channel: string, reply: Answer): void => {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       const frame = event.senderFrame;
@@ -158,5 +163,5 @@ export async function serveWebStore(browsing: Session, packages: ExtensionPackag
     filePath: require.resolve('electron-chrome-web-store/preload'),
   });
   await packages.clearStaging();
-  await packages.loadInstalled(browsing);
+  return packages.loadInstalled(browsing);
 }

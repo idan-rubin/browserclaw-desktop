@@ -36,6 +36,7 @@ export interface AgentTabs {
 
 interface Client {
   pending: number;
+  waiting: { bytes: number; run(): void }[];
   attaching: number;
   root: string;
   message(text: string): void;
@@ -103,6 +104,10 @@ const BROWSER_TARGET = {
 const MAX_BROWSER_SESSIONS = 8;
 const MAX_CLIENT_DEBUGGERS = 128;
 const MAX_DEBUGGERS = 256;
+// A client starts every open tab at once, so commands past the running limits wait their turn.
+const MAX_CLIENT_COMMANDS = 64;
+const MAX_COMMANDS = 128;
+const MAX_WAITING_COMMANDS = 1024;
 const NO_GPU_DETAILS = {
   devices: [],
   driverBugWorkarounds: [],
@@ -265,9 +270,35 @@ const EDIT_KEYS: Record<string, number> = {
   PageUp: 33,
   PageDown: 34,
 };
+// US layout. Each symbol key is listed with its shifted character.
+const SYMBOL_KEYS = new Map<string, number>([
+  ...')!@#$%^&*('.split('').map((key, digit) => [key, 48 + digit] as const),
+  ...Object.entries({
+    ';:': 186,
+    '=+': 187,
+    ',<': 188,
+    '-_': 189,
+    '.>': 190,
+    '/?': 191,
+    '`~': 192,
+    '[{': 219,
+    '\\|': 220,
+    ']}': 221,
+    '\'"': 222,
+  }).flatMap(([keys, code]) => keys.split('').map((key) => [key, code] as const)),
+]);
+// These describe the physical key and the characters it types. None can supply a native edit command.
+const KEY_DETAILS: Record<string, (value: unknown) => boolean> = {
+  code: (value) => typeof value === 'string' && /^[A-Za-z0-9]{1,32}$/.test(value),
+  location: (value) => value === 0 || value === 1 || value === 2 || value === 3,
+  autoRepeat: (value) => typeof value === 'boolean',
+  isKeypad: (value) => typeof value === 'boolean',
+  text: (value) => typeof value === 'string',
+  unmodifiedText: (value) => typeof value === 'string',
+};
 
 function editingKey(params: Message): Message {
-  const { key, type, text, unmodifiedText } = params;
+  const { key, type } = params;
   const modifiers = params.modifiers ?? 0;
   if (typeof key !== 'string' || (modifiers !== 0 && modifiers !== 8) || (key === 'Delete' && modifiers === 8)) {
     throw new ProtocolError(-32602, 'The agent can send ordinary text and navigation keys only.');
@@ -275,16 +306,12 @@ function editingKey(params: Message): Message {
   let virtualKey = EDIT_KEYS[key];
   if (!Object.hasOwn(EDIT_KEYS, key)) {
     if (!/^[^\u0000-\u001f\u007f-\u009f]$/u.test(key)) throw new ProtocolError(-32602, 'Unsupported editing key.');
-    virtualKey = /^[A-Za-z0-9 ]$/.test(key) ? key.toUpperCase().charCodeAt(0) : 0;
+    virtualKey = /^[A-Za-z0-9 ]$/.test(key) ? key.toUpperCase().charCodeAt(0) : (SYMBOL_KEYS.get(key) ?? 0);
   }
-  return {
-    key,
-    type,
-    modifiers,
-    windowsVirtualKeyCode: virtualKey,
-    ...(typeof text === 'string' ? { text } : {}),
-    ...(typeof unmodifiedText === 'string' ? { unmodifiedText } : {}),
-  };
+  const details = Object.entries(KEY_DETAILS).flatMap(([name, valid]): [string, unknown][] =>
+    valid(params[name]) ? [[name, params[name]]] : [],
+  );
+  return { key, type, modifiers, windowsVirtualKeyCode: virtualKey, ...Object.fromEntries(details) };
 }
 
 function documentsOnly(params: Message): boolean {
@@ -331,6 +358,8 @@ export class TabTransport implements ChromeTransport {
   private readonly decisions = new Map<string, Decision>();
   private inFlight = 0;
   private inFlightBytes = 0;
+  // Chromium never answers a command once its session has gone. Each entry abandons one such command.
+  private readonly unanswered = new Map<string, Set<() => void>>();
   private sequence = 0;
   private failure: Error | undefined;
 
@@ -386,6 +415,7 @@ export class TabTransport implements ChromeTransport {
     if (this.failure !== undefined) throw this.failure;
     const client: Client = {
       pending: 0,
+      waiting: [],
       attaching: 0,
       root: '',
       message: onMessage,
@@ -411,6 +441,7 @@ export class TabTransport implements ChromeTransport {
 
   private disconnect(client: Client): void {
     if (!this.clients.delete(client)) return;
+    for (const { bytes } of client.waiting.splice(0)) this.inFlightBytes -= bytes;
     for (const browser of client.browsers.values()) this.stopPausingDocuments(browser);
     for (const [sessionId, session] of this.tabSessions) if (session.client === client) this.detach(sessionId);
     for (const [sessionId, owner] of this.owners) if (owner.client === client) this.owners.delete(sessionId);
@@ -461,6 +492,8 @@ export class TabTransport implements ChromeTransport {
   private releaseNative(sessionId: string): void {
     this.native.delete(sessionId);
     this.owners.delete(sessionId);
+    for (const abandon of this.unanswered.get(sessionId) ?? []) abandon();
+    this.unanswered.delete(sessionId);
     for (const [child, session] of this.native) {
       if (session.parent === sessionId) this.releaseNative(child);
     }
@@ -538,12 +571,14 @@ export class TabTransport implements ChromeTransport {
     client.ended();
   }
 
-  private send(client: Client, message: Message): void {
+  private send(client: Client, message: Message, oversized?: Message): void {
     if (!this.clients.has(client)) return;
     try {
       client.message(encodeMessage(message));
     } catch {
-      this.end(client);
+      // A result that is too large fails its own command. An event the client cannot receive ends it.
+      if (oversized === undefined) this.end(client);
+      else this.send(client, oversized);
     }
   }
 
@@ -732,7 +767,13 @@ export class TabTransport implements ChromeTransport {
     if (!record(params) || typeof params.sessionId !== 'string') return params;
     const child = params.sessionId;
     if (method === 'Target.attachedToTarget') {
-      this.trackNative(child, owner.client, parent);
+      try {
+        this.trackNative(child, owner.client, parent);
+      } catch {
+        // A page with more frames than the client may debug keeps working without the extra ones.
+        this.detachNative(child, parent);
+        return undefined;
+      }
       const info = params.targetInfo;
       const related = record(info) && (info.type === 'iframe' || info.type === 'worker');
       const agentPage = record(info) && info.type === 'page' && this.tabs.list().includes(String(info.targetId));
@@ -783,7 +824,7 @@ export class TabTransport implements ChromeTransport {
     if (!this.clients.has(client)) throw new Error('The Chrome session is closed.');
     const bytes = Buffer.byteLength(text);
     if (bytes > MAX_CDP_MESSAGE_BYTES) throw new Error('Chrome message is too large.');
-    if (client.pending >= 64 || this.inFlight >= 128 || this.inFlightBytes + bytes > 2 * MAX_CDP_MESSAGE_BYTES) {
+    if (this.inFlightBytes + bytes > 2 * MAX_CDP_MESSAGE_BYTES) {
       throw new Error('Too many outstanding browser commands.');
     }
     const request: unknown = JSON.parse(text);
@@ -795,24 +836,65 @@ export class TabTransport implements ChromeTransport {
     const session = request.sessionId ?? client.root;
     const address = session === client.root ? {} : { sessionId: session };
     const params = record(request.params) ? request.params : {};
-    const reply = (outcome: Message): void => {
-      client.pending--;
-      this.inFlight--;
-      this.inFlightBytes -= bytes;
-      this.send(client, { id, ...outcome, ...address });
+    const failed = (message: string, code = -32000): Message => ({ id, error: { code, message }, ...address });
+    if (client.waiting.length >= MAX_WAITING_COMMANDS) {
+      this.send(client, failed('Too many outstanding browser commands.'));
+      return;
+    }
+    const run = (): void => {
+      const awaiting = this.awaiting(client, session);
+      let answered = false;
+      const reply = (answer: Message): void => {
+        // Chromium can still answer after the session's commands were abandoned.
+        if (answered) return;
+        answered = true;
+        awaiting?.delete(abandon);
+        client.pending--;
+        this.inFlight--;
+        this.inFlightBytes -= bytes;
+        this.send(client, answer, failed('The reply is too large.'));
+        this.resume(client);
+      };
+      const abandon = (): void => {
+        reply(failed('The session closed before the command finished.'));
+      };
+      awaiting?.add(abandon);
+      client.pending++;
+      this.inFlight++;
+      this.command(client, session, method, params).then(
+        (result) => {
+          reply({ id, result: result ?? {}, ...address });
+        },
+        (error: unknown) => {
+          reply(
+            failed(
+              error instanceof Error ? error.message : String(error),
+              error instanceof ProtocolError ? error.code : undefined,
+            ),
+          );
+        },
+      );
     };
-    client.pending++;
-    this.inFlight++;
     this.inFlightBytes += bytes;
-    this.command(client, session, method, params).then(
-      (result) => {
-        reply({ result: result ?? {} });
-      },
-      (error: unknown) => {
-        const code = error instanceof ProtocolError ? error.code : -32000;
-        reply({ error: { code, message: error instanceof Error ? error.message : String(error) } });
-      },
-    );
+    if (client.waiting.length === 0 && this.hasCapacity(client)) run();
+    else client.waiting.push({ bytes, run });
+  }
+
+  private awaiting(client: Client, session: unknown): Set<() => void> | undefined {
+    if (typeof session !== 'string' || this.owners.get(session)?.client !== client) return undefined;
+    const commands = this.unanswered.get(session) ?? new Set();
+    this.unanswered.set(session, commands);
+    return commands;
+  }
+
+  private hasCapacity(client: Client): boolean {
+    return client.pending < MAX_CLIENT_COMMANDS && this.inFlight < MAX_COMMANDS;
+  }
+
+  private resume(finished: Client): void {
+    for (const client of [finished, ...this.clients]) {
+      while (client.waiting.length > 0 && this.hasCapacity(client)) client.waiting.shift()?.run();
+    }
   }
 
   private async command(client: Client, session: unknown, method: string, params: Message): Promise<unknown> {

@@ -9,6 +9,8 @@ import type { ChromeSession, ChromeTransport } from './chrome-transport';
 const BROWSER_PATH = '/devtools/browser/keela';
 const PAGE_PATH = /^\/devtools\/page\/([\w-]+)$/;
 const MAX_DISCOVERY_BYTES = 1024 * 1024;
+// Room for one full-size reply behind another before the reader counts as stalled.
+const MAX_UNSENT_BYTES = 2 * MAX_CDP_MESSAGE_BYTES;
 
 export const USER_HAS_CONTROL = 'The person took control of the browser. Wait until they hand it back.';
 
@@ -236,7 +238,7 @@ export class AgentGateway {
         (text) => {
           const ws = peer.websocket;
           if (ws?.readyState !== WebSocket.OPEN) return;
-          if (ws.bufferedAmount + Buffer.byteLength(text) > MAX_CDP_MESSAGE_BYTES) disconnect();
+          if (ws.bufferedAmount + Buffer.byteLength(text) > MAX_UNSENT_BYTES) disconnect();
           else ws.send(text);
         },
         disconnect,

@@ -125,12 +125,13 @@ export class Extensions {
     this.updates = new ExtensionUpdates(browsing, this.packages, changed);
   }
 
-  async start(): Promise<void> {
-    await serveWebStore(this.browsing, this.packages, {
+  async start(): Promise<string[]> {
+    const unstarted = await serveWebStore(this.browsing, this.packages, {
       confirmInstall: (staged, frame) => this.confirm(staged, frame),
       confirmRemoval: (extension, frame) => this.remove(extension.id, this.owner(frame)),
     });
     this.updates.start();
+    return unstarted;
   }
 
   onChange(listener: () => void): void {

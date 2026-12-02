@@ -475,11 +475,10 @@ export function enforceExtensionAccess(
       const info = fields(args[0]);
       const selected = menuSelection(targetId, info.menuItemId);
       if (selected === undefined) return;
-      args[0] = {
-        ...info,
-        menuItemId: selected,
-        parentMenuItemId: menuSelection(targetId, info.parentMenuItemId) ?? -1,
-      };
+      const { parentMenuItemId, ...clicked } = info;
+      const parent = menuSelection(targetId, parentMenuItemId);
+      // Chrome leaves the parent out for a top-level item.
+      args[0] = { ...clicked, menuItemId: selected, ...(parent === undefined ? {} : { parentMenuItemId: parent }) };
     }
     // The SDK stores a WebContents for frame listeners. It may have navigated since registration.
     router.filterListeners(validRecipient);

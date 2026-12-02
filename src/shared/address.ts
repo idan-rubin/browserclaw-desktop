@@ -5,6 +5,20 @@ const NUMERIC_HOST = /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])(?::\d{1,5})?(?
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d{1,5})?(?:[/?#]|$)/i;
 const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?(?:[/?#]|$)/i;
 const TYPED_SCHEMES = new Set(['http', 'https', 'file', 'about']);
+const DATA_SCHEMES = new Set([
+  'bitcoin',
+  'blob',
+  'data',
+  'filesystem',
+  'geo',
+  'javascript',
+  'magnet',
+  'mailto',
+  'sms',
+  'tel',
+  'urn',
+  'view-source',
+]);
 
 function parsed(candidate: string): string | undefined {
   try {
@@ -38,6 +52,15 @@ export function isAgentAddress(input: string): boolean {
 
 export const searchAddress = (text: string): string => SEARCH + encodeURIComponent(text);
 
+// "TypeError: x is undefined" and "site:example.com shoes" are questions that happen to start like a URI.
+function isUri(text: string, scheme: string): boolean {
+  const rest = text.slice(scheme.length + 1);
+  if (rest.startsWith('//')) return true;
+  if (DATA_SCHEMES.has(scheme)) return !/^\s/.test(rest);
+  // user:password@host
+  return !/\s/.test(text) && rest.includes('@');
+}
+
 export function resolveAddress(input: string): string | undefined {
   const text = input.trim();
   if (text === '') return undefined;
@@ -48,6 +71,6 @@ export function resolveAddress(input: string): string | undefined {
     if (HOST_WITH_PORT.test(text) || DOMAIN.test(text) || NUMERIC_HOST.test(text)) return parsed('https://' + text);
   }
   // Unsupported URIs and their embedded data must stay local.
-  if (scheme !== undefined) return undefined;
+  if (scheme !== undefined && isUri(text, scheme)) return undefined;
   return searchAddress(text);
 }

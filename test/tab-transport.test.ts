@@ -378,21 +378,163 @@ void test('forwards ordinary editing keys with canonical native codes and no OS 
   );
 });
 
-void test('bounds pending commands and releases capacity once Chrome completes them', async () => {
-  const { transport, replies } = chrome();
+void test('keeps the physical key details pages read and derives codes for symbol keys', async () => {
+  const { transport, sent } = chrome();
+  const agent = await client(transport, 'TAB1');
+  const physical = { code: 'NumpadEnter', location: 3, autoRepeat: true, isKeypad: true };
+  await agent.call('Input.dispatchKeyEvent', {
+    key: 'Enter',
+    type: 'rawKeyDown',
+    ...physical,
+    windowsVirtualKeyCode: 45,
+    nativeVirtualKeyCode: 45,
+    commands: ['paste'],
+  });
+  assert.deepEqual(sent.at(-1)?.params, {
+    key: 'Enter',
+    type: 'rawKeyDown',
+    modifiers: 0,
+    windowsVirtualKeyCode: 13,
+    ...physical,
+  });
+  const unusable = { code: 'Key A', location: 4, autoRepeat: 'yes', isKeypad: 1, text: 7, unmodifiedText: 7 };
+  await agent.call('Input.dispatchKeyEvent', { key: 'a', type: 'keyDown', ...unusable });
+  assert.deepEqual(sent.at(-1)?.params, { key: 'a', type: 'keyDown', modifiers: 0, windowsVirtualKeyCode: 65 });
+  for (const location of [0, 1, 2]) {
+    await agent.call('Input.dispatchKeyEvent', { key: 'Shift', type: 'keyDown', location, code: 7 });
+    assert.deepEqual(sent.at(-1)?.params, {
+      key: 'Shift',
+      type: 'keyDown',
+      modifiers: 0,
+      windowsVirtualKeyCode: 16,
+      location,
+    });
+  }
+  const symbols: [string, number][] = [
+    ['/', 191],
+    ['?', 191],
+    [')', 48],
+    ['!', 49],
+    ['(', 57],
+    ['\\', 220],
+    ['"', 222],
+    ['é', 0],
+  ];
+  for (const [key, code] of symbols) {
+    await agent.call('Input.dispatchKeyEvent', { key, type: 'keyDown' });
+    assert.equal(sent.at(-1)?.params?.windowsVirtualKeyCode, code, key);
+  }
+});
+
+const command = (id: number, method: string, more: Message = {}): string => JSON.stringify({ id, method, ...more });
+const ids = (agent: Client): unknown[] => agent.messages.map((message) => message.id);
+
+void test('queues commands past the running limit and runs them in order as Chrome completes earlier ones', async () => {
+  const { transport, replies, ran } = chrome();
   const agent = await client(transport, 'TAB1');
   let finish!: () => void;
   const pending = new Promise<void>((resolve) => {
     finish = resolve;
   });
   replies.set('Page.enable', () => pending);
-  for (let id = 1; id <= 64; id++) agent.session.send(JSON.stringify({ id, method: 'Page.enable' }));
-  assert.throws(() => {
-    agent.session.send(JSON.stringify({ id: 65, method: 'Page.enable' }));
-  }, /outstanding/);
+  const sent = Array.from({ length: 70 }, (_, index) => 1000 + index);
+  for (const id of sent) agent.session.send(command(id, 'Page.enable'));
+  assert.equal(ran('Page.enable').length, 64);
+  assert.deepEqual(agent.messages, []);
   finish();
-  await eventually(() => agent.messages.length === 64, 'all pending commands have completed');
-  assert.equal((await agent.call('Runtime.enable')).error, undefined);
+  await eventually(() => agent.messages.length === 70, 'every command has completed');
+  assert.deepEqual(ids(agent), sent);
+  assert.equal(ran('Page.enable').length, 70);
+  assert.deepEqual((await agent.call('Runtime.enable')).result, { ran: 'Runtime.enable' });
+});
+
+void test('refuses a command once too many are waiting and keeps the connection', async () => {
+  const { transport, replies } = chrome();
+  const agent = await client(transport, 'TAB1');
+  replies.set('Page.enable', () => new Promise(() => undefined));
+  for (let id = 1000; id < 1000 + 64 + 1024; id++) agent.session.send(command(id, 'Page.enable'));
+  assert.deepEqual(agent.messages, []);
+  agent.session.send(command(5000, 'Page.enable'));
+  assert.deepEqual(agent.messages, [
+    { id: 5000, error: { code: -32000, message: 'Too many outstanding browser commands.' } },
+  ]);
+  assert.equal(agent.ended(), false);
+});
+
+void test('shares the running limit between clients and frees what a disconnected client left waiting', async () => {
+  const { transport, replies, ran } = chrome();
+  const first = await client(transport, 'TAB1');
+  const second = await client(transport, 'TAB2');
+  const third = await client(transport);
+  const finish: (() => void)[] = [];
+  replies.set('Page.enable', () => new Promise<void>((resolve) => finish.push(resolve)));
+  for (let id = 1000; id < 1064; id++) {
+    first.session.send(command(id, 'Page.enable'));
+    second.session.send(command(id, 'Page.enable'));
+  }
+  third.session.send(command(2000, 'Browser.getVersion'));
+  assert.equal(ran('Browser.getVersion').length, 0);
+  finish[0]?.();
+  await eventually(() => ids(third).includes(2000), 'the waiting client gets the freed capacity');
+
+  const large = (id: number): string =>
+    command(id, 'Page.enable', { params: { padding: 'a'.repeat(MAX_CDP_MESSAGE_BYTES - 65536) } });
+  second.session.send(large(3000));
+  second.session.send(large(3001));
+  assert.throws(() => {
+    third.session.send(large(3002));
+  }, /outstanding/);
+  second.session.close();
+  third.session.send(large(3003));
+  await eventually(() => ids(third).includes(3003), 'the freed budget accepts another large command');
+  assert.equal(third.ended(), false);
+});
+
+void test('fails only the command whose result is too large to send', async () => {
+  const { transport, replies } = chrome();
+  const agent = await client(transport, 'TAB1');
+  replies.set('Page.captureScreenshot', () => ({ data: 'a'.repeat(MAX_CDP_MESSAGE_BYTES) }));
+  assert.deepEqual((await agent.call('Page.captureScreenshot')).error, {
+    code: -32000,
+    message: 'The reply is too large.',
+  });
+  assert.equal(agent.ended(), false);
+  assert.deepEqual((await agent.call('Runtime.enable')).result, { ran: 'Runtime.enable' });
+});
+
+void test('answers the commands Chrome abandons when a session closes and frees their capacity', async () => {
+  const { transport, replies, emit, ran } = chrome();
+  const agent = await client(transport);
+  await agent.call('Target.setAutoAttach', { autoAttach: true, flatten: true });
+  emit('Target.attachedToTarget', frameSession('FRAME'), 'S1');
+  const before = agent.messages.length;
+  let answerLate!: (reply: Message) => void;
+  replies.set(
+    'Runtime.evaluate',
+    () =>
+      new Promise<Message>((resolve) => {
+        answerLate = resolve;
+      }),
+  );
+  for (let id = 1000; id < 1064; id++) agent.session.send(command(id, 'Runtime.evaluate', { sessionId: 'FRAME' }));
+  agent.session.send(command(2000, 'Runtime.enable', { sessionId: 'S1' }));
+  assert.equal(ran('Runtime.enable').length, 0);
+
+  emit('Target.detachedFromTarget', { sessionId: 'FRAME' }, 'S1');
+  const abandoned = agent.messages.slice(before, before + 64);
+  assert.deepEqual(
+    abandoned,
+    Array.from({ length: 64 }, (_, index) => ({
+      id: 1000 + index,
+      error: { code: -32000, message: 'The session closed before the command finished.' },
+      sessionId: 'FRAME',
+    })),
+  );
+  await eventually(() => ids(agent).includes(2000), 'the waiting command runs');
+  const answered = agent.messages.length;
+  answerLate({ result: 'late' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(agent.messages.length, answered);
 });
 
 void test('disconnects only the receiving client when a browser event exceeds its wire budget', async () => {
@@ -403,6 +545,16 @@ void test('disconnects only the receiving client when a browser event exceeds it
   assert.equal(agent.ended(), true);
   assert.equal(other.ended(), false);
   assert.equal((await other.call('Page.enable')).error, undefined);
+});
+
+void test('ends only the client whose nested debugger message cannot be read', async () => {
+  const { transport, emit } = chrome();
+  const agent = await client(transport, 'TAB1');
+  const other = await client(transport, 'TAB2');
+  emit('Target.attachedToTarget', frameSession('CHILD'), 'S1');
+  emit('Target.receivedMessageFromTarget', { sessionId: 'CHILD', message: '{' }, 'S1');
+  assert.equal(agent.ended(), true);
+  assert.equal(other.ended(), false);
 });
 
 void test('screens commands and events on both flattened and nested sessions', async () => {
@@ -861,7 +1013,7 @@ void test('reserves native capacity before concurrent tab attaches and frees all
 });
 
 void test('holds shared debugger capacity until disconnected sessions finish detaching', async () => {
-  const { transport, emit, replies } = chrome();
+  const { transport, emit, replies, ran } = chrome();
   const first = await client(transport, 'TAB1');
   const second = await client(transport, 'TAB2');
   const waiting = await client(transport);
@@ -885,8 +1037,21 @@ void test('holds shared debugger capacity until disconnected sessions finish det
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.notEqual((await waiting.call('Target.attachToTarget', tabAttach)).result, undefined);
   emit('Target.attachedToTarget', frameSession('over'), 'S2');
-  assert.equal(second.ended(), true);
+  assert.equal(second.ended(), false);
   assert.equal(waiting.ended(), false);
+  assert.deepEqual(ran('Target.detachFromTarget').at(-1), {
+    method: 'Target.detachFromTarget',
+    params: { sessionId: 'over' },
+    sessionId: 'S2',
+  });
+  assert.equal(
+    second.events('Target.attachedToTarget').some((event) => (event.params as Message).sessionId === 'over'),
+    false,
+  );
+  assert.deepEqual((await second.call('Runtime.enable', {}, 'over')).error, {
+    code: -32001,
+    message: 'Session not found.',
+  });
   finish();
 });
 

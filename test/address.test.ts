@@ -36,8 +36,28 @@ void test('searches for everything else', () => {
   assert.equal(resolveAddress('how tall is k2'), search('how tall is k2'));
   assert.equal(resolveAddress('keela'), search('keela'));
   assert.equal(resolveAddress('example.com is down'), search('example.com is down'));
-  assert.equal(resolveAddress('mailto:me@example.org'), undefined);
-  assert.equal(resolveAddress('data:text/plain,a sample note'), undefined);
+  for (const question of [
+    'TypeError: Cannot read properties of undefined',
+    'site:example.org mechanical keyboards',
+    'site:example.org',
+    'std::vector',
+    'javascript: how to sort an array',
+    'todo: // tidy up',
+  ]) {
+    assert.equal(resolveAddress(question), search(question), question);
+  }
+  for (const uri of [
+    'mailto:me@example.org',
+    'data:text/plain,a sample note',
+    'javascript:alert(1)',
+    'tel:+15550100',
+    'blob:https://example.org/0c8b',
+    'sample://fixture-user:fixture-secret@db.example/main',
+    'sample://db.example/team report',
+    'fixture-user:fixture-secret@db.example',
+  ]) {
+    assert.equal(resolveAddress(uri), undefined, uri);
+  }
   assert.equal(resolveAddress('999.999.999.999:99999'), undefined);
   assert.equal(resolveAddress('http://'), undefined);
   assert.equal(resolveAddress('devbox:99999'), undefined);

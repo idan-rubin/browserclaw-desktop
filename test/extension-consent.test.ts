@@ -240,6 +240,8 @@ void test('menu actions retain their owner, original ID and selection when two e
   ]);
   router.sendEvent(two, name, payload, { id: 7 });
   assert.equal(delivered.length, 1);
+  router.sendEvent(one, name, { menuItemId: first.id, parentMenuItemId: undefined, selectionText: 'top' }, { id: 7 });
+  assert.deepEqual(delivered[1], [one, 'crx-' + name, { menuItemId: 'read', selectionText: 'top' }, { id: 7 }]);
 
   for (const method of ['runtime.connectNative', 'runtime.sendNativeMessage', 'runtime.disconnectNative']) {
     await assert.rejects(call(one, method, undefined));
