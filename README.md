@@ -18,7 +18,7 @@ Today the agent is Codex. Codex can also read one signed-in page that you share 
 Three projects, each in its own repo:
 
 - **[browserclaw](https://github.com/idan-rubin/browserclaw)** is the library: snapshots, element refs, browser control.
-- **[browserclaw-agent](https://github.com/idan-rubin/browserclaw-agent)** is our own agent, a separate product. browserclaw desktop does not include it.
+- **[browserclaw agent](https://github.com/idan-rubin/browserclaw-agent)** is our own agent, a separate product. browserclaw desktop does not include it.
 - **browserclaw desktop** (this repo) is the desktop app for people who bring their own agent: Codex today, Claude Code and Cursor to follow.
 
 The app is built on Electron, so the browser inside the app is Chromium. Agents act through the browserclaw library.
