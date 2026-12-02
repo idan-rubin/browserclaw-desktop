@@ -99,7 +99,7 @@ void test('stdio speaks the protocol and lists three read-only tools without arg
     result: {
       protocolVersion: '2025-11-25',
       capabilities: { tools: {} },
-      serverInfo: { name: 'browserclaw', version: '0.1.0' },
+      serverInfo: { name: 'browserclaw', version: '0.0.1' },
     },
   });
   assert.deepEqual(replies[4], error(5, -32600, 'Already initialized'));

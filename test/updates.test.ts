@@ -27,7 +27,7 @@ function options(overrides: Partial<UpdateOptions> = {}) {
   const state = {
     platform: 'darwin',
     arch: 'arm64',
-    version: '0.1.0',
+    version: '0.0.1',
     shutdown: shutdown.signal,
     quit: () => {
       shutdown.abort();
@@ -48,8 +48,8 @@ function options(overrides: Partial<UpdateOptions> = {}) {
 
 void test('asks update.electronjs.org about this platform and version', () => {
   assert.equal(
-    feedUrl('darwin', 'arm64', '0.1.0'),
-    'https://update.electronjs.org/idan-rubin/browserclaw-desktop/darwin-arm64/0.1.0',
+    feedUrl('darwin', 'arm64', '0.0.1'),
+    'https://update.electronjs.org/idan-rubin/browserclaw-desktop/darwin-arm64/0.0.1',
   );
 });
 
@@ -59,7 +59,7 @@ void test('checks at launch, waits for a result before checking again, and stops
   const interval = 4 * 60 * 60 * 1000;
   const settings = options();
   startUpdates(updater, settings);
-  assert.equal(updater.feed, 'https://update.electronjs.org/idan-rubin/browserclaw-desktop/darwin-arm64/0.1.0');
+  assert.equal(updater.feed, 'https://update.electronjs.org/idan-rubin/browserclaw-desktop/darwin-arm64/0.0.1');
   t.mock.timers.tick(interval * 2);
   assert.equal(updater.checks, 1);
   updater.emit('update-not-available');
