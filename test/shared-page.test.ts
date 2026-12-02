@@ -127,7 +127,7 @@ interface Script {
   unanswered?: string;
 }
 
-// Stands in for keela's page reader while one background page is read, with time under the test's control.
+// Stands in for browserclaw's page reader while one background page is read, with time under the test's control.
 async function readThrough(t: TestContext, script: Script) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const events = new EventEmitter();
@@ -256,11 +256,11 @@ void test('remembers a different committed document even if its address later ma
 void test('explains why a page could not be read, and always closes its tab', async (t) => {
   const failures: [Script, RegExp][] = [
     [{ looks: ['redirected'] }, /shared page changed address/],
-    [{ looks: ['exception'] }, /keela could not read the shared page/],
+    [{ looks: ['exception'] }, /browserclaw could not read the shared page/],
     [{ looks: [new Error('Target crashed')] }, /Target crashed/],
-    [{ looks: [], navigation: { frameId: 'frame', errorText: 'net::ERR_FAILED' } }, /keela could not open/],
-    [{ looks: [], navigation: { frameId: 'frame', isDownload: true } }, /keela could not open/],
-    [{ looks: [], navigation: {} }, /keela could not open/],
+    [{ looks: [], navigation: { frameId: 'frame', errorText: 'net::ERR_FAILED' } }, /browserclaw could not open/],
+    [{ looks: [], navigation: { frameId: 'frame', isDownload: true } }, /browserclaw could not open/],
+    [{ looks: [], navigation: {} }, /browserclaw could not open/],
     [{ looks: [], failing: 'Network.setCacheDisabled' }, /Network\.setCacheDisabled failed/],
     [{ looks: [], failing: 'Page.enable' }, /Page\.enable failed/],
   ];

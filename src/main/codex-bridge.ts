@@ -99,7 +99,7 @@ export class CodexBridge {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Connection', 'close');
     const address = server.address();
-    const nonce = req.headers['x-keela-challenge'];
+    const nonce = req.headers['x-browserclaw-challenge'];
     if (
       this.server !== server ||
       address === null ||
@@ -116,7 +116,7 @@ export class CodexBridge {
     const path = req.url ?? '';
     const supplied = Buffer.from(req.headers.authorization ?? '');
     const authorization = Buffer.from(
-      'Keela ' + createHmac('sha256', token).update(`request\0${nonce}${path}`).digest('hex'),
+      'Browserclaw ' + createHmac('sha256', token).update(`request\0${nonce}${path}`).digest('hex'),
     );
     if (supplied.length !== authorization.length || !timingSafeEqual(supplied, authorization)) {
       res.writeHead(403).end();
@@ -145,7 +145,7 @@ export class CodexBridge {
       else {
         const body = JSON.stringify(reply);
         const proof = createHmac('sha256', token).update(`response\0${nonce}${path}\0${body}`).digest('hex');
-        res.writeHead(200, { 'Content-Type': 'application/json', 'X-Keela-Proof': proof }).end(body);
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-Browserclaw-Proof': proof }).end(body);
       }
     } catch {
       if (!answered()) res.writeHead(409).end();

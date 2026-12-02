@@ -5,7 +5,7 @@ import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { trust, trustedDocument } from '../src/main/trusted-ipc';
 
 function agentsPage() {
-  const frame = { url: 'keela://app/renderer/index.html?page=report', detached: false };
+  const frame = { url: 'browserclaw://app/renderer/index.html?page=report', detached: false };
   let loading = false;
   const contents = Object.assign(new EventEmitter(), {
     mainFrame: frame,

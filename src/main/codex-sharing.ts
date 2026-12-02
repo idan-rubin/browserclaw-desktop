@@ -14,7 +14,7 @@ function setupCommand(userData: string): string {
     ? join(process.resourcesPath, 'codex-mcp.cjs')
     : join(app.getAppPath(), 'dist', 'tools', 'scripts', 'codex-mcp.cjs');
   const quote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
-  return `codex mcp add browserclaw_keela -- node ${quote(server)} --user-data ${quote(userData)}`;
+  return `codex mcp add browserclaw -- node ${quote(server)} --user-data ${quote(userData)}`;
 }
 
 // Returns the work to finish before quitting, if there is any.

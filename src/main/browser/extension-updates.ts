@@ -62,7 +62,7 @@ export class ExtensionUpdates {
   private async checkAll(): Promise<void> {
     for (const extension of this.browsing.extensions.getAllExtensions()) {
       await this.update(extension.id).catch((error: unknown) => {
-        console.error(`keela could not update ${extension.name}.`, error);
+        console.error(`browserclaw could not update ${extension.name}.`, error);
       });
     }
   }
@@ -90,18 +90,18 @@ export class ExtensionUpdates {
       await this.packages.activate(this.browsing, current.id, home);
     } catch (error) {
       await this.packages.discard(home).catch((discarding: unknown) => {
-        console.warn('keela could not clear an extension update that failed to load.', discarding);
+        console.warn('browserclaw could not clear an extension update that failed to load.', discarding);
       });
       await loadStoreExtension(this.browsing, current.id, current.path).catch((reloading: unknown) => {
         const failure = error instanceof Error ? error.message : String(error);
-        throw new Error(`${failure} The installed version could not be loaded again. Restart keela to load it.`, {
+        throw new Error(`${failure} The installed version could not be loaded again. Restart browserclaw to load it.`, {
           cause: reloading,
         });
       });
       throw error;
     }
     await this.packages.discard(current.path).catch((error: unknown) => {
-      console.warn('keela could not finish clearing an older extension version.', error);
+      console.warn('browserclaw could not finish clearing an older extension version.', error);
     });
   }
 }

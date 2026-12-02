@@ -35,7 +35,7 @@ const TRAFFIC_LIGHTS = { x: 14, y: 12 };
 const MAX_REOPENABLE = 25;
 const MAX_AGENT_TABS = 32;
 const ERR_ABORTED = -3;
-export const AGENTS_ADDRESS = 'keela://agents';
+export const AGENTS_ADDRESS = 'browserclaw://agents';
 export const PARTITION = 'persist:browser';
 export const AGENT_PARTITION = 'persist:agent-browser';
 export const SIGN_IN_PARTITION = 'agent-private-sign-in';
@@ -58,10 +58,10 @@ export interface WindowHost {
   library: Library;
   agentBrowser(): AgentBrowserState;
   trust(contents: WebContents, page: typeof TOOLBAR_PAGE | typeof AGENTS_PAGE): void;
-  focused(window: KeelaWindow): void;
+  focused(window: BrowserclawWindow): void;
   touched(): void;
-  closing(window: KeelaWindow): void;
-  tabAdded(contents: WebContents, window: KeelaWindow): void;
+  closing(window: BrowserclawWindow): void;
+  tabAdded(contents: WebContents, window: BrowserclawWindow): void;
   tabSelected(contents: WebContents): void;
   pageMenu(contents: WebContents, params: ContextMenuParams): Electron.MenuItem[];
   opensInBackground: boolean;
@@ -73,7 +73,7 @@ export interface WindowHost {
 const isWeb = (url: string): boolean => url.startsWith('http://') || url.startsWith('https://');
 const site = (url: string): string => (URL.canParse(url) ? new URL(url).origin : '');
 
-export class KeelaWindow {
+export class BrowserclawWindow {
   readonly window: BaseWindow;
   readonly toolbar: WebContentsView;
   readonly closed: Promise<void>;
@@ -105,7 +105,7 @@ export class KeelaWindow {
       minWidth: 480,
       minHeight: 320,
       show: false,
-      title: agent ? 'keela agent window' : 'browserclaw keela',
+      title: agent ? 'browserclaw agent window' : 'browserclaw',
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1f22' : '#ffffff',
       ...(mac
         ? {
@@ -251,7 +251,7 @@ export class KeelaWindow {
 
     this.window.setEnabled(false);
     let staging: WebContentsView | undefined;
-    let destination: Tab;
+    let destination: Tab | undefined;
     try {
       this.replaceTabs();
       staging = this.webView(undefined, AGENT_PARTITION);
@@ -270,29 +270,63 @@ export class KeelaWindow {
         () => {
           if (this.gone) throw new Error('The agent window closed.');
           this.privateSignIn = false;
-          return this.replaceTabs();
+          this.clearTabs();
+          return this.adopt(this.webView(), 'web', { keepFocus: true });
         },
       );
       destination = await waitForHandback(transfer, connected);
+      await this.loadHandbackTab(destination, selected?.address ?? 'about:blank', signal);
     } catch (error) {
       if (!this.gone && !closing.aborted) {
         this.privateSignIn = true;
-        this.replaceTabs(selected?.address);
+        this.replaceTabs(destination === undefined ? selected?.address : undefined);
+        if (destination !== undefined && selected !== undefined)
+          throw new Error(
+            'The agent profile was updated, but the page could not open. Hand back the blank tab to continue.',
+            {
+              cause: error,
+            },
+          );
       }
       throw error;
     } finally {
       if (staging !== undefined && !staging.webContents.isDestroyed()) staging.webContents.close();
       if (!this.gone) this.window.setEnabled(true);
     }
-    if (selected !== undefined && !destination.view.webContents.isDestroyed()) this.load(destination, selected.address);
   }
 
   private replaceTabs(address?: string): Tab {
+    this.clearTabs();
+    return this.createTab(address, { keepFocus: true });
+  }
+
+  private clearTabs(): void {
     this.closeFind(false);
     this.active = undefined;
     for (const tab of this.tabs.splice(0)) this.discard(tab);
     this.reopenable.length = 0;
-    return this.createTab(address, { keepFocus: true });
+  }
+
+  private async loadHandbackTab(tab: Tab, address: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    tab.pending = address;
+    const contents = tab.view.webContents;
+    let committed!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      committed = resolve;
+    });
+    const isDestination = (url: string): boolean => (address === 'about:blank' ? url === address : isWeb(url));
+    const navigated = (_event: Electron.Event, url: string): void => {
+      if (isDestination(url)) committed();
+    };
+    contents.on('did-navigate', navigated);
+    try {
+      await waitForHandback(Promise.race([ready, contents.loadURL(address)]), signal);
+      if (this.active !== tab || contents.isDestroyed() || !isDestination(contents.mainFrame.url))
+        throw new Error('The agent tab closed or changed before the handback finished.');
+    } finally {
+      contents.off('did-navigate', navigated);
+    }
   }
 
   onTabOpened(listener: (targetId: string, openedByPage: WebContents | undefined) => void): void {

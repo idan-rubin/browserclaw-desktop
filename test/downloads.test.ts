@@ -15,7 +15,7 @@ interface Download {
 }
 
 function downloads(t: TestContext, rules: Partial<Parameters<typeof saveDownloads>[1]>) {
-  const folder = mkdtempSync(join(tmpdir(), 'keela-downloads-'));
+  const folder = mkdtempSync(join(tmpdir(), 'browserclaw-downloads-'));
   t.after(() => {
     rmSync(folder, { recursive: true, force: true });
   });

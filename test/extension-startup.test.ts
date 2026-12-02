@@ -10,7 +10,7 @@ import { ExtensionPackages, WORKER_STOPPED } from '../src/main/browser/extension
 import { ExtensionUpdates } from '../src/main/browser/extension-updates';
 
 void test('startup awaits the latest installed extension and its worker, and reports a damaged installation', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'keela-extension-startup-'));
+  const root = await mkdtemp(join(tmpdir(), 'browserclaw-extension-startup-'));
   const packages = new ExtensionPackages(root);
   const key = Buffer.from('test installation identity');
   const id = createHash('sha256')
@@ -96,7 +96,7 @@ void test('startup awaits the latest installed extension and its worker, and rep
 });
 
 void test('an extension whose background service does not start stays loaded at startup but fails activation', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'keela-extension-worker-'));
+  const root = await mkdtemp(join(tmpdir(), 'browserclaw-extension-worker-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const packages = new ExtensionPackages(root);
   const key = Buffer.from('background service fixture');
@@ -158,7 +158,7 @@ void test('an extension whose background service does not start stays loaded at 
 });
 
 void test('an extension that cannot start is named and does not keep the others from starting', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'keela-extension-skip-'));
+  const root = await mkdtemp(join(tmpdir(), 'browserclaw-extension-skip-'));
   const packages = new ExtensionPackages(root);
   const identity = (seed: string): { id: string; key: string } => {
     const key = Buffer.from(seed);
@@ -229,7 +229,7 @@ void test('an extension that cannot start is named and does not keep the others 
 
 void test('an update that fails to load restores the previously installed version', async (t) => {
   const id = 'a'.repeat(32);
-  const root = await mkdtemp(join(tmpdir(), 'keela-extension-rollback-'));
+  const root = await mkdtemp(join(tmpdir(), 'browserclaw-extension-rollback-'));
   const packages = new ExtensionPackages(root);
   const current = { id, path: join(packages.installed, id, '1_0'), version: '1', manifest: { version: '1' } };
   let reloads = true;
@@ -276,7 +276,7 @@ void test('an update that fails to load restores the previously installed versio
     await mkdir(staged.path, { recursive: true });
     await writeFile(join(staged.path, 'manifest.json'), JSON.stringify(staged.manifest));
     await assert.rejects(updates.update(id), {
-      message: 'Fixture load error. The installed version could not be loaded again. Restart keela to load it.',
+      message: 'Fixture load error. The installed version could not be loaded again. Restart browserclaw to load it.',
     });
     assert.equal(loaded, undefined);
   } finally {
@@ -286,7 +286,7 @@ void test('an update that fails to load restores the previously installed versio
 
 void test('a store reply arriving after removal cannot stage an update or request approval', async (t) => {
   const id = 'a'.repeat(32);
-  const root = await mkdtemp(join(tmpdir(), 'keela-extension-overlap-'));
+  const root = await mkdtemp(join(tmpdir(), 'browserclaw-extension-overlap-'));
   const packages = new ExtensionPackages(root);
   const current = { id, version: '1', path: join(packages.installed, id, '1_0'), manifest: {} };
   let loaded: typeof current | null = current;
@@ -314,7 +314,7 @@ void test('a store reply arriving after removal cannot stage an update or reques
 });
 
 void test('removal retires every recognized copy before unloading and preserves unrelated packages', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'keela-extension-removal-'));
+  const root = await mkdtemp(join(tmpdir(), 'browserclaw-extension-removal-'));
   const packages = new ExtensionPackages(root);
   const key = Buffer.from('extension removal fixture');
   const id = createHash('sha256')

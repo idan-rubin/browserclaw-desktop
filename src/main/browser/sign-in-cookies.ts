@@ -216,7 +216,9 @@ export async function finishCookieHandback<T>(
   prepareAgentTab: () => T,
 ): Promise<T> {
   if (pendingWrites.has(file))
-    throw new Error('The previous sign-in transfer is still unconfirmed. Quit and reopen keela, then hand back again.');
+    throw new Error(
+      'The previous sign-in transfer is still unconfirmed. Quit and reopen browserclaw, then hand back again.',
+    );
   await recover(store, file);
   store.signal?.throwIfAborted();
   if (selection === undefined) return prepareAgentTab();

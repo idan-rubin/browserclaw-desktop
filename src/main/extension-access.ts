@@ -126,7 +126,7 @@ const FEATURE_DETAILS = new Map<string, string>([
   ],
   [
     'nativeMessaging',
-    'keela disables native messaging. Features that depend on a separate desktop program may be unavailable.',
+    'browserclaw disables native messaging. Features that depend on a separate desktop program may be unavailable.',
   ],
   ['scripting', 'Scripting can run code on sites the extension can access.'],
 ]);

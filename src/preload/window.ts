@@ -24,5 +24,5 @@ const api: WindowApi = {
   },
 };
 
-contextBridge.exposeInMainWorld('keelaWindow', api);
+contextBridge.exposeInMainWorld('browserclawWindow', api);
 injectBrowserAction();

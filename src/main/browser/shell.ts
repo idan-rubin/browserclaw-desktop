@@ -14,7 +14,7 @@ import { startedWithin } from '../unstarted-extensions';
 import { canRequestSystemAccess } from './background-pages';
 import { Extensions } from './extensions';
 import { serveOwnPages } from './own-pages';
-import { AGENT_PARTITION, KeelaWindow, PARTITION, SIGN_IN_PARTITION } from './window';
+import { AGENT_PARTITION, BrowserclawWindow, PARTITION, SIGN_IN_PARTITION } from './window';
 
 const NEW_TAB_TILES = 'renderer/newtab/tiles.json';
 const TILES_SHOWN = 8;
@@ -88,8 +88,8 @@ const opensInTab = (url: string | undefined): string | undefined =>
 export class BrowserShell {
   agent: AgentControls | undefined;
   readonly extensions: Extensions;
-  private readonly windows = new Set<KeelaWindow>();
-  private front: KeelaWindow | undefined;
+  private readonly windows = new Set<BrowserclawWindow>();
+  private front: BrowserclawWindow | undefined;
   private saving: NodeJS.Timeout | undefined;
   private frozen = false;
   private readyForWindows = false;
@@ -180,7 +180,7 @@ export class BrowserShell {
         return this.open(address === undefined ? {} : { address }).window;
       },
       removeWindow: (window) => {
-        void this.keela(window)?.close();
+        void this.appWindow(window)?.close();
       },
       selectedTab: (toolbar) => this.windowOf(toolbar)?.state().activeContentsId,
       windowOf: (contents) => this.holder(contents)?.window,
@@ -217,9 +217,9 @@ export class BrowserShell {
     this.frozen = true;
   }
 
-  open(options: { agent?: boolean; address?: string; saved?: SavedWindow } = {}): KeelaWindow {
-    if (!this.readyForWindows) throw new Error('keela is still loading your extensions.');
-    const window = new KeelaWindow(
+  open(options: { agent?: boolean; address?: string; saved?: SavedWindow } = {}): BrowserclawWindow {
+    if (!this.readyForWindows) throw new Error('browserclaw is still loading your extensions.');
+    const window = new BrowserclawWindow(
       {
         library: this.library,
         agentBrowser: () => this.agent?.state() ?? { running: false },
@@ -241,7 +241,7 @@ export class BrowserShell {
           this.extensions.selectTab(contents);
         },
         pageMenu: (contents, params) => this.extensions.menuItems(contents, params),
-        opensInBackground: process.env.BROWSERCLAW_KEELA_TEST === '1',
+        opensInBackground: process.env.BROWSERCLAW_TEST === '1',
         openAgents: () => {
           this.openAgents(window);
         },
@@ -287,7 +287,7 @@ export class BrowserShell {
     this.openPersonalTab(url);
   }
 
-  current(): KeelaWindow | undefined {
+  current(): BrowserclawWindow | undefined {
     return this.front;
   }
 
@@ -348,7 +348,7 @@ export class BrowserShell {
         const { response } = await dialog.showMessageBox(owner.window, {
           type: 'question',
           message: question(origin, devices),
-          detail: 'keela remembers your answer. You can reset it in the Site Permissions menu.',
+          detail: 'browserclaw remembers your answer. You can reset it in the Site Permissions menu.',
           buttons: ['Allow', 'Don’t Allow'],
           defaultId: 1,
           cancelId: 1,
@@ -361,7 +361,7 @@ export class BrowserShell {
           decide(false);
           dialog.showErrorBox(
             'Permission request failed',
-            'keela could not apply the permission decision. Access was denied.',
+            'browserclaw could not apply the permission decision. Access was denied.',
           );
         });
     });
@@ -395,24 +395,24 @@ export class BrowserShell {
     } catch {
       dialog.showErrorBox(
         'Could not reset site permissions',
-        'The previous permissions are still saved. Check that keela can write to its app data folder, then try again.',
+        'The previous permissions are still saved. Check that browserclaw can write to its app data folder, then try again.',
       );
     }
   }
 
-  private mine(): KeelaWindow | undefined {
+  private mine(): BrowserclawWindow | undefined {
     return [this.front, ...this.windows].find((window) => window !== undefined && !window.agent);
   }
 
-  private holder(contents: WebContents): KeelaWindow | undefined {
+  private holder(contents: WebContents): BrowserclawWindow | undefined {
     return [...this.windows].find((window) => window.holds(contents));
   }
 
-  private keela(window: Electron.BaseWindow): KeelaWindow | undefined {
+  private appWindow(window: Electron.BaseWindow): BrowserclawWindow | undefined {
     return [...this.windows].find((candidate) => candidate.window === window);
   }
 
-  private windowOf(contents: WebContents): KeelaWindow | undefined {
+  private windowOf(contents: WebContents): BrowserclawWindow | undefined {
     return [...this.windows].find((window) => window.toolbar.webContents === contents);
   }
 }

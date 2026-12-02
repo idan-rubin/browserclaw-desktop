@@ -33,7 +33,7 @@ const signedIn: Cookie = { ...installed, session: true, expires: -1 };
 const expired = { ...installed, value: '', expires: 1 };
 
 function journal(t: TestContext): string {
-  const folder = mkdtempSync(join(tmpdir(), 'keela-sign-in-'));
+  const folder = mkdtempSync(join(tmpdir(), 'browserclaw-sign-in-'));
   t.after(() => {
     rmSync(folder, { recursive: true, force: true });
   });

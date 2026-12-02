@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { ExtensionHost, Extensions } from '../src/main/browser/extensions';
 
 const fromApp = () => createRequire(join(app.getAppPath(), 'package.json'));
-const answer = process.env.KEELA_TEST_PROMPT_ANSWER;
+const answer = process.env.BROWSERCLAW_TEST_PROMPT_ANSWER;
 if (answer !== undefined) {
   let host: ExtensionHost;
   app.once('ready', () => {

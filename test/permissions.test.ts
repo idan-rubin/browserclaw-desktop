@@ -7,7 +7,7 @@ import type { TestContext } from 'node:test';
 import { permissionOrigin, Permissions, question, requested } from '../src/main/permissions';
 
 function folder(t: TestContext): string {
-  const dir = mkdtempSync(join(tmpdir(), 'keela-permissions-'));
+  const dir = mkdtempSync(join(tmpdir(), 'browserclaw-permissions-'));
   t.after(() => {
     rmSync(dir, { recursive: true, force: true });
   });

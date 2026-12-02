@@ -12,7 +12,7 @@ export interface CodexPagePreview {
 export type AgentBrowserState =
   { running: false } | { running: true; control: 'agent' | 'user'; agentConnected: boolean };
 
-export interface KeelaApi {
+export interface BrowserclawApi {
   getCodexState(): Promise<CodexSharingState>;
   previewCodexPage(url: string): Promise<CodexPagePreview>;
   discardCodexPreview(previewId: string): Promise<void>;

@@ -38,7 +38,7 @@ void test('the selected personal tab receives temporary access until a cross-ori
   const contents = Object.assign(new EventEmitter(), { id: 10, getURL: () => origin + '/' });
   const previous = Object.assign(new EventEmitter(), { id: 11, getURL: () => 'https://previous.test/' });
   const tabs = new Map([contents, previous].map((tab) => [tab.id, tab]));
-  const page = { url: 'keela://app/renderer/browser/index.html' };
+  const page = { url: 'browserclaw://app/renderer/browser/index.html' };
   const toolbar = { session: TOOLBAR, mainFrame: page };
   const clickEvent = { type: 'frame', sender: toolbar, senderFrame: page };
   const router = {

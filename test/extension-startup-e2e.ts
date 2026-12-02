@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ElectronApplication } from 'playwright-core';
-import { exec, launchKeela, launchOptions, toolbar } from './harness';
+import { exec, launchBrowserclaw, launchOptions, toolbar } from './harness';
 
 interface Shown {
   message: string;
@@ -14,7 +14,7 @@ interface Shown {
 
 export async function checkDamagedExtensionStartup(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), 'browserclaw-extension-startup-'));
-  const userData = join(temp, 'keela data');
+  const userData = join(temp, 'browserclaw data');
   const damaged = 'a'.repeat(32);
   mkdirSync(join(userData, 'Extensions', damaged, '1_0'), { recursive: true });
   writeFileSync(join(userData, 'Extensions', damaged, '1_0', 'manifest.json'), '{');
@@ -22,18 +22,18 @@ export async function checkDamagedExtensionStartup(): Promise<void> {
   const prompt = (): Shown => JSON.parse(readFileSync(report, 'utf8')) as Shown;
   let app: ElectronApplication | undefined;
   try {
-    const options = launchOptions(userData, { KEELA_TEST_PROMPT_ANSWER: 'Quit' });
+    const options = launchOptions(userData, { BROWSERCLAW_TEST_PROMPT_ANSWER: 'Quit' });
     const executable = options.executablePath ?? (createRequire(__filename)('electron') as string);
     const { stderr } = await exec(executable, options.args, { cwd: options.cwd, env: options.env, timeout: 30_000 });
     assert.ok(existsSync(report), 'The startup fixture exited before asking about the damaged extension. ' + stderr);
     assert.equal(prompt().windows, 0, 'Declining must exit without having opened a personal window.');
     rmSync(report);
 
-    app = await launchKeela(userData, { KEELA_TEST_PROMPT_ANSWER: 'Open Anyway' });
+    app = await launchBrowserclaw(userData, { BROWSERCLAW_TEST_PROMPT_ANSWER: 'Open Anyway' });
     await toolbar(app);
     const asked = prompt();
     assert.equal(asked.message, 'An installed extension could not start.');
-    assert.deepEqual(asked.blocked, Array(2).fill('keela is still loading your extensions.'));
+    assert.deepEqual(asked.blocked, Array(2).fill('browserclaw is still loading your extensions.'));
   } finally {
     await app?.close().catch(() => undefined);
     rmSync(temp, { recursive: true, force: true, maxRetries: 10 });

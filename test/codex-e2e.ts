@@ -7,15 +7,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ElectronApplication, Page } from 'playwright-core';
-import type { KeelaApi } from '../src/shared/api';
-import { callKeelaTool } from './codex-model';
+import type { BrowserclawApi } from '../src/shared/api';
+import { callBrowserclawTool } from './codex-model';
 import { checkExtensionPermissions } from './extension-policy-e2e';
 import { checkDamagedExtensionStartup } from './extension-startup-e2e';
 import {
   close,
   codexCli,
   exec,
-  launchKeela,
+  launchBrowserclaw,
   listen,
   openAgentsPage,
   pageAt,
@@ -25,7 +25,7 @@ import {
 
 declare global {
   interface Window {
-    browserclaw: KeelaApi;
+    browserclaw: BrowserclawApi;
   }
 }
 
@@ -182,7 +182,10 @@ async function verifyClosedReport(app: ElectronApplication, report: number, orig
     await delay(100);
     remaining = await openPages(app);
   }
-  assert.ok(!remaining.has(report), 'The page keela opened for the report is still open five seconds after the read.');
+  assert.ok(
+    !remaining.has(report),
+    'The page browserclaw opened for the report is still open five seconds after the read.',
+  );
   const lost = [...original].filter((id) => !remaining.has(id));
   assert.equal(lost.length, 0, 'Reading the report must leave every open page alone.');
 }
@@ -190,10 +193,10 @@ async function verifyClosedReport(app: ElectronApplication, report: number, orig
 async function main(): Promise<void> {
   await checkDamagedExtensionStartup();
   const temp = mkdtempSync(join(tmpdir(), 'browserclaw-codex-'));
-  const keelaData = join(temp, 'keela data');
+  const browserclawData = join(temp, 'browserclaw data');
   const codexHome = join(temp, 'codex');
   const cwd = join(temp, 'project');
-  for (const dir of [keelaData, codexHome, cwd]) mkdirSync(dir);
+  for (const dir of [browserclawData, codexHome, cwd]) mkdirSync(dir);
   let redirectDestinationVisits = 0;
   const destination = createServer((req, res) => {
     if (req.url === '/embedded-report') {
@@ -209,10 +212,10 @@ async function main(): Promise<void> {
   const site = fixture(destinationOrigin + '/final-report');
   const base = await listen(site.server);
   assert.equal((await fetch(base + '/report', { redirect: 'manual' })).status, 303);
-  writeFileSync(join(keelaData, 'permissions.json'), JSON.stringify({ [base]: { notifications: true } }));
+  writeFileSync(join(browserclawData, 'permissions.json'), JSON.stringify({ [base]: { notifications: true } }));
   let app: ElectronApplication | undefined;
   try {
-    app = await launchKeela(keelaData);
+    app = await launchBrowserclaw(browserclawData);
     const bar = await toolbar(app);
     await bar.locator('#address').fill(base + '/login');
     await bar.locator('#address').press('Enter');
@@ -240,14 +243,19 @@ async function main(): Promise<void> {
     const agents = await openAgentsPage(app);
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
     // Model an upgrade from an installation whose Electron executable is gone.
-    const legacy = [join(temp, 'old-keela'), 'codex-mcp.cjs', '--user-data', keelaData];
-    await exec(codexCli, ['mcp', 'add', 'browserclaw_keela', '--env', 'ELECTRON_RUN_AS_NODE=1', '--', ...legacy], {
+    const legacy = [join(temp, 'previous-app'), 'codex-mcp.cjs', '--user-data', browserclawData];
+    const cli = {
       cwd,
       env: { PATH: process.env.PATH, CODEX_HOME: codexHome },
       timeout: 30_000,
-    });
-    await registerWithCodex(app, agents, codexHome, cwd, keelaData);
-    assert.doesNotMatch(readFileSync(join(codexHome, 'config.toml'), 'utf8'), /ELECTRON_RUN_AS_NODE/);
+    };
+    await exec(codexCli, ['mcp', 'add', 'previous_desktop', '--env', 'ELECTRON_RUN_AS_NODE=1', '--', ...legacy], cli);
+    const list = await agents.getByText('codex mcp list', { exact: true }).innerText();
+    assert.match((await exec(codexCli, list.split(' ').slice(1), cli)).stdout, /previous_desktop/);
+    const remove = await agents.getByText('codex mcp remove OLD_NAME', { exact: true }).innerText();
+    await exec(codexCli, remove.replace('OLD_NAME', 'previous_desktop').split(' ').slice(1), cli);
+    await registerWithCodex(app, agents, codexHome, cwd, browserclawData);
+    assert.doesNotMatch(readFileSync(join(codexHome, 'config.toml'), 'utf8'), /previous_desktop|ELECTRON_RUN_AS_NODE/);
     await agents.locator('#shared-url').fill(base + '/report#figures');
     const original = await openPages(app);
     const tabs = await bar.locator('.tab').count();
@@ -269,7 +277,7 @@ async function main(): Promise<void> {
     assert.equal(
       await notificationAccess(editor),
       'denied',
-      'A check that names no page is refused for a site while keela reads it in the background.',
+      'A check that names no page is refused for a site while browserclaw reads it in the background.',
     );
     site.release();
     await verifyClosedReport(app, report, original);
@@ -280,7 +288,7 @@ async function main(): Promise<void> {
     await agents.locator('#preview-text').filter({ hasText: site.reportText }).waitFor();
     assert.ok(site.supplementVisits() > 0, 'An approved page can load a child document.');
     assert.equal(await agents.locator('#preview-title').textContent(), 'Quarterly report');
-    const unapproved = await callKeelaTool({
+    const unapproved = await callBrowserclawTool({
       codexHome,
       cwd,
       tool: 'read_shared_page',
@@ -289,11 +297,11 @@ async function main(): Promise<void> {
     assert.ok(!unapproved.modelInput.some((input) => input.includes(site.reportText)));
     await agents.locator('#approve-page').click();
     await agents.locator('#stop-sharing').waitFor();
-    const { output, modelInput } = await callKeelaTool({
+    const { output, modelInput } = await callBrowserclawTool({
       codexHome,
       cwd,
       tool: 'read_shared_page',
-      prompt: 'Read the shared report with browserclaw keela and return its verification marker.',
+      prompt: 'Read the shared report with browserclaw and return its verification marker.',
     });
     assert.ok(modelInput[0]?.includes(site.reportText) !== true, 'The prompt already contained the marker.');
     assert.ok(
@@ -413,7 +421,9 @@ async function main(): Promise<void> {
     await reopened.locator('#shared-url').fill(base + '/report');
     await reopened.locator('#share-page').click();
     await reopened.locator('#preview-title').filter({ hasText: 'Quarterly report' }).waitFor();
-    console.log('PASS: Codex read the signed-in report in keela while the editor tab kept focus, text and selection.');
+    console.log(
+      'PASS: Codex read the signed-in report in browserclaw while the editor tab kept focus, text and selection.',
+    );
   } finally {
     site.finishNavigation();
     site.release();

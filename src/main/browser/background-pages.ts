@@ -78,7 +78,7 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
         this.shut(params.targetId);
         return undefined;
       default:
-        throw new Error(`keela's page reader does not answer ${method}.`);
+        throw new Error(`browserclaw's page reader does not answer ${method}.`);
     }
   }
 
@@ -142,7 +142,7 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
       frameTree: { frame: { id: string } };
     };
     const topFrame = frameTree.frame.id;
-    if (!topFrame) throw new Error('keela could not identify the preview frame.');
+    if (!topFrame) throw new Error('browserclaw could not identify the preview frame.');
     const requestAddress = this.address.split('#', 1)[0];
     inspector.on('message', (_event, method: string, params: unknown) => {
       if (method === 'Fetch.requestPaused') {
@@ -176,7 +176,7 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
       this.emit(MESSAGE, { sessionId: id, message: JSON.stringify({ id: sequence, ...result }) });
     };
     if (this.blocked || !READER_COMMANDS.has(method)) {
-      reply({ error: { message: `keela's page reader does not send ${method}.` } });
+      reply({ error: { message: `browserclaw's page reader does not send ${method}.` } });
       return;
     }
     this.page(id)

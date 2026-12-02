@@ -208,7 +208,7 @@ export function protectMenuRendering(instance: unknown): void {
       try {
         result.push(...build.call(scoped(id, document, target), contents, params));
       } catch (error) {
-        console.warn('keela could not display an extension menu.', error);
+        console.warn('browserclaw could not display an extension menu.', error);
       }
     }
     return result;
@@ -220,7 +220,7 @@ export function protectMenuRendering(instance: unknown): void {
       const view = scoped(id, menuAddress(active?.getURL()));
       return view.buildMenuItemsForExtension(id, kind);
     } catch (error) {
-      console.warn('keela could not display an extension action menu.', error);
+      console.warn('browserclaw could not display an extension action menu.', error);
       return [];
     }
   };

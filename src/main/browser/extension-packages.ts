@@ -116,7 +116,7 @@ async function startWorker(browsing: Session, extension: Extension): Promise<boo
       return true;
     } catch (error) {
       if (Date.now() >= until) {
-        console.warn(`keela could not start the background service of ${extension.name}.`, error);
+        console.warn(`browserclaw could not start the background service of ${extension.name}.`, error);
         return false;
       }
       await delay(100);
@@ -242,7 +242,7 @@ export class ExtensionPackages {
     for (const path of ordered) {
       if (expected !== undefined && path !== root && files.has(pendingName(path))) {
         await this.discard(path).catch((error: unknown) => {
-          console.warn('keela could not finish clearing an incomplete extension installation.', error);
+          console.warn('browserclaw could not finish clearing an incomplete extension installation.', error);
         });
         continue;
       }
@@ -282,7 +282,7 @@ export class ExtensionPackages {
 
   clearStaging(): Promise<void> {
     return rm(this.staging, REMOVAL).catch((error: unknown) => {
-      console.warn('keela could not finish clearing extension staging.', error);
+      console.warn('browserclaw could not finish clearing extension staging.', error);
     });
   }
 

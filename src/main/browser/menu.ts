@@ -4,9 +4,9 @@ import type { Visit } from '../library';
 import { WEB_STORE } from './web-store';
 import type { Installed } from './extensions';
 import type { BrowserShell } from './shell';
-import type { KeelaWindow } from './window';
+import type { BrowserclawWindow } from './window';
 
-export const APP_NAME = 'keela';
+export const APP_NAME = 'browserclaw';
 const HISTORY_SHOWN = 15;
 const BOOKMARKS_SHOWN = 40;
 const LABEL_CHARS = 60;
@@ -19,13 +19,13 @@ function label(page: Visit): string {
 export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] {
   const mac = process.platform === 'darwin';
   const inWindow =
-    (action: (window: KeelaWindow) => void): (() => void) =>
+    (action: (window: BrowserclawWindow) => void): (() => void) =>
     () => {
       const window = shell.current();
       if (window !== undefined) action(window);
     };
   const inAnyWindow =
-    (action: (window: KeelaWindow) => void): (() => void) =>
+    (action: (window: BrowserclawWindow) => void): (() => void) =>
     () => {
       action(shell.current() ?? shell.open());
     };
@@ -392,7 +392,7 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
       role: 'help',
       submenu: [
         {
-          label: 'keela on GitHub',
+          label: `${APP_NAME} desktop on GitHub`,
           click: () => {
             void desktop.openExternal('https://github.com/idan-rubin/browserclaw-desktop');
           },

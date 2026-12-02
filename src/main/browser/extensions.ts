@@ -192,7 +192,7 @@ export class Extensions {
     if (extension === null || !EXTENSION_ID.test(extension.id)) return false;
     const { response } = await ask(owner, {
       type: 'question',
-      message: `Remove ${extensionLabel(extension.name)} from keela?\nExtension ID ${extension.id}`,
+      message: `Remove ${extensionLabel(extension.name)} from browserclaw?\nExtension ID ${extension.id}`,
       buttons: ['Remove', 'Cancel'],
       defaultId: 1,
       cancelId: 1,
@@ -207,7 +207,7 @@ export class Extensions {
       } catch {
         await ask(owner?.isDestroyed() === true ? undefined : owner, {
           type: 'error',
-          message: 'keela could not finish removing this extension.',
+          message: 'browserclaw could not finish removing this extension.',
           detail: 'Check that the app can write to your browser profile, then try Remove again.',
         });
         return false;
@@ -230,7 +230,7 @@ export class Extensions {
     } catch (error) {
       await ask(owner?.isDestroyed() === true ? undefined : owner, {
         type: 'error',
-        message: 'keela could not update this extension.',
+        message: 'browserclaw could not update this extension.',
         detail: error instanceof Error ? error.message : String(error),
       });
     }
@@ -244,7 +244,7 @@ export class Extensions {
   private confirm(staged: Staged, frame: WebFrameMain): Promise<boolean> {
     return approve(
       this.owner(frame),
-      `Add ${extensionLabel(staged.name)} to keela?\nExtension ID ${staged.id}`,
+      `Add ${extensionLabel(staged.name)} to browserclaw?\nExtension ID ${staged.id}`,
       installAccessDetails(staged.manifest),
       'Add Extension',
     );

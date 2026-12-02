@@ -62,7 +62,7 @@ function documentFor(contents: WebContents, frame: WebFrameMain | null, channel:
 
 export function trustedDocument(event: IpcMainInvokeEvent, channel: string): AbortSignal {
   const doc = documentFor(event.sender, event.senderFrame, channel);
-  if (doc === undefined) throw new Error('This page cannot use keela.');
+  if (doc === undefined) throw new Error('This page cannot use browserclaw.');
   return doc;
 }
 

@@ -10,7 +10,7 @@ const OLDEST_MANIFEST = 3;
 const FIXED_ANSWERS: Record<string, unknown> = {
   'chromeWebstore.enableAppLauncher': true,
   'chromeWebstore.getBrowserLogin': '',
-  'chromeWebstore.getFullChromeVersion': { version_number: process.versions.chrome, app_name: 'keela' },
+  'chromeWebstore.getFullChromeVersion': { version_number: process.versions.chrome, app_name: 'browserclaw' },
   'chromeWebstore.getIsLauncherEnabled': true,
   'chromeWebstore.getMV2DeprecationStatus': 'soft_disable',
   'chromeWebstore.getReferrerChain': 'EgIIAA==',
@@ -103,7 +103,7 @@ export async function serveWebStore(
       const home = await packages.adopt(id, staged);
       const extension = await packages.activate(browsing, id, home).catch(async (error: unknown) => {
         await packages.discard(home).catch((discarding: unknown) => {
-          console.warn('keela could not clear an extension that failed to install.', discarding);
+          console.warn('browserclaw could not clear an extension that failed to install.', discarding);
         });
         throw error;
       });
@@ -135,7 +135,7 @@ export async function serveWebStore(
     try {
       return { result: await install(id, frame) };
     } catch (error) {
-      console.error('keela could not add an extension.', error);
+      console.error('browserclaw could not add an extension.', error);
       return { result: 'install_error', message: error instanceof Error ? error.message : String(error) };
     }
   });
@@ -146,7 +146,9 @@ export async function serveWebStore(
   answer('chromeWebstore.install', (_frame, id) => (installed(id) ? 'success' : 'install_error'));
   answer('chrome.management.setEnabled', (_frame, id, enabled) => {
     if (installed(id) && enabled === true) return true;
-    throw new Error('keela manages installed extensions in its Extensions menu. Remove an extension there to stop it.');
+    throw new Error(
+      'browserclaw manages installed extensions in its Extensions menu. Remove an extension there to stop it.',
+    );
   });
 
   answer('chrome.management.getAll', () => browsing.extensions.getAllExtensions().map(described));

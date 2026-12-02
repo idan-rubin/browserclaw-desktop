@@ -31,9 +31,9 @@ export function close(server: Server): Promise<void> {
 }
 
 export function launchOptions(userData: string, env: Record<string, string> = {}) {
-  const packaged = process.env.BROWSERCLAW_KEELA_EXECUTABLE ?? '';
+  const packaged = process.env.BROWSERCLAW_EXECUTABLE ?? '';
   const source =
-    env.KEELA_TEST_PROMPT_ANSWER === undefined
+    env.BROWSERCLAW_TEST_PROMPT_ANSWER === undefined
       ? [root]
       : ['-r', join(root, 'dist', 'tools', 'test', 'startup-fixture.cjs'), root];
   return {
@@ -47,14 +47,14 @@ export function launchOptions(userData: string, env: Record<string, string> = {}
       ...Object.fromEntries(
         Object.entries(process.env).filter((pair): pair is [string, string] => pair[1] !== undefined),
       ),
-      BROWSERCLAW_KEELA_TEST: '1',
-      BROWSERCLAW_KEELA_USER_DATA: userData,
+      BROWSERCLAW_TEST: '1',
+      BROWSERCLAW_USER_DATA: userData,
       ...env,
     },
   };
 }
 
-export function launchKeela(userData: string, env: Record<string, string> = {}): Promise<ElectronApplication> {
+export function launchBrowserclaw(userData: string, env: Record<string, string> = {}): Promise<ElectronApplication> {
   return electron.launch(launchOptions(userData, env));
 }
 
@@ -63,7 +63,7 @@ export async function pageAt(app: ElectronApplication, path: string): Promise<Pa
   for (;;) {
     const found = app.windows().find((page) => page.url().split('?')[0]?.endsWith(path) === true);
     if (found !== undefined) return found;
-    assert.ok(Date.now() < deadline, `keela never showed ${path}.`);
+    assert.ok(Date.now() < deadline, `browserclaw never showed ${path}.`);
     await delay(50);
   }
 }
@@ -77,7 +77,7 @@ export async function openAgentsPage(app: ElectronApplication): Promise<Page> {
   return pageAt(app, '/renderer/index.html');
 }
 
-// Copies the setup command from keela and runs it, the way a person would in Terminal.
+// Copies the setup command from the app and runs it, the way a person would in Terminal.
 export async function registerWithCodex(
   app: ElectronApplication,
   page: Page,
@@ -96,11 +96,11 @@ export async function registerWithCodex(
     packaged: app.isPackaged,
   }));
   const helper = packaged ? join(resources, 'codex-mcp.cjs') : join(root, 'dist', 'tools', 'scripts', 'codex-mcp.cjs');
-  const args = ['mcp', 'add', 'browserclaw_keela', '--', 'node', helper, '--user-data', userData];
+  const args = ['mcp', 'add', 'browserclaw', '--', 'node', helper, '--user-data', userData];
   const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
   assert.ok(
-    command === `codex mcp add browserclaw_keela -- node ${quote(helper)} --user-data ${quote(userData)}`,
-    'The copied command must start keela’s bundled helper with Node.js.',
+    command === `codex mcp add browserclaw -- node ${quote(helper)} --user-data ${quote(userData)}`,
+    'The copied command must start browserclaw’s bundled helper with Node.js.',
   );
   await exec(codexCli, args, {
     cwd,

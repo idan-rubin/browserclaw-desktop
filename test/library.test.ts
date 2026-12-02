@@ -8,7 +8,7 @@ import { Library } from '../src/main/library';
 import { MAX_ICON_BYTES } from '../src/shared/favicon';
 
 function folder(t: TestContext): string {
-  const dir = mkdtempSync(join(tmpdir(), 'keela-library-'));
+  const dir = mkdtempSync(join(tmpdir(), 'browserclaw-library-'));
   t.after(() => {
     rmSync(dir, { recursive: true, force: true });
   });

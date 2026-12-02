@@ -8,7 +8,7 @@ function startPrompt(message: string, reasons: string): MessageBoxOptions {
   return {
     type: 'warning',
     message,
-    detail: `${reasons}\n\nkeela can open anyway. Pages will load without what could not start.`,
+    detail: `${reasons}\n\nbrowserclaw can open anyway. Pages will load without what could not start.`,
     buttons: ['Open Anyway', 'Restart', 'Show Extensions Folder and Quit', 'Quit'],
     defaultId: CHOICES.indexOf('open'),
     cancelId: CHOICES.indexOf('quit'),
@@ -23,7 +23,7 @@ export function unstartedPrompt(unstarted: readonly string[]): MessageBoxOptions
 
 export const unloadedPrompt = (error: unknown): MessageBoxOptions =>
   startPrompt(
-    'keela could not load your installed extensions.',
+    'browserclaw could not load your installed extensions.',
     error instanceof Error ? error.message : String(error),
   );
 

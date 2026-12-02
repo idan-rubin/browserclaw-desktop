@@ -1,8 +1,8 @@
-import type { AgentBrowserState, CodexSharingState, KeelaApi } from '../shared/api';
+import type { AgentBrowserState, CodexSharingState, BrowserclawApi } from '../shared/api';
 
 declare global {
   interface Window {
-    browserclaw: KeelaApi;
+    browserclaw: BrowserclawApi;
   }
 }
 
@@ -63,7 +63,7 @@ function initCodexSharing(): void {
     share.hidden = sharing || previewId !== undefined;
     stop.hidden = !sharing;
     status.textContent = sharing
-      ? 'Sharing the copy you approved. Ask Codex to read it with browserclaw keela.'
+      ? 'Sharing the copy you approved. Ask Codex to read it with browserclaw.'
       : 'Page sharing is off.';
   }
 
@@ -205,7 +205,7 @@ function initCodexSetup(): void {
     api
       .copyCodexCommand()
       .then(() => {
-        copyStatus.textContent = 'Copied. Paste into Terminal to register browserclaw keela with Codex.';
+        copyStatus.textContent = 'Copied. Paste into Terminal to register browserclaw with Codex.';
       })
       .catch((err: unknown) => {
         copyStatus.textContent = messageOf(err);

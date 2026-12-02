@@ -7,7 +7,7 @@ import type { TestContext } from 'node:test';
 import { restorable, SessionStore } from '../src/main/session-store';
 
 function folder(t: TestContext): string {
-  const dir = mkdtempSync(join(tmpdir(), 'keela-session-'));
+  const dir = mkdtempSync(join(tmpdir(), 'browserclaw-session-'));
   t.after(() => {
     rmSync(dir, { recursive: true, force: true });
   });
@@ -19,7 +19,7 @@ void test('only web pages and local files come back after a restart', () => {
   assert.equal(restorable('http://127.0.0.1:8080/'), true);
   assert.equal(restorable('file:///Users/me/page.html'), true);
   assert.equal(restorable(''), false);
-  assert.equal(restorable('keela://agents'), false);
+  assert.equal(restorable('browserclaw://agents'), false);
   assert.equal(restorable('javascript:alert(1)'), false);
 });
 
@@ -48,7 +48,7 @@ void test('drops what it cannot reopen and repairs the rest', (t) => {
   const file = join(folder(t), 'session.json');
   const store = new SessionStore(file);
   store.save([
-    { tabs: [{ url: 'keela://agents', title: 'Agents' }], active: 0 },
+    { tabs: [{ url: 'browserclaw://agents', title: 'Agents' }], active: 0 },
     {
       tabs: [
         { url: 'javascript:alert(1)', title: 'No' },

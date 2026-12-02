@@ -7,21 +7,21 @@
       content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:"
     />
     <meta name="color-scheme" content="light dark" />
-    <title>browserclaw keela</title>
+    <title>browserclaw</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <header class="bar">
-      <h1 class="brand">browser<span>claw</span> keela</h1>
+      <h1 class="brand">browser<span>claw</span></h1>
     </header>
 
     <main class="layout">
       <section class="card" aria-labelledby="setup-heading">
         <h2 id="setup-heading">Connect Codex</h2>
         <p class="hint">
-          Install Node.js 22 or later, then copy and run the setup command in Terminal. If your old command used
-          <code>ELECTRON_RUN_AS_NODE=1</code>, run the new command to replace it. Start a new Codex session to use the
-          tool.
+          Install Node.js 22 or later. If you previously registered this app under another name, find it with
+          <code>codex mcp list</code> and run <code>codex mcp remove OLD_NAME</code> with that name. Then copy and run
+          the setup command in Terminal and start a new Codex session.
         </p>
         <div class="actions">
           <button id="copy-codex-command" type="button">Copy setup command</button>
@@ -62,7 +62,7 @@
       <section class="card" aria-labelledby="agent-heading">
         <h2 id="agent-heading">Let Codex act in a browser</h2>
         <p class="hint">
-          Use Node.js 22 or later with npm and run <code>npm install browserclaw</code> in your Codex project. keela
+          Use Node.js 22 or later with npm and run <code>npm install browserclaw</code> in your Codex project. The app
           opens a window for Codex. You start in a private sign-in tab. Enter the site’s address yourself. Hand back
           opens a fresh copy of the selected page for Codex and replaces its old agent cookies. Removing a shared domain
           cookie can sign the agent out on related sites. Take control disconnects Codex and opens a new blank sign-in

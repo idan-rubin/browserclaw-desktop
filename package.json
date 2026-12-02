@@ -1,9 +1,9 @@
 {
-  "name": "browserclaw-keela",
+  "name": "browserclaw-desktop",
   "productName": "browserclaw",
   "version": "0.1.0",
   "private": true,
-  "description": "browserclaw keela app: let your coding agent read and act on pages in Chrome",
+  "description": "browserclaw desktop: a web browser with a window for your coding agent",
   "author": "Idan Rubin",
   "license": "MIT",
   "homepage": "https://github.com/idan-rubin/browserclaw-desktop#readme",
@@ -27,7 +27,7 @@
     "test:codex": "tsx test/codex-e2e.ts",
     "test:agent": "tsx test/agent-e2e.ts",
     "dist:mac": "electron-builder --mac --publish never --config electron-builder.adhoc.yml",
-    "dist:mac:release": "electron-builder --mac --publish never -c.forceCodeSigning=true && xcrun stapler validate release/mac-arm64/keela.app",
+    "dist:mac:release": "electron-builder --mac --publish never -c.forceCodeSigning=true && xcrun stapler validate release/mac-arm64/browserclaw.app",
     "dist:dir": "electron-builder --dir --publish never --config electron-builder.adhoc.yml",
     "dist:test": "electron-builder --dir --publish never --config electron-builder.test.yml"
   },

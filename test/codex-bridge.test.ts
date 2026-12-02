@@ -26,8 +26,8 @@ function discovery(file: string): Discovery {
     authorized: (path = '/read') => {
       const nonce = randomBytes(32).toString('hex');
       return {
-        authorization: 'Keela ' + createHmac('sha256', token).update(`request\0${nonce}${path}`).digest('hex'),
-        'x-keela-challenge': nonce,
+        authorization: 'Browserclaw ' + createHmac('sha256', token).update(`request\0${nonce}${path}`).digest('hex'),
+        'x-browserclaw-challenge': nonce,
       };
     },
   };

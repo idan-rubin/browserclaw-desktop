@@ -12,9 +12,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { ElectronApplication, Page } from 'playwright-core';
 import type { AgentChrome } from '../src/main/agent-browser';
 import { localFilesAreIsolated } from '../src/main/browser/local-files';
-import { callKeelaTool } from './codex-model';
+import { callBrowserclawTool } from './codex-model';
 import { eventually } from './eventually';
-import { close, codexCli, launchKeela, listen, openAgentsPage, registerWithCodex, root, pageAt } from './harness';
+import { close, codexCli, launchBrowserclaw, listen, openAgentsPage, registerWithCodex, root, pageAt } from './harness';
 
 const agentScript = join(root, 'dist', 'tools', 'test', 'agent-script.js');
 
@@ -108,7 +108,10 @@ function shop() {
       else if (path === '/receipt') reply = page('<!doctype html><title>Receipt</title><h1>Receipt</h1>');
       else if (path === '/partner-offer') reply = page('<!doctype html><title>Offer</title><h1>Offer</h1>');
       if (RECORDED.has(path)) seen.push(`${String(reply.status)} ${req.url ?? ''}`);
-      res.writeHead(reply.status, reply.headers).end(reply.body);
+      const send = (): void => {
+        res.writeHead(reply.status, reply.headers).end(reply.body);
+      };
+      if (path !== '/account' || !signedIn || !events.emit('signed-in-account', send)) send();
     });
   });
   return {
@@ -116,6 +119,10 @@ function shop() {
     password,
     seen,
     pendingNavigation,
+    holdNextAccount: async () => {
+      const [send] = (await once(events, 'signed-in-account', { signal: AbortSignal.timeout(15_000) })) as [() => void];
+      return send;
+    },
     finishNavigation: () => events.emit('finish-navigation'),
     publishOrderStatus: () => events.emit('publish'),
   };
@@ -129,7 +136,7 @@ interface Agent {
 }
 
 // Starts the stand-in for the script Codex writes. On macOS it runs inside Codex's own sandbox, with the
-// network access that keela's setup notes ask for, to prove that those notes are enough.
+// network access that the app's setup notes ask for, to prove that those notes are enough.
 function runAgent(connectionFile: string, cwd: string, codexHome: string, ...step: [string, ...string[]]): Agent {
   const script = [process.execPath, agentScript, connectionFile, ...step];
   const [command, ...args] =
@@ -184,10 +191,10 @@ function runAgent(connectionFile: string, cwd: string, codexHome: string, ...ste
 }
 
 // Only the Electron main process in a test launch exposes the agent window's sessions to the simulated person.
-type MainWithTestChrome = typeof globalThis & { __keelaTestAgentChrome?: AgentChrome };
+type MainWithTestChrome = typeof globalThis & { __browserclawTestAgentChrome?: AgentChrome };
 
 function agentWindowIsOpen(application: ElectronApplication): Promise<boolean> {
-  return application.evaluate(() => (globalThis as MainWithTestChrome).__keelaTestAgentChrome !== undefined);
+  return application.evaluate(() => (globalThis as MainWithTestChrome).__browserclawTestAgentChrome !== undefined);
 }
 
 async function agentToolbar(application: ElectronApplication): Promise<Page> {
@@ -246,13 +253,15 @@ async function closeDuringHandback(application: ElectronApplication, controls: P
 async function recordErrorBoxes(application: ElectronApplication): Promise<() => Promise<string[][]>> {
   await application.evaluate(({ dialog }) => {
     const shown: string[][] = [];
-    (globalThis as unknown as { __keelaTestErrors: string[][] }).__keelaTestErrors = shown;
+    (globalThis as unknown as { __browserclawTestErrors: string[][] }).__browserclawTestErrors = shown;
     dialog.showErrorBox = (title, content) => {
       shown.push([title, content]);
     };
   });
   return () =>
-    application.evaluate(() => (globalThis as unknown as { __keelaTestErrors: string[][] }).__keelaTestErrors);
+    application.evaluate(
+      () => (globalThis as unknown as { __browserclawTestErrors: string[][] }).__browserclawTestErrors,
+    );
 }
 
 async function signIn(application: ElectronApplication, base: string, password: string): Promise<Page> {
@@ -347,32 +356,32 @@ async function checkLocalDocuments(app: ElectronApplication, dir: string): Promi
 
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), 'browserclaw-agent-'));
-  const keelaData = join(temp, 'keela data');
+  const browserclawData = join(temp, 'browserclaw data');
   const codexHome = join(temp, 'codex');
   const cwd = join(temp, 'project');
-  for (const dir of [keelaData, codexHome, cwd]) mkdirSync(dir);
+  for (const dir of [browserclawData, codexHome, cwd]) mkdirSync(dir);
   writeFileSync(
-    join(keelaData, 'library.json'),
+    join(browserclawData, 'library.json'),
     JSON.stringify({
       bookmarks: [{ title: 'Personal fixture bookmark', url: 'https://example.invalid/private-bookmark' }],
     }),
   );
-  const connectionFile = join(keelaData, 'agent-browser.json');
+  const connectionFile = join(browserclawData, 'agent-browser.json');
   const site = shop();
   const base = await listen(site.server);
   const codex = (tool: string, prompt: string, onToolCall?: () => Promise<void>) =>
-    callKeelaTool({ codexHome, cwd, tool, prompt, ...(onToolCall !== undefined ? { onToolCall } : {}) });
+    callBrowserclawTool({ codexHome, cwd, tool, prompt, ...(onToolCall !== undefined ? { onToolCall } : {}) });
   const told: string[] = [];
   let app: ElectronApplication | undefined;
   let working: Agent | undefined;
   try {
-    app = await launchKeela(keelaData);
+    app = await launchBrowserclaw(browserclawData);
     const window = await openAgentsPage(app);
     await status(window, 'The agent browser is closed.');
-    await registerWithCodex(app, window, codexHome, cwd, keelaData);
+    await registerWithCodex(app, window, codexHome, cwd, browserclawData);
 
-    const closed = await codex('browser_status', 'Check the agent browser with browserclaw keela.');
-    assert.match(closed.output, /The agent browser is closed\. Ask the person to open browserclaw keela/);
+    const closed = await codex('browser_status', 'Check the agent browser with browserclaw.');
+    assert.match(closed.output, /The agent browser is closed\. Ask the person to open browserclaw/);
     told.push(...closed.modelInput);
 
     await window.locator('#open-agent-browser').click();
@@ -398,7 +407,7 @@ async function main(): Promise<void> {
     }, base);
     assert.deepEqual(agentProfile, { pages: ['about:blank'], cookies: [], extensions: [] });
 
-    const open = await codex('browser_status', 'Check the agent browser with browserclaw keela.');
+    const open = await codex('browser_status', 'Check the agent browser with browserclaw.');
     assert.match(open.output, /The agent browser is open and yours to use\./);
     assert.ok(open.output.includes(connectionFile), 'Codex must be told where the connection file is.');
     told.push(...open.modelInput);
@@ -424,21 +433,23 @@ async function main(): Promise<void> {
       assert.notEqual(outcome, 'succeeded', 'Taking control must stop the agent and keep it out.');
     }
 
-    const taken = await codex('browser_status', 'Check the agent browser with browserclaw keela.');
+    const taken = await codex('browser_status', 'Check the agent browser with browserclaw.');
     assert.match(taken.output, /The person has taken control of the agent browser\. Do not act in it\./);
     told.push(...taken.modelInput);
 
-    const keela = app;
+    const browserclaw = app;
     let handedBack: Promise<void> | undefined;
+    let journalPresent: boolean | undefined;
+    let discoveryStatus: number | undefined;
     const waited = await codex('wait_for_control', 'Wait until the agent browser is yours again.', async () => {
-      const tab = await signIn(keela, base, site.password);
+      const tab = await signIn(browserclaw, base, site.password);
       const stopped = createServer();
       const unreachable = await listen(stopped);
       await close(stopped);
       await tab.goto(unreachable).catch(() => undefined);
       await eventually(
         () =>
-          keela.evaluate(({ session, webContents }) => {
+          browserclaw.evaluate(({ session, webContents }) => {
             const signing = session.fromPartition('agent-private-sign-in');
             return webContents.getAllWebContents().some((page) => page.session === signing && !page.isLoading());
           }),
@@ -452,9 +463,9 @@ async function main(): Promise<void> {
         await site.pendingNavigation;
         await window.locator('#hand-back').click();
         await window.locator('#agent-error').filter({ hasText: 'finish navigating' }).waitFor();
-        const errorBoxes = await recordErrorBoxes(keela);
-        await (await agentToolbar(keela)).locator('#window-hand-back').click();
-        await eventually(async () => (await errorBoxes()).length > 0, 'keela says why it kept control');
+        const errorBoxes = await recordErrorBoxes(browserclaw);
+        await (await agentToolbar(browserclaw)).locator('#window-hand-back').click();
+        await eventually(async () => (await errorBoxes()).length > 0, 'browserclaw says why it kept control');
         assert.deepEqual(await errorBoxes(), [
           [
             'Could not hand back the browser',
@@ -463,7 +474,7 @@ async function main(): Promise<void> {
           ],
         ]);
         assert.equal(
-          await keela.evaluate(
+          await browserclaw.evaluate(
             async ({ session }) =>
               (await session.fromPartition('persist:agent-browser').cookies.get({ name: 'shop_session' })).length,
           ),
@@ -473,7 +484,7 @@ async function main(): Promise<void> {
         site.finishNavigation();
         await navigating;
       }
-      await keela.evaluate(async ({ session, WebContentsView }, url) => {
+      await browserclaw.evaluate(async ({ session, WebContentsView }, url) => {
         const profile = session.fromPartition('persist:agent-browser');
         const view = new WebContentsView({ webPreferences: { session: profile } });
         try {
@@ -495,15 +506,38 @@ async function main(): Promise<void> {
           throw new Error('Expected both fixture partitions.');
       }, base);
       // Late enough that Codex is normally already waiting; either order must end the wait.
-      handedBack = delay(1_500).then(() => window.locator('#hand-back').click());
+      handedBack = delay(1_500).then(async () => {
+        const account = site.holdNextAccount();
+        await window.locator('#hand-back').click();
+        const send = await account;
+        try {
+          journalPresent = existsSync(join(browserclawData, 'agent-sign-in-recovery.json'));
+          const { endpoint, token } = JSON.parse(readFileSync(connectionFile, 'utf8')) as {
+            endpoint: string;
+            token: string;
+          };
+          discoveryStatus = (
+            await fetch(new URL('/json/list', endpoint), {
+              headers: { Authorization: 'Bearer ' + token },
+            })
+          ).status;
+        } finally {
+          send();
+        }
+      });
     });
     await handedBack;
+    assert.equal(journalPresent, false, 'The cookie handback must commit before the destination receives a request.');
+    assert.ok(
+      discoveryStatus === 403 || discoveryStatus === 423,
+      'Discovery must stay locked until the destination commits.',
+    );
     assert.match(waited.output, /The browser is yours again\./);
     told.push(...waited.modelInput);
     await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
 
     assert.equal(
-      await keela.evaluate(
+      await browserclaw.evaluate(
         async ({ session }) =>
           (await session.fromPartition('persist:agent-browser').cookies.get({ name: 'private_chips' })).length,
       ),
@@ -511,7 +545,7 @@ async function main(): Promise<void> {
       'A partitioned sign-in cookie must stay private.',
     );
     assert.deepEqual(
-      await keela.evaluate(async ({ session }) =>
+      await browserclaw.evaluate(async ({ session }) =>
         (await session.fromPartition('persist:agent-browser').cookies.get({ name: 'old_partition' })).map(
           ({ value }) => value,
         ),
@@ -557,11 +591,11 @@ async function main(): Promise<void> {
     await window.locator('#close-agent-browser').click();
     await status(window, 'The agent browser is closed.');
     assert.equal(existsSync(connectionFile), false);
-    await eventually(async () => !(await agentWindowIsOpen(keela)), 'the agent window has closed', 15_000);
+    await eventually(async () => !(await agentWindowIsOpen(browserclaw)), 'the agent window has closed', 15_000);
 
     await window.locator('#open-agent-browser').click();
     await status(window, 'You have control.');
-    await closeDuringHandback(keela, window, keelaData);
+    await closeDuringHandback(browserclaw, window, browserclawData);
     await window.locator('#open-agent-browser').click();
     await status(window, 'You have control.');
     await window.locator('#hand-back').click();
@@ -570,7 +604,7 @@ async function main(): Promise<void> {
     await app.close();
     app = undefined;
     assert.equal(existsSync(connectionFile), false);
-    assert.equal(existsSync(join(keelaData, 'codex-bridge.json')), false);
+    assert.equal(existsSync(join(browserclawData, 'codex-bridge.json')), false);
     console.log('PASS: an agent acted in the agent browser, stopped while the person signed in, and resumed.');
   } finally {
     if (working?.process.stdin.writable === true) working.process.stdin.end('finished');

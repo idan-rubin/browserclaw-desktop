@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
 import type { ChromeSession, ChromeTransport } from './chrome-transport';
 
-const BROWSER_PATH = '/devtools/browser/keela';
+const BROWSER_PATH = '/devtools/browser/browserclaw';
 const PAGE_PATH = /^\/devtools\/page\/([\w-]+)$/;
 const MAX_DISCOVERY_BYTES = 1024 * 1024;
 const MAX_UNSENT_BYTES = 2 * MAX_CDP_REPLY_BYTES;

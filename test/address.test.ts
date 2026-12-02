@@ -48,7 +48,7 @@ void test('searches for everything else', () => {
   assert.equal(resolveAddress(''), undefined);
   assert.equal(resolveAddress('   '), undefined);
   assert.equal(resolveAddress('how tall is k2'), search('how tall is k2'));
-  assert.equal(resolveAddress('keela'), search('keela'));
+  assert.equal(resolveAddress('browserclaw'), search('browserclaw'));
   assert.equal(resolveAddress('example.com is down'), search('example.com is down'));
   for (const question of ['site:example.org', 'javascript: how to sort an array', 'todo: // tidy up']) {
     assert.equal(resolveAddress(question), search(question), question);
@@ -75,7 +75,7 @@ void test('limits inspectable agent documents to web pages and the empty page', 
     'not an address',
     'about:settings',
     'file:///tmp/report.html',
-    'keela://app/',
+    'browserclaw://app/',
     'chrome-extension://id/page.html',
   ]) {
     assert.equal(isAgentAddress(address), false, address);

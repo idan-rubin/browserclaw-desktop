@@ -3,7 +3,7 @@ import type { Session } from 'electron';
 import { join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const SCHEME = 'keela';
+const SCHEME = 'browserclaw';
 const ROOT_URL = `${SCHEME}://app/`;
 const ROOT_FILES = pathToFileURL(join(__dirname, '..', '..', 'web') + sep).href;
 const NOT_FOUND = { status: 404 };

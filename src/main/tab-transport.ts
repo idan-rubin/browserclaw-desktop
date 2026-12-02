@@ -103,7 +103,7 @@ class ProtocolError extends Error {
 }
 
 const BROWSER_TARGET = {
-  targetId: 'keela',
+  targetId: 'browserclaw',
   type: 'browser',
   title: '',
   url: '',
@@ -547,7 +547,7 @@ export class TabTransport implements ChromeTransport {
   private browserSession(client: Client, parent: BrowserSession | undefined): BrowserSession {
     if (client.browsers.size >= MAX_BROWSER_SESSIONS) throw new ProtocolError(-32000, 'Too many browser sessions.');
     const browser: BrowserSession = {
-      id: 'keela-browser-' + String(++this.sequence),
+      id: 'browserclaw-browser-' + String(++this.sequence),
       parent,
       client,
       autoAttach: false,
@@ -1079,7 +1079,7 @@ export class TabTransport implements ChromeTransport {
         return {};
       case 'Target.attachToTarget': {
         const targetId = this.allowed(params.targetId);
-        if (params.flatten !== true) throw new ProtocolError(-32602, 'keela supports flattened sessions only.');
+        if (params.flatten !== true) throw new ProtocolError(-32602, 'browserclaw supports flattened sessions only.');
         return { sessionId: await this.attach(client, targetId, browser) };
       }
       case 'Target.attachToBrowserTarget': {
@@ -1107,7 +1107,7 @@ export class TabTransport implements ChromeTransport {
       }
       case 'Fetch.enable':
         if (!documentsOnly(params)) {
-          throw new ProtocolError(-32602, 'keela pauses only document requests, before they are sent.');
+          throw new ProtocolError(-32602, 'browserclaw pauses only document requests, before they are sent.');
         }
         browser.pausesDocuments = true;
         return {};

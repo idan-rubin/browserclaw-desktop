@@ -55,7 +55,7 @@ function chrome(limits?: { perClient: number; total: number; bytes: number }) {
           return Promise.resolve({ targetInfo: page(typeof targetId === 'string' ? targetId : 'SELF') });
         }
         if (method === 'Target.getTargets') {
-          return Promise.resolve({ targetInfos: [page('KEELA'), page('TAB2'), 'junk', {}, page('TAB1')] });
+          return Promise.resolve({ targetInfos: [page('BROWSERCLAW'), page('TAB2'), 'junk', {}, page('TAB1')] });
         }
         if (method === 'Browser.getVersion') return Promise.resolve({ product: 'Chrome/156.0.0.0' });
         return Promise.resolve({ ran: method });
@@ -287,7 +287,7 @@ void test('keeps one client out of another client’s sessions', async () => {
 
   assert.equal((await second.call('Runtime.evaluate', {}, 'S1')).error !== undefined, true);
   assert.equal((await second.call('Target.detachFromTarget', { sessionId: 'S1' })).error !== undefined, true);
-  assert.equal((await second.call('Target.getTargets', {}, 'keela-browser-1')).error !== undefined, true);
+  assert.equal((await second.call('Target.getTargets', {}, 'browserclaw-browser-1')).error !== undefined, true);
 });
 
 void test('answers window and browser commands itself on a tab session', async () => {
@@ -335,9 +335,9 @@ void test('limits what a tab session may do to other targets', async () => {
   assert.deepEqual((await agent.call('Target.getTargetInfo', { targetId: 'TAB2' }, 'S1')).result, {
     targetInfo: page('TAB2'),
   });
-  assert.deepEqual((await agent.call('Target.getTargetInfo', { targetId: 'KEELA' }, 'S1')).error, refused);
+  assert.deepEqual((await agent.call('Target.getTargetInfo', { targetId: 'BROWSERCLAW' }, 'S1')).error, refused);
   assert.deepEqual(
-    (await agent.call('Target.attachToTarget', { targetId: 'KEELA', flatten: true }, 'S1')).error,
+    (await agent.call('Target.attachToTarget', { targetId: 'BROWSERCLAW', flatten: true }, 'S1')).error,
     refused,
   );
   assert.deepEqual((await agent.call('Target.attachToTarget', { targetId: 'TAB2', flatten: true }, 'S1')).result, {
@@ -679,7 +679,7 @@ void test('permits web navigation and document decisions without accepting nativ
   for (const url of [
     'file:///local.txt',
     'chrome-extension://test/options.html',
-    'keela://app/index.html',
+    'browserclaw://app/index.html',
     'devtools://tools',
   ]) {
     assert.notEqual((await agent.call('Target.createTarget', { url })).error, undefined);
@@ -805,14 +805,23 @@ void test('bounds pending document approvals and retains redirect history across
 void test('describes the browser and its tabs to a browser session', async () => {
   const { transport } = chrome();
   const agent = await client(transport);
-  const browser = { targetId: 'keela', type: 'browser', title: '', url: '', attached: true, canAccessOpener: false };
+  const browser = {
+    targetId: 'browserclaw',
+    type: 'browser',
+    title: '',
+    url: '',
+    attached: true,
+    canAccessOpener: false,
+  };
 
   assert.deepEqual((await agent.call('Target.getTargetInfo')).result, { targetInfo: browser });
-  assert.deepEqual((await agent.call('Target.getTargetInfo', { targetId: 'keela' })).result, { targetInfo: browser });
+  assert.deepEqual((await agent.call('Target.getTargetInfo', { targetId: 'browserclaw' })).result, {
+    targetInfo: browser,
+  });
   assert.deepEqual((await agent.call('Target.getTargetInfo', { targetId: 'TAB1' })).result, {
     targetInfo: page('TAB1'),
   });
-  assert.equal((await agent.call('Target.getTargetInfo', { targetId: 'KEELA' })).error !== undefined, true);
+  assert.equal((await agent.call('Target.getTargetInfo', { targetId: 'BROWSERCLAW' })).error !== undefined, true);
   assert.deepEqual((await agent.call('Target.getBrowserContexts')).result, { browserContextIds: [] });
   assert.deepEqual((await agent.call('SystemInfo.getInfo')).result, {
     gpu: { devices: [], driverBugWorkarounds: [], videoDecoding: [], videoEncoding: [], imageDecoding: [] },
@@ -849,7 +858,7 @@ void test('opens, shows and closes tabs for a browser session', async () => {
 
   assert.deepEqual((await agent.call('Target.activateTarget', { targetId: 'TAB2' })).result, {});
   assert.deepEqual(shown, ['TAB2']);
-  assert.equal((await agent.call('Target.activateTarget', { targetId: 'KEELA' })).error !== undefined, true);
+  assert.equal((await agent.call('Target.activateTarget', { targetId: 'BROWSERCLAW' })).error !== undefined, true);
 
   assert.deepEqual((await agent.call('Target.closeTarget', { targetId: 'TAB2' })).result, { success: true });
   assert.deepEqual(watcher.events('Target.targetDestroyed').at(-1)?.params, { targetId: 'TAB2' });
@@ -948,7 +957,7 @@ void test('gives a client further browser sessions of its own', async () => {
   const agent = await client(transport);
   const nested = await agent.call('Target.attachToBrowserTarget');
   const sessionId = String((nested.result as Message).sessionId);
-  assert.match(sessionId, /^keela-browser-\d+$/);
+  assert.match(sessionId, /^browserclaw-browser-\d+$/);
   assert.deepEqual((agent.events('Target.attachedToTarget')[0]?.params as Message).sessionId, sessionId);
 
   const tab = await agent.call('Target.attachToTarget', { targetId: 'TAB1', flatten: true }, sessionId);
@@ -967,7 +976,7 @@ void test('gives a client further browser sessions of its own', async () => {
   assert.equal((await agent.call('Target.getTargets', {}, sessionId)).error !== undefined, true);
   assert.equal((await agent.call('Runtime.enable', {}, 'S1')).error !== undefined, true);
   assert.equal(
-    (await agent.call('Target.detachFromTarget', { sessionId: 'keela-browser-1' })).error !== undefined,
+    (await agent.call('Target.detachFromTarget', { sessionId: 'browserclaw-browser-1' })).error !== undefined,
     true,
   );
 });
@@ -1197,7 +1206,7 @@ void test('serves a single tab to a page client', async () => {
     agent.session.send('{"id":2,"method":"Runtime.enable"}');
   }, /session is closed/);
 
-  await assert.rejects(client(transport, 'KEELA'), /No target with given id found/);
+  await assert.rejects(client(transport, 'BROWSERCLAW'), /No target with given id found/);
 });
 
 void test('rejects commands it cannot read', async () => {
@@ -1521,7 +1530,7 @@ void test('pauses only document requests, before they are sent', async () => {
   for (const params of refused) {
     assert.deepEqual((await agent.call('Fetch.enable', params)).error, {
       code: -32602,
-      message: 'keela pauses only document requests, before they are sent.',
+      message: 'browserclaw pauses only document requests, before they are sent.',
     });
   }
   assert.deepEqual((await agent.call('Fetch.enable', { patterns: [{ resourceType: 'Document' }] })).result, {});

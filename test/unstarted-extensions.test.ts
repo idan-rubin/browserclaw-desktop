@@ -14,7 +14,7 @@ void test('names each extension that could not start and offers to open anyway',
   assert.equal(
     one.detail,
     'Ad Shield: The extension did not become ready.\n\n' +
-      'keela can open anyway. Pages will load without what could not start.',
+      'browserclaw can open anyway. Pages will load without what could not start.',
   );
   assert.deepEqual(one.buttons, ['Open Anyway', 'Restart', 'Show Extensions Folder and Quit', 'Quit']);
 
@@ -23,17 +23,17 @@ void test('names each extension that could not start and offers to open anyway',
   assert.equal(
     two.detail,
     'Ad Shield: Fixture load error.\nReader: Its saved manifest could not be read.\n\n' +
-      'keela can open anyway. Pages will load without what could not start.',
+      'browserclaw can open anyway. Pages will load without what could not start.',
   );
 });
 
 void test('offers to open anyway when the extensions folder cannot be read', () => {
   const prompt = unloadedPrompt(new Error("EACCES: permission denied, scandir 'Extensions'"));
-  assert.equal(prompt.message, 'keela could not load your installed extensions.');
+  assert.equal(prompt.message, 'browserclaw could not load your installed extensions.');
   assert.equal(
     prompt.detail,
     "EACCES: permission denied, scandir 'Extensions'\n\n" +
-      'keela can open anyway. Pages will load without what could not start.',
+      'browserclaw can open anyway. Pages will load without what could not start.',
   );
   assert.equal(unloadedPrompt('Folder missing.').detail?.split('\n')[0], 'Folder missing.');
 });

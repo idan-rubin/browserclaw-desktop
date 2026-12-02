@@ -103,9 +103,9 @@ jobs:
         run: npm run dist:mac
       - name: Verify the download's signature and Electron fuses
         run: |
-          codesign --verify --deep --strict --verbose=2 release/mac-arm64/keela.app
-          codesign --display --verbose=2 release/mac-arm64/keela.app
-          node_modules/.bin/tsx scripts/verify-download-fuses.ts release/mac-arm64/keela.app
+          codesign --verify --deep --strict --verbose=2 release/mac-arm64/browserclaw.app
+          codesign --display --verbose=2 release/mac-arm64/browserclaw.app
+          node_modules/.bin/tsx scripts/verify-download-fuses.ts release/mac-arm64/browserclaw.app
       - name: Package the E2E test app
         env:
           CSC_FOR_PULL_REQUEST: true
@@ -114,11 +114,11 @@ jobs:
         run: npm install --global @openai/codex@0.172.0
       - name: Read a signed-in page with Codex and the packaged app
         env:
-          BROWSERCLAW_KEELA_EXECUTABLE: ${{ github.workspace }}/release/e2e/mac-arm64/keela.app/Contents/MacOS/keela
+          BROWSERCLAW_EXECUTABLE: ${{ github.workspace }}/release/e2e/mac-arm64/browserclaw.app/Contents/MacOS/browserclaw
         run: npm run test:codex
       - name: Act in the agent browser with the packaged app
         env:
-          BROWSERCLAW_KEELA_EXECUTABLE: ${{ github.workspace }}/release/e2e/mac-arm64/keela.app/Contents/MacOS/keela
+          BROWSERCLAW_EXECUTABLE: ${{ github.workspace }}/release/e2e/mac-arm64/browserclaw.app/Contents/MacOS/browserclaw
         run: npm run test:agent
       - name: Upload the macOS build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

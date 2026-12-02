@@ -22,7 +22,7 @@ const watchCookies = `
 `;
 
 const sample = `async () => {
-  const records = await chrome.cookies.getAll({ name: 'keela_extension_fixture' });
+  const records = await chrome.cookies.getAll({ name: 'browserclaw_extension_fixture' });
   const tabs = await chrome.tabs.query({});
   const windows = await chrome.windows.getAll({ populate: true });
   const context = typeof document === 'undefined' ? 'worker' : 'frame';
@@ -52,7 +52,12 @@ const sample = `async () => {
 export async function checkExtensionPermissions(app: ElectronApplication, temp: string, base: string): Promise<void> {
   await app.evaluate(async ({ session }, address) => {
     const browser = session.fromPartition('persist:browser');
-    await browser.cookies.set({ url: address, name: 'keela_extension_fixture', value: 'permitted', httpOnly: true });
+    await browser.cookies.set({
+      url: address,
+      name: 'browserclaw_extension_fixture',
+      value: 'permitted',
+      httpOnly: true,
+    });
     await browser.cookies.set({
       url: 'https://example.test/',
       domain: '.example.test',
@@ -62,7 +67,7 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
     });
     await browser.cookies.set({
       url: 'https://outside.invalid',
-      name: 'keela_extension_fixture',
+      name: 'browserclaw_extension_fixture',
       value: 'outside',
       httpOnly: true,
       secure: true,
@@ -76,7 +81,7 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
       JSON.stringify({
         manifest_version: 3,
         version: '1.0',
-        name: 'Keela permission fixture',
+        name: 'browserclaw permission fixture',
         permissions: permitted ? ['cookies', 'webNavigation', 'notifications'] : [],
         action: { default_title: 'Permission fixture' },
         host_permissions: permitted ? ['http://127.0.0.1/*', 'https://child.example.test/*'] : [],
@@ -86,7 +91,7 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
           : [],
       }),
     );
-    writeFileSync(join(folder, 'content.js'), "document.documentElement.dataset.keelaPermissions = 'ran';");
+    writeFileSync(join(folder, 'content.js'), "document.documentElement.dataset.browserclawPermissions = 'ran';");
     writeFileSync(
       join(folder, 'icon.png'),
       Buffer.from(
@@ -132,17 +137,17 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
             notices.some(
               (notice) =>
                 notice.title !== 'Extension ' + extension.id ||
-                notice.body !== '"Keela permission fixture" — Reminder\nRead the draft',
+                notice.body !== '"browserclaw permission fixture" — Reminder\nRead the draft',
             )
           )
             throw new Error('An extension notification was missing its authenticated sender or original contents.');
           if (fixture.permitted) {
             const toolbar = webContents
               .getAllWebContents()
-              .find((contents) => contents.getURL() === 'keela://app/renderer/browser/index.html');
+              .find((contents) => contents.getURL() === 'browserclaw://app/renderer/browser/index.html');
             if (toolbar === undefined) throw new Error('The personal toolbar is missing.');
             const existingTabs: unknown = await toolbar.executeJavaScript(
-              'keelaWindow.getState().then(state => state.tabs.map(tab => tab.id))',
+              'browserclawWindow.getState().then(state => state.tabs.map(tab => tab.id))',
             );
             const tab = (await window.webContents.executeJavaScript(
               "chrome.tabs.create({url:'page.html',active:false})",
@@ -164,13 +169,13 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
               const binding = (await toolbar.executeJavaScript(`(async () => {
                 await browserAction.getState('persist:browser');
                 const existing = ${JSON.stringify(existingTabs)};
-                const opened = (await keelaWindow.getState()).tabs.find(tab => !existing.includes(tab.id));
+                const opened = (await browserclawWindow.getState()).tabs.find(tab => !existing.includes(tab.id));
                 if (!opened || !existing.length) throw new Error('The toolbar fixture needs two tabs.');
                 const list = document.getElementById('extensions');
                 const button = () => list.shadowRoot?.getElementById('${extension.id}');
-                keelaWindow.run({type: 'select-tab', id: existing[0]});
+                browserclawWindow.run({type: 'select-tab', id: existing[0]});
                 const deadline = Date.now() + 5000;
-                while ((await keelaWindow.getState()).activeId !== existing[0] || !button() || list.tab === ${String(tab.id)} || button().tab !== list.tab) {
+                while ((await browserclawWindow.getState()).activeId !== existing[0] || !button() || list.tab === ${String(tab.id)} || button().tab !== list.tab) {
                   if (Date.now() >= deadline) throw new Error('The initial toolbar tab did not settle.');
                   await new Promise(resolve => setTimeout(resolve, 25));
                 }
@@ -186,7 +191,7 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
                   });
                   const timeout = setTimeout(() => finish('timeout'), 5000);
                   observer.observe(list, {attributes: true, attributeFilter: ['tab']});
-                  keelaWindow.run({type: 'select-tab', id: opened.id});
+                  browserclawWindow.run({type: 'select-tab', id: opened.id});
                 });
               })()`)) as { event: string; button?: number };
               if (binding.event !== 'switch' || binding.button !== tab.id)
@@ -204,11 +209,11 @@ export async function checkExtensionPermissions(app: ElectronApplication, temp: 
                 );
               }
               const marker: unknown = await target.executeJavaScript(
-                'document.documentElement.dataset.keelaPermissions',
+                'document.documentElement.dataset.browserclawPermissions',
               );
               if (marker !== 'ran') throw new Error('The allowed content script did not run.');
               const denied: unknown = await window.webContents.executeJavaScript(
-                update + "'keela://app/renderer/index.html'})",
+                update + "'browserclaw://app/renderer/index.html'})",
               );
               if (denied !== undefined || target.getURL() !== editor)
                 throw new Error(
