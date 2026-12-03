@@ -217,7 +217,7 @@ async function main(dir: string): Promise<void> {
       return result(id, {
         protocolVersion,
         capabilities: { tools: {} },
-        serverInfo: { name: 'browserclaw', version: '0.0.2' },
+        serverInfo: { name: 'browserclaw', version: '0.0.3' },
       });
     }
     if (request.method !== 'tools/list' && request.method !== 'tools/call')
