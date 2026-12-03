@@ -18,3 +18,5 @@ CLAUDE.md
 
 *.log
 *.tsbuildinfo
+
+.stage/
