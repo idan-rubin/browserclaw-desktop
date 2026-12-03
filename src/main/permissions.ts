@@ -53,7 +53,10 @@ export function question(host: string, devices: readonly Device[]): string {
 
 export class Permissions {
   private sites = new Map<string, Map<Device, boolean>>();
-  private readonly pending = new Map<string, Map<string, Promise<boolean | undefined>>>();
+  private readonly pending = new Map<
+    string,
+    { requests: number; prompts: Map<Device, Promise<boolean | undefined>> }
+  >();
   onChange?: () => void;
 
   constructor(private readonly file: string) {
@@ -118,36 +121,46 @@ export class Permissions {
     this.onChange?.();
   }
 
-  request(
+  async request(
     origin: string,
     devices: readonly Device[],
     ask: (devices: readonly Device[]) => Promise<boolean | undefined>,
     systemAllows: () => Promise<boolean>,
   ): Promise<boolean> {
-    const group = this.pending.get(origin) ?? new Map<string, Promise<boolean | undefined>>();
+    const group = this.pending.get(origin) ?? { requests: 0, prompts: new Map<Device, Promise<boolean | undefined>>() };
     this.pending.set(origin, group);
-    const key = devices.join(' ');
-    const previous = group.get(key);
-    if (previous !== undefined)
-      return previous.then((allowed) => allowed ?? this.request(origin, devices, ask, systemAllows));
-    const decide = async (): Promise<boolean | undefined> => {
-      let allowed = this.answer(origin, devices);
-      if (allowed === undefined) {
+    group.requests++;
+    try {
+      while (this.pending.get(origin) === group) {
+        const allowed = this.answer(origin, devices);
+        if (allowed !== undefined)
+          return (
+            allowed &&
+            (await systemAllows()) &&
+            this.pending.get(origin) === group &&
+            this.answer(origin, devices) === true
+          );
+
         const missing = devices.filter((name) => this.answer(origin, [name]) === undefined);
-        allowed = await ask(missing);
-        if (allowed === undefined) return undefined;
-        if (this.pending.get(origin) !== group) return false;
-        this.remember(origin, missing, allowed);
+        const pending = missing.map((name) => group.prompts.get(name)).find((prompt) => prompt !== undefined);
+        if (pending !== undefined) {
+          await pending;
+          continue;
+        }
+
+        const prompt = ask(missing);
+        for (const name of missing) group.prompts.set(name, prompt);
+        try {
+          const answer = await prompt;
+          if (answer === undefined || this.pending.get(origin) !== group) return false;
+          this.remember(origin, missing, answer);
+        } finally {
+          for (const name of missing) group.prompts.delete(name);
+        }
       }
-      return (
-        allowed && (await systemAllows()) && this.pending.get(origin) === group && this.answer(origin, devices) === true
-      );
-    };
-    const result = decide().finally(() => {
-      group.delete(key);
-      if (group.size === 0 && this.pending.get(origin) === group) this.pending.delete(origin);
-    });
-    group.set(key, result);
-    return result.then((allowed) => allowed ?? false);
+      return false;
+    } finally {
+      if (--group.requests === 0 && this.pending.get(origin) === group) this.pending.delete(origin);
+    }
   }
 }

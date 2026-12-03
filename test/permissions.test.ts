@@ -203,7 +203,7 @@ void test('asks once for parallel requests and respects saved denials and OS dec
   const permissions = new Permissions(join(folder(t), 'permissions'));
   const grant = waiting();
   const first = permissions.request(site, ['camera'], () => grant.result, allow);
-  const same = permissions.request(site, ['camera'], unexpected, unexpected);
+  const same = permissions.request(site, ['camera'], unexpected, allow);
   const secondDevice = permissions.request(site, ['microphone'], deny, unexpected);
   assert.equal(await secondDevice, false);
   grant.reply(true);
@@ -213,15 +213,62 @@ void test('asks once for parallel requests and respects saved denials and OS dec
   assert.equal(await permissions.request(site, ['microphone'], unexpected, unexpected), false);
 });
 
+void test('overlapping requests share the missing microphone prompt and check their own OS permissions', async (t) => {
+  const site = 'https://meet.example';
+  const microphone = ['microphone'] as const;
+  const combined = ['camera', 'microphone'] as const;
+  for (const [first, second] of [
+    [microphone, combined],
+    [combined, microphone],
+  ] as const) {
+    for (const allowed of [false, true]) {
+      const file = join(folder(t), 'permissions');
+      const permissions = new Permissions(file);
+      permissions.remember(site, ['camera'], true);
+      const prompt = waiting();
+      const firstRequest = permissions.request(
+        site,
+        first,
+        (missing) => {
+          assert.deepEqual(missing, microphone);
+          return prompt.result;
+        },
+        first === combined ? deny : allow,
+      );
+      const secondRequest = permissions.request(site, second, unexpected, second === combined ? deny : allow);
+      prompt.reply(allowed);
+      assert.equal(await firstRequest, first === microphone && allowed);
+      assert.equal(await secondRequest, second === microphone && allowed);
+      assert.equal(new Permissions(file).answer(site, microphone), allowed);
+    }
+  }
+});
+
+void test('a combined request waits for an overlapping decision and asks only for the remaining device', async (t) => {
+  const permissions = new Permissions(join(folder(t), 'permissions'));
+  const site = 'https://meet.example';
+  const prompt = waiting();
+  const microphone = permissions.request(site, ['microphone'], () => prompt.result, allow);
+  const combined = permissions.request(
+    site,
+    ['camera', 'microphone'],
+    (missing) => {
+      assert.deepEqual(missing, ['camera']);
+      return allow();
+    },
+    allow,
+  );
+  prompt.reply(true);
+  assert.deepEqual(await Promise.all([microphone, combined]), [true, true]);
+});
+
 void test('honors a denial for one device while a combined request awaits the OS', async (t) => {
   const site = 'https://meet.example';
   const permissions = new Permissions(join(folder(t), 'permissions'));
-  const prompt = waiting();
+  permissions.remember(site, ['camera', 'microphone'], true);
   const osCheck = waiting();
-  const microphone = permissions.request(site, ['microphone'], () => prompt.result, unexpected);
-  const combined = permissions.request(site, ['camera', 'microphone'], allow, () => osCheck.result);
-  prompt.reply(false);
-  assert.equal(await microphone, false);
+  const combined = permissions.request(site, ['camera', 'microphone'], unexpected, () => osCheck.result);
+  permissions.remember(site, ['microphone'], false);
   osCheck.reply(true);
   assert.equal(await combined, false);
   assert.equal(await permissions.request(site, ['camera'], unexpected, allow), true);
@@ -235,6 +282,7 @@ void test('reset invalidates outstanding site prompts and OS checks while fresh 
   const osCheck = waiting();
   const camera = permissions.request(site, ['camera'], unexpected, () => osCheck.result);
   const notifications = permissions.request(site, ['notifications'], () => prompt.result, allow);
+  const waitingNotifications = permissions.request(site, ['notifications'], unexpected, unexpected);
   permissions.reset(site);
   const fresh = waiting();
   const microphone = permissions.request(site, ['microphone'], () => fresh.result, allow);
@@ -242,8 +290,9 @@ void test('reset invalidates outstanding site prompts and OS checks while fresh 
   osCheck.reply(true);
   assert.equal(await camera, false);
   assert.equal(await notifications, false);
+  assert.equal(await waitingNotifications, false);
   assert.equal(permissions.answer(site, ['notifications']), undefined);
-  const again = permissions.request(site, ['microphone'], unexpected, unexpected);
+  const again = permissions.request(site, ['microphone'], unexpected, allow);
   fresh.reply(true);
   assert.equal(await microphone, true);
   assert.equal(await again, true);
