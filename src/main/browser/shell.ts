@@ -376,11 +376,11 @@ export class BrowserShell {
           permissions.request(
             site,
             devices,
-            async () => {
+            async (missing) => {
               if (signal === undefined) return undefined;
               const { response } = await dialog.showMessageBox(owner.window, {
                 type: 'question',
-                message: question(site, devices),
+                message: question(site, missing),
                 detail: devices.includes('pointer') ? 'Press Esc to get your pointer back. ' + REMEMBERED : REMEMBERED,
                 buttons: ['Allow', 'Don’t Allow'],
                 defaultId: 1,

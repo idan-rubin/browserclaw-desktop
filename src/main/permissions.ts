@@ -5,6 +5,7 @@ export const DEVICES = ['camera', 'microphone', 'notifications', 'location', 'po
 export type Device = (typeof DEVICES)[number];
 
 const MAX_SITES = 1000;
+const EMBEDDED_ON = ' on ';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -22,8 +23,9 @@ export function permissionOrigin(input: string): string | undefined {
 export function permissionSite(embedding: string, requester: string, devices: readonly Device[]): string | undefined {
   const site = permissionOrigin(embedding);
   const asking = permissionOrigin(requester);
-  if (asking === undefined || (asking !== site && devices.includes('notifications'))) return undefined;
-  return site;
+  if (site === undefined || asking === undefined) return undefined;
+  if (asking === site) return site;
+  return devices.includes('notifications') ? undefined : asking + EMBEDDED_ON + site;
 }
 
 export function requested(permission: string, mediaTypes: readonly string[] = []): Device[] | undefined {
@@ -57,14 +59,12 @@ export class Permissions {
   constructor(private readonly file: string) {
     const stored = Permissions.read(file);
     const sites = stored.sites;
-    const siteScoped = isRecord(sites);
-    for (const [origin, answers] of Object.entries(siteScoped ? sites : stored)) {
-      if (permissionOrigin(origin) !== origin || !isRecord(answers)) continue;
+    for (const [origin, answers] of Object.entries(isRecord(sites) ? sites : stored)) {
+      const [requester = '', embedding = requester] = origin.split(EMBEDDED_ON);
+      if (permissionSite(embedding, requester, []) !== origin || !isRecord(answers)) continue;
       const known = new Map<Device, boolean>();
       for (const [name, allowed] of Object.entries(answers)) {
-        if (!device(name) || typeof allowed !== 'boolean') continue;
-        // Legacy grants covered only the requesting origin. Notifications still do.
-        if (siteScoped || !allowed || name === 'notifications') known.set(name, allowed);
+        if (device(name) && typeof allowed === 'boolean') known.set(name, allowed);
       }
       if (known.size > 0) this.sites.set(origin, known);
     }
@@ -80,6 +80,8 @@ export class Permissions {
   }
 
   answer(origin: string, devices: readonly Device[]): boolean | undefined {
+    if (origin.includes(EMBEDDED_ON) && origin.split(EMBEDDED_ON).some((site) => this.answer(site, devices) === false))
+      return false;
     const answers = devices.map((name) => this.sites.get(origin)?.get(name));
     if (answers.includes(false)) return false;
     return answers.every((allowed) => allowed === true) ? true : undefined;
@@ -103,9 +105,10 @@ export class Permissions {
 
   reset(origin: string): void {
     const sites = new Map(this.sites);
-    sites.delete(origin);
+    const matches = (site: string): boolean => site === origin || site.split(EMBEDDED_ON).includes(origin);
+    for (const site of sites.keys()) if (matches(site)) sites.delete(site);
     this.save(sites);
-    this.pending.delete(origin);
+    for (const site of this.pending.keys()) if (matches(site)) this.pending.delete(site);
   }
 
   private save(sites: Map<string, Map<Device, boolean>>): void {
@@ -118,7 +121,7 @@ export class Permissions {
   request(
     origin: string,
     devices: readonly Device[],
-    ask: () => Promise<boolean | undefined>,
+    ask: (devices: readonly Device[]) => Promise<boolean | undefined>,
     systemAllows: () => Promise<boolean>,
   ): Promise<boolean> {
     const group = this.pending.get(origin) ?? new Map<string, Promise<boolean | undefined>>();
@@ -130,10 +133,11 @@ export class Permissions {
     const decide = async (): Promise<boolean | undefined> => {
       let allowed = this.answer(origin, devices);
       if (allowed === undefined) {
-        allowed = await ask();
+        const missing = devices.filter((name) => this.answer(origin, [name]) === undefined);
+        allowed = await ask(missing);
         if (allowed === undefined) return undefined;
         if (this.pending.get(origin) !== group) return false;
-        this.remember(origin, devices, allowed);
+        this.remember(origin, missing, allowed);
       }
       return (
         allowed && (await systemAllows()) && this.pending.get(origin) === group && this.answer(origin, devices) === true

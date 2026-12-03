@@ -60,7 +60,7 @@ void test('saves answers to a file only its owner can read and loads them again'
   assert.equal(new Permissions(file).answer('https://meet.example', ['camera']), true);
 });
 
-void test('requires fresh site consent when upgrading requester-scoped grants', async (t) => {
+void test('preserves saved decisions and asks once for a new embedded origin', async (t) => {
   const file = join(folder(t), 'permissions.json');
   const top = 'https://top.example';
   const frame = 'https://frame.example';
@@ -72,20 +72,45 @@ void test('requires fresh site consent when upgrading requester-scoped grants', 
     }),
   );
   const permissions = new Permissions(file);
-  const site = permissionSite(top, frame, ['camera']);
-  assert.ok(site !== undefined);
-  for (const device of ['camera', 'microphone', 'location'] as const) {
-    assert.equal(permissions.answer(site, [device]), undefined);
-  }
-  assert.equal(await permissions.request(site, ['camera'], deny, unexpected), false);
-  assert.equal(await permissions.request(site, ['microphone'], allow, allow), true);
+  const embedded = permissionSite(top, frame, ['microphone']);
+  const elsewhere = permissionSite('https://other.example', frame, ['microphone']);
+  assert.ok(embedded !== undefined && elsewhere !== undefined);
+  const checkSaved = async (profile: Permissions): Promise<void> => {
+    assert.equal(await profile.request(top, ['camera', 'microphone', 'location'], unexpected, allow), true);
+    assert.equal(await profile.request(embedded, ['camera'], unexpected, unexpected), false);
+    assert.equal(profile.answer(top, ['notifications']), true);
+    assert.equal(profile.answer(elsewhere, ['microphone']), undefined);
+  };
+  await checkSaved(permissions);
+  assert.equal(permissions.answer(embedded, ['microphone']), undefined);
+  assert.equal(await permissions.request(embedded, ['microphone'], allow, allow), true);
 
   const restart = new Permissions(file);
-  assert.equal(restart.answer(site, ['camera']), false);
-  assert.equal(restart.answer(site, ['microphone']), true);
-  assert.equal(restart.answer(site, ['location']), undefined);
-  assert.equal(restart.answer(top, ['notifications']), true);
-  assert.equal(restart.answer(frame, ['camera']), false);
+  await checkSaved(restart);
+  assert.equal(await restart.request(embedded, ['microphone'], unexpected, allow), true);
+  restart.reset(frame);
+  assert.equal(new Permissions(file).answer(embedded, ['microphone']), undefined);
+  assert.equal(restart.answer(top, ['camera']), true);
+});
+
+void test('a combined media request asks only for the device that still needs consent', async (t) => {
+  const file = join(folder(t), 'permissions.json');
+  const site = 'https://meet.example';
+  writeFileSync(file, JSON.stringify({ [site]: { camera: true } }));
+  const permissions = new Permissions(file);
+  const result = await permissions.request(
+    site,
+    ['camera', 'microphone'],
+    (missing) => {
+      assert.deepEqual(missing, ['microphone']);
+      return deny();
+    },
+    unexpected,
+  );
+  assert.equal(result, false);
+  const restart = new Permissions(file);
+  assert.equal(await restart.request(site, ['camera'], unexpected, allow), true);
+  assert.equal(restart.answer(site, ['microphone']), false);
 });
 
 void test('ignores damaged entries in a saved file', (t) => {
@@ -264,10 +289,10 @@ void test('a request waiting on a prompt that closes unanswered asks for itself'
   assert.equal(permissions.answer(site, ['camera']), true);
 });
 
-void test('document and context-free checks use the embedding site and limit notifications to the same origin', () => {
+void test('identifies both origins for embedded requests and limits notifications to the same origin', () => {
   const top = 'https://top.example';
   const frame = 'https://frame.example';
-  assert.equal(permissionSite(top, frame, ['camera']), top);
+  assert.equal(permissionSite(top, frame, ['camera']), frame + ' on ' + top);
   assert.equal(permissionSite(top, frame, ['notifications']), undefined);
   assert.equal(permissionSite(top, top, ['notifications']), top);
   assert.equal(permissionSite(top, 'null', ['location']), undefined);
