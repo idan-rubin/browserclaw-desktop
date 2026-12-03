@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { test } from 'node:test';
 import type { WebContents } from 'electron';
 import { TabPrompts } from '../src/main/browser/tab-prompts';
 
 const tab = (): WebContents => new EventEmitter() as unknown as WebContents;
 const unexpected = (): Promise<string> => assert.fail('This document must not show a dialog.');
+
+async function untilDismissed(signal: AbortSignal): Promise<string> {
+  await once(signal, 'abort');
+  return 'dismissed';
+}
 
 void test('a visible tab can answer a certificate request that a hidden tab made first', async () => {
   const hidden = tab();
@@ -23,20 +28,7 @@ void test('switching tabs transfers an interrupted permission prompt to the visi
   const secondTab = tab();
   let active = firstTab;
   const queue = new TabPrompts<string>((contents) => contents === active);
-  const first = queue.request(
-    'same permission',
-    firstTab,
-    (signal) =>
-      new Promise((resolve) => {
-        signal.addEventListener(
-          'abort',
-          () => {
-            resolve('dismissed');
-          },
-          { once: true },
-        );
-      }),
-  );
+  const first = queue.request('same permission', firstTab, untilDismissed);
   active = secondTab;
   queue.visibilityChanged();
   const second = queue.request('same permission', secondTab, () => Promise.resolve('answered'));
@@ -47,20 +39,7 @@ void test('queued requests end when their original document navigates or is dest
   const firstTab = tab();
   const secondTab = tab();
   const queue = new TabPrompts<string>(() => true);
-  const first = queue.request(
-    'site',
-    firstTab,
-    (signal) =>
-      new Promise((resolve) => {
-        signal.addEventListener(
-          'abort',
-          () => {
-            resolve('dismissed');
-          },
-          { once: true },
-        );
-      }),
-  );
+  const first = queue.request('site', firstTab, untilDismissed);
   const second = queue.request('site', secondTab, unexpected);
   secondTab.emit('did-navigate');
   firstTab.emit('destroyed');

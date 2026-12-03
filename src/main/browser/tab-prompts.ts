@@ -48,15 +48,15 @@ export class TabPrompts<T> {
       contents.once('destroyed', gone);
       contents.once('did-navigate', gone);
       group.requests.add(request);
-      this.schedule(group);
+      void this.schedule(group);
     });
   }
 
   visibilityChanged(): void {
-    for (const group of this.groups.values()) this.schedule(group);
+    for (const group of this.groups.values()) void this.schedule(group);
   }
 
-  private schedule(group: Group<T>): void {
+  private async schedule(group: Group<T>): Promise<void> {
     if (group.active !== undefined) {
       if (!this.visible(group.active.request.contents)) group.active.controller.abort();
       return;
@@ -65,20 +65,17 @@ export class TabPrompts<T> {
     if (request === undefined) return;
     const controller = new AbortController();
     group.active = { request, controller };
-    const run = async (): Promise<void> => {
-      try {
-        const answer = await request.show(controller.signal);
-        if (!controller.signal.aborted) for (const waiting of group.requests) waiting.finish(answer);
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          const cause = error instanceof Error ? error : new Error('The dialog could not be shown.', { cause: error });
-          for (const waiting of group.requests) waiting.fail(cause);
-        }
-      } finally {
-        delete group.active;
-        this.schedule(group);
+    try {
+      const answer = await request.show(controller.signal);
+      if (!controller.signal.aborted) for (const waiting of group.requests) waiting.finish(answer);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const cause = error instanceof Error ? error : new Error('The dialog could not be shown.', { cause: error });
+        for (const waiting of group.requests) waiting.fail(cause);
       }
-    };
-    void run();
+    } finally {
+      delete group.active;
+      void this.schedule(group);
+    }
   }
 }

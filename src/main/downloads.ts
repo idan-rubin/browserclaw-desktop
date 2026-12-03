@@ -11,7 +11,6 @@ interface DownloadRules {
   folder: () => string;
   clicked: DownloadRule;
   unclicked: DownloadRule;
-  allowed: (contents: WebContents) => boolean;
   finished: (path: string) => void;
 }
 
@@ -24,11 +23,11 @@ function freeDownloadPath(folder: string, name: string): string {
 }
 
 export function saveDownloads(browsing: Pick<Session, 'on'>, rules: DownloadRules): void {
-  browsing.on('will-download', (event, item, contents) => {
+  browsing.on('will-download', (event, item, contents: WebContents | null) => {
     const name = basename(item.getFilename());
     const requested = item.hasUserGesture() ? rules.clicked : rules.unclicked;
     const rule = requested === 'save' && !DOCUMENT_OR_MEDIA.test(name) ? 'ask' : requested;
-    if (rule === 'refuse' || !rules.allowed(contents)) {
+    if (rule === 'refuse' || contents === null) {
       event.preventDefault();
       return;
     }

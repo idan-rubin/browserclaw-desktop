@@ -11,7 +11,6 @@ import type { Device, Permissions } from '../permissions';
 import type { Frame, SavedWindow, SessionStore } from '../session-store';
 import { handle, listen, trust } from '../trusted-ipc';
 import { startedWithin } from '../unstarted-extensions';
-import { canRequestSystemAccess } from './background-pages';
 import { Extensions } from './extensions';
 import { serveOwnPages } from './own-pages';
 import { AGENT_PARTITION, BrowserclawWindow, PARTITION, SIGN_IN_PARTITION } from './window';
@@ -95,8 +94,6 @@ function certificateLabel({ subject, subjectName, issuer, issuerName, validExpir
   return `${subject.commonName || subjectName} — issued by ${issuer.commonName || issuerName}, ${state} ${date}`;
 }
 
-type CertificateAnswer = { certificate: Certificate | undefined } | undefined;
-
 export class BrowserShell {
   agent: AgentControls | undefined;
   readonly extensions: Extensions;
@@ -129,7 +126,6 @@ export class BrowserShell {
       folder: () => app.getPath('downloads'),
       clicked: 'save',
       unclicked: 'ask',
-      allowed: canRequestSystemAccess,
       finished: downloadFinished,
     });
     this.guard(browsing, permissions);
@@ -162,7 +158,6 @@ export class BrowserShell {
       folder: () => app.getPath('downloads'),
       clicked: 'ask',
       unclicked: 'refuse',
-      allowed: canRequestSystemAccess,
       finished: downloadFinished,
     });
     const signIn = session.fromPartition(SIGN_IN_PARTITION);
@@ -207,7 +202,8 @@ export class BrowserShell {
       event.preventDefault();
       void this.chooseCertificate(contents, hostAndPort, certificates).then(
         (answer) => {
-          if (answer !== undefined) callback(answer.certificate);
+          // A closed document has no decision. Chromium caches an explicit decline.
+          if (answer !== undefined) callback(answer ?? undefined);
         },
         () => {
           callback();
@@ -357,8 +353,8 @@ export class BrowserShell {
 
   private guard(browsing: Session, permissions: Permissions): void {
     const agentProfile = browsing === session.fromPartition(AGENT_PARTITION);
-    browsing.setPermissionRequestHandler((contents, permission, decide, details) => {
-      if (!canRequestSystemAccess(contents)) {
+    browsing.setPermissionRequestHandler((contents: WebContents | null, permission, decide, details) => {
+      if (contents === null) {
         decide(false);
         return;
       }
@@ -376,17 +372,12 @@ export class BrowserShell {
       const answer = async (): Promise<boolean> => {
         const owner = this.holder(contents);
         if (owner === undefined) return false;
-        const os = (): Promise<boolean> => systemAllows(devices);
-        if (permissions.answer(site, devices) !== undefined) {
-          return permissions.request(site, devices, () => Promise.resolve(undefined), os);
-        }
-        if (agentProfile) owner.showContents(contents);
-        const key = JSON.stringify([agentProfile, site, devices]);
-        const granted = await this.permissionPrompts.request(key, contents, (signal) =>
+        const apply = (signal?: AbortSignal) =>
           permissions.request(
             site,
             devices,
             async () => {
+              if (signal === undefined) return undefined;
               const { response } = await dialog.showMessageBox(owner.window, {
                 type: 'question',
                 message: question(site, devices),
@@ -398,9 +389,12 @@ export class BrowserShell {
               });
               return signal.aborted ? undefined : response === 0;
             },
-            os,
-          ),
-        );
+            () => systemAllows(devices),
+          );
+        if (permissions.answer(site, devices) !== undefined) return apply();
+        if (agentProfile) owner.showContents(contents);
+        const key = JSON.stringify([agentProfile, site, devices]);
+        const granted = await this.permissionPrompts.request(key, contents, apply);
         return granted === true;
       };
       void answer().then(decide, () => {
@@ -412,7 +406,6 @@ export class BrowserShell {
       });
     });
     browsing.setPermissionCheckHandler((contents, permission, origin, details) => {
-      if (contents !== null && !canRequestSystemAccess(contents)) return false;
       if (GRANTED_PERMISSIONS.has(permission)) return !agentProfile;
       const devices = requested(permission, details.mediaType === undefined ? undefined : [details.mediaType]);
       if (devices === undefined) return false;
@@ -426,24 +419,23 @@ export class BrowserShell {
     contents: WebContents | null,
     hostAndPort: string,
     certificates: Certificate[],
-  ): Promise<CertificateAnswer> {
+  ): Promise<Certificate | null | undefined> {
     // Electron passes net::HostPortPair::ToString() for this TLS request.
     const site = permissionOrigin(`https://${hostAndPort}`);
     if (
       contents === null ||
       site === undefined ||
       certificates.length === 0 ||
-      contents.session !== session.fromPartition(PARTITION) ||
-      !canRequestSystemAccess(contents)
+      contents.session !== session.fromPartition(PARTITION)
     )
-      return { certificate: undefined };
+      return null;
     const owner = this.holder(contents);
-    if (owner === undefined) return { certificate: undefined };
+    if (owner === undefined) return null;
     const fingerprint = await this.certificatePrompts.request(hostAndPort, contents, (signal) =>
       this.askForCertificate(owner, site, certificates, signal),
     );
     if (fingerprint === undefined) return undefined;
-    return { certificate: certificates.find((certificate) => certificate.fingerprint === fingerprint) };
+    return certificates.find((certificate) => certificate.fingerprint === fingerprint) ?? null;
   }
 
   private async askForCertificate(

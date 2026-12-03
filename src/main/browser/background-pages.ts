@@ -41,11 +41,6 @@ function previewSession(): Session {
   return preview;
 }
 
-const background = new WeakSet<WebContents>();
-
-export const canRequestSystemAccess = (contents: WebContents | null): boolean =>
-  contents !== null && !background.has(contents);
-
 interface Command {
   id: number;
   method: string;
@@ -147,7 +142,6 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
     this.host.contentView.addChildView(view);
     view.setBounds(VIEWPORT);
     const contents = view.webContents;
-    background.add(contents);
     const guard = (event: { isMainFrame: boolean; url: string; preventDefault(): void }): void => {
       if (event.isMainFrame && event.url !== this.address) {
         this.blocked = true;
