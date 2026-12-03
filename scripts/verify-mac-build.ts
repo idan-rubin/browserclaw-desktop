@@ -21,6 +21,13 @@ async function verify(): Promise<void> {
   ]) {
     if (wire[fuse] !== FuseState.DISABLE) throw new Error(`${FuseV1Options[fuse]} must be disabled in ${app}.`);
   }
+  for (const fuse of [
+    FuseV1Options.EnableCookieEncryption,
+    FuseV1Options.EnableEmbeddedAsarIntegrityValidation,
+    FuseV1Options.OnlyLoadAppFromAsar,
+  ]) {
+    if (wire[fuse] !== FuseState.ENABLE) throw new Error(`${FuseV1Options[fuse]} must be enabled in ${app}.`);
+  }
 }
 
 void verify().catch((error: unknown) => {

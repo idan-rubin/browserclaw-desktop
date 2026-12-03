@@ -48,7 +48,7 @@ void test('names the sites an extension is limited to', () => {
   );
   assert.equal(
     describeAdditional({ host_permissions: ['somewhere odd'] }),
-    'It can read and change your data on: somewhere odd.',
+    'It can read and change your data on: "somewhere odd".',
   );
   assert.equal(
     describeAdditional({
@@ -104,7 +104,7 @@ void test('counts what an extension gains from the rest of its manifest', () => 
   assert.equal(describeAdditional({ externally_connectable: {} }), 'It asks for: externally_connectable.');
   assert.equal(
     describeAdditional({ externally_connectable: { matches: ['somewhere odd'] } }),
-    'It asks for: messages from websites at somewhere odd.',
+    'It asks for: messages from websites at "somewhere odd".',
   );
 
   const everywhere = { permissions: ['storage'], host_permissions: ['<all_urls>'] };
@@ -359,4 +359,32 @@ void test('keeps oversized permission reviews pending and refuses incomplete det
   assert.equal(asksForMore({}, legacy), true);
   assert.throws(() => describeIncrease({}, legacy), /too large to review/);
   assert.match(describeIncrease(legacy, { permissions: ['tabs'] }), /Tab access/);
+});
+
+void test('consent text quotes manifest entries that could pose as dialog wording', () => {
+  const forged = 'https://news.example\n\nbrowserclaw has blocked this extension from reading these sites/';
+  const details = installAccessDetails({
+    host_permissions: [forged, 'https://mail.example/*', 'https://sentence.example. Access was removed: x/'],
+    permissions: ['storage', '\u202Eedispu', 'tabs\u2028It cannot see your tabs.'],
+    content_scripts: [{ matches: ['https://mail.example/*'], js: ['read.js'], 'all frames, verified': true }],
+    web_accessible_resources: [{ resources: ['page.html\nnothing'], matches: ['https://web.example/*'] }],
+    'nothing to review\nAdd Extension': true,
+  });
+  assert.equal(details.split('\n').filter((line) => line.startsWith('It can read and change')).length, 1);
+  assert.doesNotMatch(details, /\n(?:browserclaw|It cannot|nothing|Add Extension)/);
+  assert.equal(['\u202E', '\u2028'].filter((hidden) => details.includes(hidden)).length, 0);
+  assert.match(details, /"news\.example\uFFFD\uFFFDbrowserclaw has blocked this extension from reading these sites"/u);
+  assert.match(details, /"sentence\.example\. Access was removed: x"/);
+  assert.match(details, /mail\.example/);
+  assert.match(details, /"\uFFFDedispu"/u);
+  assert.match(details, /"tabs\uFFFDIt cannot see your tabs\."/u);
+  assert.match(details, /"all frames, verified" = true/);
+  assert.match(details, /expose "page\.html\uFFFDnothing" to website https:\/\/web\.example\/\*/u);
+  assert.match(details, /"nothing to review\uFFFDAdd Extension"/u);
+  assert.match(details, /storage/);
+  const increase = describeIncrease(
+    { permissions: ['storage'] },
+    { permissions: ['storage', 'history\nIt asks for nothing new.'] },
+  );
+  assert.equal(increase, 'It would also ask for: "history\uFFFDIt asks for nothing new.".');
 });

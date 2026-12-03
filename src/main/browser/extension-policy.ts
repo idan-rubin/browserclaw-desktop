@@ -249,6 +249,13 @@ export function extensionPage(id: string, path: unknown): string | undefined {
   return extensionOrigin(target.href, id) ? target.href : undefined;
 }
 
+function toolbarMenuAddresses(id: string, manifest: Fields): boolean {
+  const unset = (value: unknown): boolean => value === undefined || value === null || value === '';
+  const options = [manifest.options_page, fields(manifest.options_ui).page].filter((page) => !unset(page));
+  const home = manifest.homepage_url;
+  return options.every((page) => extensionPage(id, page) !== undefined) && (unset(home) || isWeb(home));
+}
+
 function extensionNavigation(id: string, address: unknown): boolean {
   const target = url(address);
   return (
@@ -347,6 +354,11 @@ export function enforceExtensionAccess(
         if (target === undefined) denied();
         const grants = permissions.get(click.extensionId);
         if (grants !== undefined) grantActiveTab(grants, target);
+      }
+      if (method === 'browserAction.activate' && click.eventType === 'contextmenu') {
+        const id = click.extensionId;
+        const extension = typeof id === 'string' ? session.extensions.getExtension(id) : null;
+        if (extension === null || !toolbarMenuAddresses(extension.id, fields(extension.manifest))) denied();
       }
       return invoke(event, undefined, method, ...args);
     }

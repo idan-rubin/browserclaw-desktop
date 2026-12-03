@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { writePrivateFile } from './private-file';
 
-export const DEVICES = ['camera', 'microphone', 'notifications', 'location'] as const;
+export const DEVICES = ['camera', 'microphone', 'notifications', 'location', 'pointer'] as const;
 export type Device = (typeof DEVICES)[number];
 
 const MAX_SITES = 1000;
@@ -18,6 +18,7 @@ export function permissionOrigin(input: string): string | undefined {
 export function requested(permission: string, mediaTypes: readonly string[] = []): Device[] | undefined {
   if (permission === 'notifications') return ['notifications'];
   if (permission === 'geolocation') return ['location'];
+  if (permission === 'pointerLock') return ['pointer'];
   if (permission !== 'media') return undefined;
   const wanted: Device[] = [];
   if (mediaTypes.includes('video')) wanted.push('camera');
@@ -30,6 +31,7 @@ const REQUESTS: Record<Device, string> = {
   microphone: 'use your microphone',
   notifications: 'send you notifications',
   location: 'know your location',
+  pointer: 'lock and hide your pointer',
 };
 
 export function question(host: string, devices: readonly Device[]): string {
@@ -100,7 +102,7 @@ export class Permissions {
   request(
     origin: string,
     devices: readonly Device[],
-    ask: () => Promise<boolean>,
+    ask: () => Promise<boolean | undefined>,
     systemAllows: () => Promise<boolean>,
   ): Promise<boolean> {
     const group = this.pending.get(origin) ?? new Map<string, Promise<boolean>>();
@@ -112,7 +114,7 @@ export class Permissions {
       let allowed = this.answer(origin, devices);
       if (allowed === undefined) {
         allowed = await ask();
-        if (this.pending.get(origin) !== group) return false;
+        if (allowed === undefined || this.pending.get(origin) !== group) return false;
         this.remember(origin, devices, allowed);
       }
       return (

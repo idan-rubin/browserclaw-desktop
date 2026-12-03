@@ -10,8 +10,16 @@ function tooLarge(): never {
   throw new Error('The requested extension permissions are too large to review. The extension cannot be approved.');
 }
 
-function reviewText(text: string): string {
+const HIDDEN_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+const PLAIN_ENTRY = /^[\w*.:/@%+~=?&#<>[\]-]+$/;
+
+function reviewText(lines: string[]): string {
+  const text = lines.map((line) => line.replace(HIDDEN_CHARACTERS, '\uFFFD')).join('\n');
   return text.length <= MAX_REVIEW_TEXT ? text : tooLarge();
+}
+
+function entry(value: string): string {
+  return PLAIN_ENTRY.test(value) ? value : JSON.stringify(value.replace(HIDDEN_CHARACTERS, '\uFFFD'));
 }
 const ACCESS_KEYS = new Set([
   'permissions',
@@ -76,11 +84,11 @@ function abilities(manifest: Fields): string[] {
   return Object.entries(manifest).flatMap(([key, value]) => {
     if (ACCESS_KEYS.has(key) || PLAIN_KEYS.has(key) || value === null || value === '' || value === false) return [];
     if (key === 'devtools_page') return ['developer tools'];
-    if (key !== 'externally_connectable') return [key];
+    if (key !== 'externally_connectable') return [entry(key)];
     const { matches, ids } = fields(value);
     const senders = [
-      ...strings(matches).map((pattern) => `messages from websites at ${site(pattern) ?? pattern}`),
-      ...strings(ids).map((id) => `messages from the extension ${id}`),
+      ...strings(matches).map((pattern) => `messages from websites at ${entry(site(pattern) ?? pattern)}`),
+      ...strings(ids).map((id) => `messages from the extension ${entry(id)}`),
     ];
     return senders.length > 0 ? senders : [key];
   });
@@ -99,14 +107,14 @@ function access(manifest: unknown): Access {
       ...named.flatMap((name) => site(name) ?? []),
       ...patterns.map((pattern) => site(pattern) ?? pattern),
     ]),
-    features: new Set([...named.filter((name) => site(name) === undefined), ...abilities(fields(manifest))]),
+    features: new Set([...named.filter((name) => site(name) === undefined).map(entry), ...abilities(fields(manifest))]),
   };
 }
 
 function listed(sites: string[]): string {
   const broad = sites.filter((name) => name.includes('*'));
   const exact = sites.filter((name) => !name.includes('*'));
-  return [...broad, ...exact].join(', ');
+  return [...broad, ...exact].map(entry).join(', ');
 }
 
 const FEATURE_DETAILS = new Map<string, string>([
@@ -146,7 +154,7 @@ interface Grant {
 
 const worded = (before: string, permission: string, after = ''): Pick<Grant, 'permission' | 'label' | 'wording'> => ({
   permission,
-  label: before + permission + after,
+  label: before + entry(permission) + after,
   wording: [before, after],
 });
 
@@ -173,8 +181,13 @@ function resourceGroups(manifest: unknown): ResourceGroup[] {
 }
 
 function resourceLabel(group: ResourceGroup): string {
-  const files = [...group.files].join(', ');
-  const recipients = [...group.recipients].join(', ');
+  const files = [...group.files].map(entry).join(', ');
+  const recipients = [...group.recipients]
+    .map((recipient) => {
+      const space = recipient.indexOf(' ') + 1;
+      return recipient.slice(0, space) + entry(recipient.slice(space));
+    })
+    .join(', ');
   return `expose ${files} to ${recipients} at a ${group.dynamic ? 'temporary' : 'stable'} address`;
 }
 
@@ -267,7 +280,7 @@ function grants(manifest: unknown): Grant[] {
     const scope =
       rules.length === 0
         ? 'all matching pages with default frame settings'
-        : rules.map(([key, value]) => `${String(key)} = ${JSON.stringify(value)}`).join(', ');
+        : rules.map(([key, value]) => `${entry(String(key))} = ${JSON.stringify(value)}`).join(', ');
     for (const permission of strings(matches)) {
       add({
         kind: stylesOnly ? 'style' : 'script',
@@ -293,7 +306,7 @@ function grants(manifest: unknown): Grant[] {
         kind: 'manifest',
         permission: key,
         restrictions,
-        label: key === 'devtools_page' ? 'developer tools' : key,
+        label: key === 'devtools_page' ? 'developer tools' : entry(key),
       });
     }
   }
@@ -322,8 +335,9 @@ export function installAccessDetails(manifest: unknown): string {
     if (wording !== undefined) line.permissions.add(permission);
     exact.set(before + '\n' + after, line);
   }
-  for (const { before, after, permissions } of exact.values()) lines.push(before + [...permissions].join(', ') + after);
-  return reviewText(lines.join('\n'));
+  for (const { before, after, permissions } of exact.values())
+    lines.push(before + [...permissions].map(entry).join(', ') + after);
+  return reviewText(lines);
 }
 
 function addedGrants(approved: unknown, offered: unknown): Grant[] {
@@ -360,7 +374,7 @@ export function describeIncrease(approved: unknown, offered: unknown): string {
   ]);
   if (labels.size === 0) return '';
   const details = featureDetails(added.filter((grant) => grant.kind === 'feature').map((grant) => grant.permission));
-  return reviewText([`It would also ask for: ${[...labels].join(', ')}.`, ...details].join('\n'));
+  return reviewText([`It would also ask for: ${[...labels].join(', ')}.`, ...details]);
 }
 
 export function asksForMore(approved: unknown, offered: unknown): boolean {
@@ -372,7 +386,7 @@ export function asksForMore(approved: unknown, offered: unknown): boolean {
 }
 
 export function extensionName(name: string): string {
-  const plain = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
+  const plain = name.replace(HIDDEN_CHARACTERS, ' ').trim();
   const short = /^.{0,72}/u.exec(plain)?.[0] ?? '';
   return short + (short.length < plain.length ? '…' : '');
 }

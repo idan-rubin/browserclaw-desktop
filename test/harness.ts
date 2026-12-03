@@ -42,6 +42,7 @@ export function launchOptions(userData: string, env: Record<string, string> = {}
     args: [
       ...(packaged !== '' ? [] : source),
       ...(process.platform === 'linux' ? ['--no-sandbox', '--password-store=basic'] : []),
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
     ],
     env: {
       ...Object.fromEntries(

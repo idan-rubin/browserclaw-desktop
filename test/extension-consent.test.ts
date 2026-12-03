@@ -351,3 +351,52 @@ void test('menu actions retain their owner, original ID and selection when two e
     await assert.rejects(call(one, method, undefined));
   assert.equal(await call(one, 'permissions.request', { permissions: ['nativeMessaging'] }), false);
 });
+
+void test('the toolbar menu opens only the extension’s own options page and a web homepage', async () => {
+  const id = 'e'.repeat(32);
+  const other = 'f'.repeat(32);
+  const page = { url: 'browserclaw://app/renderer/browser/index.html' };
+  const toolbar = { session: TOOLBAR, mainFrame: page };
+  const menuEvent = { type: 'frame', sender: toolbar, senderFrame: page };
+  const opened: unknown[] = [];
+  const router = {
+    onExtensionMessage: (_event: unknown, _id: string | undefined, _method: string, ...args: unknown[]) => {
+      opened.push(args[0]);
+      return Promise.resolve();
+    },
+    addListener: () => undefined,
+  };
+  let manifest: Record<string, unknown> = {};
+  protect(
+    router,
+    {},
+    { session: { extensions: { getExtension: (extension: string) => (extension === id ? { id, manifest } : null) } } },
+  );
+  const menu = (extensionId: unknown = id) =>
+    router.onExtensionMessage(menuEvent, undefined, 'browserAction.activate', {
+      eventType: 'contextmenu',
+      extensionId,
+    });
+  for (const allowed of [
+    {},
+    { options_page: 'options.html', homepage_url: 'https://extension.example/' },
+    { options_ui: { page: '/settings/index.html' }, homepage_url: '' },
+  ]) {
+    manifest = allowed;
+    await menu();
+  }
+  assert.equal(opened.length, 3);
+  for (const refused of [
+    { options_page: `chrome-extension://${other}/internal.html?action=reset` },
+    { options_ui: { page: `chrome-extension://${other}/internal.html` } },
+    { options_page: 'options.html', options_ui: { page: '//' + other + '/page.html' } },
+    { homepage_url: `chrome-extension://${other}/internal.html` },
+    { homepage_url: 'javascript:alert(1)' },
+  ]) {
+    manifest = refused;
+    await assert.rejects(menu(), /does not have access/);
+  }
+  await assert.rejects(menu(other), /does not have access/);
+  await assert.rejects(menu(7), /does not have access/);
+  assert.equal(opened.length, 3);
+});

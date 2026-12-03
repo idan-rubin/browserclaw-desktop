@@ -22,6 +22,7 @@ void test('works out which devices a page is asking for', () => {
   assert.equal(requested('media'), undefined);
   assert.equal(requested('media', ['unknown']), undefined);
   assert.deepEqual(requested('geolocation'), ['location']);
+  assert.deepEqual(requested('pointerLock'), ['pointer']);
   assert.equal(requested('midi'), undefined);
 });
 
@@ -33,6 +34,7 @@ void test('asks in plain words', () => {
   );
   assert.equal(question('news.example', ['notifications']), 'Allow news.example to send you notifications?');
   assert.equal(question('maps.example', ['location']), 'Allow maps.example to know your location?');
+  assert.equal(question('game.example', ['pointer']), 'Allow game.example to lock and hide your pointer?');
 });
 
 void test('has no answer until the person gives one, then keeps it per site', (t) => {
@@ -205,4 +207,14 @@ void test('ties permissions to web origins and rejects unpromptable origins', ()
   ]) {
     assert.equal(permissionOrigin(origin), undefined);
   }
+});
+
+void test('a prompt closed without an answer denies this request and asks again next time', async (t) => {
+  const site = 'https://meet.example';
+  const permissions = new Permissions(join(folder(t), 'permissions'));
+  const unanswered = (): Promise<boolean | undefined> => Promise.resolve(undefined);
+  assert.equal(await permissions.request(site, ['camera'], unanswered, unexpected), false);
+  assert.equal(permissions.answer(site, ['camera']), undefined);
+  assert.deepEqual(permissions.origins(), []);
+  assert.equal(await permissions.request(site, ['camera'], allow, allow), true);
 });
