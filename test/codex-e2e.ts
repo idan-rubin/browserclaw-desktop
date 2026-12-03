@@ -363,6 +363,11 @@ async function main(): Promise<void> {
     assert.equal(added.length, 1, 'Previewing the report opens one temporary page.');
     const [report] = added;
     assert.ok(report !== undefined);
+    const isolated = await app.evaluate(({ session, webContents }, id) => {
+      const preview = webContents.fromId(id)?.session;
+      return preview !== undefined && !preview.isPersistent() && preview !== session.fromPartition('persist:browser');
+    }, report);
+    assert.ok(isolated, 'A preview must have its own TLS connections and client certificate cache.');
     await bar.locator('.tab').filter({ hasText: 'My editor' }).click();
     await editor.locator('#draft').click();
     await editor.keyboard.insertText('draft | suffix');
@@ -373,8 +378,8 @@ async function main(): Promise<void> {
     await checkFocus(editor, 'draft | suffix');
     assert.equal(
       await notificationAccess(editor),
-      'denied',
-      'A check that names no page is refused for a site while browserclaw reads it in the background.',
+      'granted',
+      'Reading a page in isolation preserves the personal worker’s permission.',
     );
     site.release();
     await verifyClosedReport(app, report, original);
@@ -437,7 +442,7 @@ async function main(): Promise<void> {
     await Promise.all([
       once(site.events, 'frame-requested', { signal: AbortSignal.timeout(5_000) })
         .then(async () => {
-          assert.equal(await notificationAccess(editor), 'denied', 'The embedded origin is covered during preview.');
+          assert.equal(await notificationAccess(editor), 'granted', 'Embedded previews also use an isolated session.');
         })
         .finally(() => {
           site.events.emit('release-frame');

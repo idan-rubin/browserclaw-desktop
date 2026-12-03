@@ -87,6 +87,13 @@ function parameters(cookie: Cookie, domain: string) {
   };
 }
 
+export async function copyPreviewCookies(source: Inspector, destination: Inspector, address: string): Promise<void> {
+  const cookies = (await applicable(source, address))
+    .filter(unpartitioned)
+    .map((cookie) => parameters(cookie, cookie.domain));
+  if (cookies.length > 0) await destination.sendCommand('Network.setCookies', { cookies });
+}
+
 function expired(cookie: Cookie) {
   return {
     ...parameters(cookie, cookie.domain),

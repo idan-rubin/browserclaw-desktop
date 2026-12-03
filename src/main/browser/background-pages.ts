@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { BaseWindow, WebContentsView } from 'electron';
-import type { WebContents } from 'electron';
-import { hiddenReaderOpened } from '../hidden-readers';
+import { BaseWindow, session, WebContentsView } from 'electron';
+import type { Session, WebContents } from 'electron';
+import { copyPreviewCookies } from './sign-in-cookies';
 import { CHANGED_PAGE } from '../shared-page';
 import type { PageHost, PageLink } from '../shared-page';
 import { PARTITION } from './window';
@@ -22,6 +22,24 @@ const READER_COMMANDS = new Set([
   'Page.createIsolatedWorld',
   'Runtime.evaluate',
 ]);
+
+const available: Session[] = [];
+
+function previewSession(): Session {
+  const unused = available.pop();
+  if (unused !== undefined) return unused;
+  const preview = session.fromPartition('preview-' + randomUUID(), { cache: false });
+  preview.setPermissionCheckHandler(() => false);
+  preview.setPermissionRequestHandler((_contents, _permission, decide) => {
+    decide(false);
+  });
+  preview.setDevicePermissionHandler(() => false);
+  preview.on('will-download', (event) => {
+    event.preventDefault();
+  });
+  preview.protocol.handle('file', () => new Response(null, { status: 403 }));
+  return preview;
+}
 
 const background = new WeakSet<WebContents>();
 
@@ -46,6 +64,8 @@ interface Request {
 export class BackgroundPages extends EventEmitter implements PageHost, PageLink {
   private readonly views = new Map<string, WebContentsView>();
   private host: BaseWindow | undefined;
+  private readonly session = previewSession();
+  private copying: Promise<void> | undefined;
   private open = true;
   private blocked = false;
 
@@ -82,20 +102,34 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
     }
   }
 
-  close(): Promise<void> {
+  async close(): Promise<void> {
+    if (!this.open) return;
+    this.open = false;
     for (const id of [...this.views.keys()]) this.shut(id);
-    if (this.open) {
-      this.open = false;
-      this.emit('disconnected');
+    this.emit('disconnected');
+    await this.copying?.catch(() => undefined);
+    await this.session.closeAllConnections();
+    await this.session.clearData();
+    available.push(this.session);
+  }
+
+  private async seedCookies(destination: Electron.Debugger): Promise<void> {
+    // The personal view stays blank. Only the isolated view will navigate.
+    const source = new WebContentsView({ webPreferences: { partition: PARTITION, sandbox: true } }).webContents;
+    try {
+      await source.loadURL('about:blank');
+      source.debugger.attach('1.3');
+      await copyPreviewCookies(source.debugger, destination, this.address);
+    } finally {
+      source.close();
     }
-    return Promise.resolve();
   }
 
   private async create(): Promise<string> {
     if (!this.open) throw new Error('Page sharing has ended.');
     const view = new WebContentsView({
       webPreferences: {
-        partition: PARTITION,
+        session: this.session,
         contextIsolation: true,
         sandbox: true,
         nodeIntegration: false,
@@ -114,10 +148,6 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
     view.setBounds(VIEWPORT);
     const contents = view.webContents;
     background.add(contents);
-    const reader = hiddenReaderOpened(contents.session, this.address);
-    contents.on('did-start-navigation', reader.trackFrame);
-    contents.on('did-redirect-navigation', reader.trackFrame);
-    contents.once('destroyed', reader.close);
     const guard = (event: { isMainFrame: boolean; url: string; preventDefault(): void }): void => {
       if (event.isMainFrame && event.url !== this.address) {
         this.blocked = true;
@@ -138,6 +168,8 @@ export class BackgroundPages extends EventEmitter implements PageHost, PageLink 
     const contents = this.page(id);
     const inspector = contents.debugger;
     inspector.attach('1.3');
+    this.copying = this.seedCookies(inspector);
+    await this.copying;
     const { frameTree } = (await inspector.sendCommand('Page.getFrameTree')) as {
       frameTree: { frame: { id: string } };
     };
