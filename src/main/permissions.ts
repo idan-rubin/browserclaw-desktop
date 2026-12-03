@@ -6,6 +6,10 @@ export type Device = (typeof DEVICES)[number];
 
 const MAX_SITES = 1000;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function device(value: string): value is Device {
   return DEVICES.some((known) => known === value);
 }
@@ -51,11 +55,16 @@ export class Permissions {
   onChange?: () => void;
 
   constructor(private readonly file: string) {
-    for (const [origin, answers] of Object.entries(Permissions.read(file))) {
-      if (permissionOrigin(origin) !== origin || typeof answers !== 'object' || answers === null) continue;
+    const stored = Permissions.read(file);
+    const sites = stored.sites;
+    const siteScoped = isRecord(sites);
+    for (const [origin, answers] of Object.entries(siteScoped ? sites : stored)) {
+      if (permissionOrigin(origin) !== origin || !isRecord(answers)) continue;
       const known = new Map<Device, boolean>();
       for (const [name, allowed] of Object.entries(answers)) {
-        if (device(name) && typeof allowed === 'boolean') known.set(name, allowed);
+        if (!device(name) || typeof allowed !== 'boolean') continue;
+        // Legacy grants covered only the requesting origin. Notifications still do.
+        if (siteScoped || !allowed || name === 'notifications') known.set(name, allowed);
       }
       if (known.size > 0) this.sites.set(origin, known);
     }
@@ -64,7 +73,7 @@ export class Permissions {
   private static read(file: string): Record<string, unknown> {
     try {
       const stored: unknown = JSON.parse(readFileSync(file, 'utf8'));
-      return typeof stored === 'object' && stored !== null ? (stored as Record<string, unknown>) : {};
+      return isRecord(stored) ? stored : {};
     } catch {
       return {};
     }
@@ -101,7 +110,7 @@ export class Permissions {
 
   private save(sites: Map<string, Map<Device, boolean>>): void {
     const stored = Object.fromEntries([...sites].map(([site, answers]) => [site, Object.fromEntries(answers)]));
-    writePrivateFile(this.file, JSON.stringify(stored));
+    writePrivateFile(this.file, JSON.stringify({ sites: stored }));
     this.sites = sites;
     this.onChange?.();
   }

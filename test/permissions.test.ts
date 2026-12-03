@@ -56,8 +56,36 @@ void test('saves answers to a file only its owner can read and loads them again'
   const file = join(folder(t), 'nested', 'permissions.json');
   new Permissions(file).remember('https://meet.example', ['camera'], true);
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { 'https://meet.example': { camera: true } });
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { sites: { 'https://meet.example': { camera: true } } });
   assert.equal(new Permissions(file).answer('https://meet.example', ['camera']), true);
+});
+
+void test('requires fresh site consent when upgrading requester-scoped grants', async (t) => {
+  const file = join(folder(t), 'permissions.json');
+  const top = 'https://top.example';
+  const frame = 'https://frame.example';
+  writeFileSync(
+    file,
+    JSON.stringify({
+      [top]: { camera: true, microphone: true, location: true, notifications: true },
+      [frame]: { camera: false },
+    }),
+  );
+  const permissions = new Permissions(file);
+  const site = permissionSite(top, frame, ['camera']);
+  assert.ok(site !== undefined);
+  for (const device of ['camera', 'microphone', 'location'] as const) {
+    assert.equal(permissions.answer(site, [device]), undefined);
+  }
+  assert.equal(await permissions.request(site, ['camera'], deny, unexpected), false);
+  assert.equal(await permissions.request(site, ['microphone'], allow, allow), true);
+
+  const restart = new Permissions(file);
+  assert.equal(restart.answer(site, ['camera']), false);
+  assert.equal(restart.answer(site, ['microphone']), true);
+  assert.equal(restart.answer(site, ['location']), undefined);
+  assert.equal(restart.answer(top, ['notifications']), true);
+  assert.equal(restart.answer(frame, ['camera']), false);
 });
 
 void test('ignores damaged entries in a saved file', (t) => {
