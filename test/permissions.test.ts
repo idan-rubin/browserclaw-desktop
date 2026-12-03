@@ -152,10 +152,10 @@ void test('asks once for parallel requests and respects saved denials and OS dec
   const first = permissions.request(site, ['camera'], () => grant.result, allow);
   const same = permissions.request(site, ['camera'], unexpected, unexpected);
   const secondDevice = permissions.request(site, ['microphone'], deny, unexpected);
-  assert.equal(first, same);
   assert.equal(await secondDevice, false);
   grant.reply(true);
   assert.equal(await first, true);
+  assert.equal(await same, true);
   assert.equal(await permissions.request(site, ['camera'], unexpected, deny), false);
   assert.equal(await permissions.request(site, ['microphone'], unexpected, unexpected), false);
 });
@@ -190,9 +190,10 @@ void test('reset invalidates outstanding site prompts and OS checks while fresh 
   assert.equal(await camera, false);
   assert.equal(await notifications, false);
   assert.equal(permissions.answer(site, ['notifications']), undefined);
-  assert.equal(permissions.request(site, ['microphone'], unexpected, unexpected), microphone);
+  const again = permissions.request(site, ['microphone'], unexpected, unexpected);
   fresh.reply(true);
   assert.equal(await microphone, true);
+  assert.equal(await again, true);
 });
 
 void test('ties permissions to web origins and rejects unpromptable origins', () => {
@@ -217,6 +218,22 @@ void test('a prompt closed without an answer denies this request and asks again 
   assert.equal(permissions.answer(site, ['camera']), undefined);
   assert.deepEqual(permissions.origins(), []);
   assert.equal(await permissions.request(site, ['camera'], allow, allow), true);
+});
+
+void test('a request waiting on a prompt that closes unanswered asks for itself', async (t) => {
+  const site = 'https://meet.example';
+  const permissions = new Permissions(join(folder(t), 'permissions'));
+  let close: (answer: boolean | undefined) => void = () => undefined;
+  const closing = (): Promise<boolean | undefined> =>
+    new Promise((resolve) => {
+      close = resolve;
+    });
+  const first = permissions.request(site, ['camera'], closing, unexpected);
+  const second = permissions.request(site, ['camera'], allow, allow);
+  close(undefined);
+  assert.equal(await first, false);
+  assert.equal(await second, true);
+  assert.equal(permissions.answer(site, ['camera']), true);
 });
 
 void test('document and context-free checks use the embedding site and limit notifications to the same origin', () => {

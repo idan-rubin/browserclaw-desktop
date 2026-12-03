@@ -5,8 +5,7 @@ const LOOPBACK_HOST = /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/i;
 const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?(?:[/?#]|$)/i;
 const TYPED_SCHEMES = new Set(['http', 'https', 'file', 'about']);
 
-export const isWeb = (url: unknown): boolean =>
-  typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
+export const isWeb = (url: unknown): boolean => typeof url === 'string' && /^https?:\/\//i.test(url);
 
 export function redactUrlText(text: string): string {
   if (!text.includes('@')) return text;

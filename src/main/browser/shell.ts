@@ -88,11 +88,15 @@ async function systemAllows(devices: readonly Device[]): Promise<boolean> {
 const opensInTab = (url: string | undefined): string | undefined =>
   url !== undefined && /^(https?|chrome-extension):\/\//i.test(url) ? url : undefined;
 
-function certificateLabel({ subject, subjectName, issuer, issuerName }: Certificate): string {
-  return `${subject.commonName || subjectName} — issued by ${issuer.commonName || issuerName}`;
+function certificateLabel({ subject, subjectName, issuer, issuerName, validExpiry }: Certificate): string {
+  const expiry = new Date(validExpiry * 1000);
+  const date = expiry.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const state = expiry.getTime() < Date.now() ? 'expired' : 'expires';
+  return `${subject.commonName || subjectName} — issued by ${issuer.commonName || issuerName}, ${state} ${date}`;
 }
 
 type Visibility = (shown: boolean) => void;
+type CertificateAnswer = { certificate: Certificate | undefined } | undefined;
 
 export class BrowserShell {
   agent: AgentControls | undefined;
@@ -103,6 +107,7 @@ export class BrowserShell {
   private frozen = false;
   private readyForWindows = false;
   private readonly visibility = new Map<WebContents, Set<Visibility>>();
+  private readonly certificateChoices = new Map<string, Promise<CertificateAnswer>>();
 
   constructor(
     readonly library: Library,
@@ -200,9 +205,14 @@ export class BrowserShell {
     });
     app.on('select-client-certificate', (event, contents, hostAndPort, certificates, callback) => {
       event.preventDefault();
-      void this.chooseCertificate(contents, hostAndPort, certificates).then(callback, () => {
-        callback();
-      });
+      void this.chooseCertificate(contents, hostAndPort, certificates).then(
+        (answer) => {
+          if (answer !== undefined) callback(answer.certificate);
+        },
+        () => {
+          callback();
+        },
+      );
     });
     handle('window:get-state', (event) => this.windowOf(event.sender)?.state());
     listen('window:command', (event, raw) => {
@@ -363,18 +373,27 @@ export class BrowserShell {
         return;
       }
       const ask = async (): Promise<boolean | undefined> => {
-        const response = await this.askWhileShown(contents, {
-          type: 'question',
-          message: question(site, devices),
-          detail: devices.includes('pointer') ? 'Press Esc to get your pointer back. ' + REMEMBERED : REMEMBERED,
-          buttons: ['Allow', 'Don’t Allow'],
-          defaultId: 1,
-          cancelId: 1,
-        });
+        const response = await this.askWhileShown(
+          contents,
+          {
+            type: 'question',
+            message: question(site, devices),
+            detail: devices.includes('pointer') ? 'Press Esc to get your pointer back. ' + REMEMBERED : REMEMBERED,
+            buttons: ['Allow', 'Don’t Allow'],
+            defaultId: 1,
+            cancelId: 1,
+          },
+          agentProfile,
+        );
         return response === undefined ? undefined : response === 0;
       };
       const answer = async (): Promise<boolean> => {
-        if (permissions.answer(site, devices) === undefined && (await this.whenShown(contents)) === undefined)
+        if (this.holder(contents) === undefined) return false;
+        if (
+          !agentProfile &&
+          permissions.answer(site, devices) === undefined &&
+          (await this.whenShown(contents)) === undefined
+        )
           return false;
         return permissions.request(site, devices, ask, () => systemAllows(devices));
       };
@@ -406,7 +425,7 @@ export class BrowserShell {
     contents: WebContents | null,
     hostAndPort: string,
     certificates: Certificate[],
-  ): Promise<Certificate | undefined> {
+  ): Promise<CertificateAnswer> {
     // Electron passes net::HostPortPair::ToString() for this TLS request.
     const site = permissionOrigin(`https://${hostAndPort}`);
     if (
@@ -416,7 +435,29 @@ export class BrowserShell {
       contents.session !== session.fromPartition(PARTITION) ||
       !canRequestSystemAccess(contents)
     )
-      return undefined;
+      return { certificate: undefined };
+    for (let pending = this.certificateChoices.get(hostAndPort); pending !== undefined;) {
+      const chosen = await pending;
+      if (chosen !== undefined) {
+        const fingerprint = chosen.certificate?.fingerprint;
+        return { certificate: certificates.find((certificate) => certificate.fingerprint === fingerprint) };
+      }
+      pending = this.certificateChoices.get(hostAndPort);
+    }
+    const choice = this.askForCertificate(contents, site, certificates);
+    this.certificateChoices.set(hostAndPort, choice);
+    try {
+      return await choice;
+    } finally {
+      if (this.certificateChoices.get(hostAndPort) === choice) this.certificateChoices.delete(hostAndPort);
+    }
+  }
+
+  private async askForCertificate(
+    contents: WebContents,
+    site: string,
+    certificates: Certificate[],
+  ): Promise<CertificateAnswer> {
     let offset = 0;
     for (;;) {
       const offered = certificates.slice(offset, offset + CERTIFICATES_SHOWN);
@@ -431,8 +472,9 @@ export class BrowserShell {
         defaultId: cancelId,
         cancelId,
       });
-      if (response === undefined || response === cancelId) return undefined;
-      if (response < offered.length) return offered[response];
+      if (response === undefined) return undefined;
+      if (response === cancelId) return { certificate: undefined };
+      if (response < offered.length) return { certificate: offered[response] };
       offset += offered.length;
       if (offset === certificates.length) offset = 0;
     }
@@ -441,16 +483,13 @@ export class BrowserShell {
   private watch(contents: WebContents, visibility: Visibility, gone: () => void): () => void {
     const listeners = this.visibility.get(contents) ?? new Set<Visibility>();
     this.visibility.set(contents, listeners.add(visibility));
-    const navigated = (details: { isMainFrame: boolean; isSameDocument: boolean }): void => {
-      if (details.isMainFrame && !details.isSameDocument) gone();
-    };
     contents.once('destroyed', gone);
-    contents.on('did-start-navigation', navigated);
+    contents.on('did-navigate', gone);
     return () => {
       listeners.delete(visibility);
       if (listeners.size === 0) this.visibility.delete(contents);
       contents.off('destroyed', gone);
-      contents.off('did-start-navigation', navigated);
+      contents.off('did-navigate', gone);
     };
   }
 
@@ -478,24 +517,43 @@ export class BrowserShell {
     }
   }
 
-  private async askWhileShown(contents: WebContents, options: MessageBoxOptions): Promise<number | undefined> {
-    const owner = await this.whenShown(contents);
-    if (owner === undefined) return undefined;
+  private async askWhileShown(
+    contents: WebContents,
+    options: MessageBoxOptions,
+    bringForward = false,
+  ): Promise<number | undefined> {
+    for (;;) {
+      if (bringForward) this.holder(contents)?.showContents(contents);
+      const owner = await this.whenShown(contents);
+      if (owner === undefined) return undefined;
+      const response = await this.prompt(owner, contents, options, !bringForward);
+      if (response !== 'hidden') return response;
+    }
+  }
+
+  private async prompt(
+    owner: BrowserclawWindow,
+    contents: WebContents,
+    options: MessageBoxOptions,
+    closeWhenHidden: boolean,
+  ): Promise<number | 'hidden' | undefined> {
     const controller = new AbortController();
-    const stop = (): void => {
-      controller.abort();
-    };
+    const ended = { gone: false };
     const unwatch = this.watch(
       contents,
       (visible) => {
-        if (!visible) stop();
+        if (!visible && closeWhenHidden) controller.abort('hidden');
       },
-      stop,
+      () => {
+        ended.gone = true;
+        controller.abort();
+      },
     );
     try {
-      if (!owner.showing(contents)) return undefined;
+      if (!owner.showing(contents)) return 'hidden';
       const { response } = await dialog.showMessageBox(owner.window, { ...options, signal: controller.signal });
-      return controller.signal.aborted ? undefined : response;
+      if (!controller.signal.aborted) return response;
+      return controller.signal.reason === 'hidden' && !ended.gone ? 'hidden' : undefined;
     } finally {
       unwatch();
     }

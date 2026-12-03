@@ -47,7 +47,7 @@ export function question(host: string, devices: readonly Device[]): string {
 
 export class Permissions {
   private sites = new Map<string, Map<Device, boolean>>();
-  private readonly pending = new Map<string, Map<string, Promise<boolean>>>();
+  private readonly pending = new Map<string, Map<string, Promise<boolean | undefined>>>();
   onChange?: () => void;
 
   constructor(private readonly file: string) {
@@ -112,16 +112,18 @@ export class Permissions {
     ask: () => Promise<boolean | undefined>,
     systemAllows: () => Promise<boolean>,
   ): Promise<boolean> {
-    const group = this.pending.get(origin) ?? new Map<string, Promise<boolean>>();
+    const group = this.pending.get(origin) ?? new Map<string, Promise<boolean | undefined>>();
     this.pending.set(origin, group);
     const key = devices.join(' ');
     const previous = group.get(key);
-    if (previous !== undefined) return previous;
-    const decide = async (): Promise<boolean> => {
+    if (previous !== undefined)
+      return previous.then((allowed) => allowed ?? this.request(origin, devices, ask, systemAllows));
+    const decide = async (): Promise<boolean | undefined> => {
       let allowed = this.answer(origin, devices);
       if (allowed === undefined) {
         allowed = await ask();
-        if (allowed === undefined || this.pending.get(origin) !== group) return false;
+        if (allowed === undefined) return undefined;
+        if (this.pending.get(origin) !== group) return false;
         this.remember(origin, devices, allowed);
       }
       return (
@@ -133,6 +135,6 @@ export class Permissions {
       if (group.size === 0 && this.pending.get(origin) === group) this.pending.delete(origin);
     });
     group.set(key, result);
-    return result;
+    return result.then((allowed) => allowed ?? false);
   }
 }

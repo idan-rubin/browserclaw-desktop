@@ -165,6 +165,8 @@ async function checkCertificateChooser(application: ElectronApplication, pageUrl
     const certificates = Array.from({ length: 5 }, (_, index) => ({
       subject: { commonName: `Identity ${String(index + 1)}` },
       issuer: { commonName: 'Test issuer' },
+      validExpiry: Math.floor(Date.now() / 1000) + 30 * 86400,
+      fingerprint: `sha256/${String(index + 1)}`,
     }));
     const messages: string[] = [];
     const answers = ['More Certificates…', 'Identity 5 — issued by Test issuer', 'Don’t Send'];
@@ -176,7 +178,9 @@ async function checkCertificateChooser(application: ElectronApplication, pageUrl
     ) => {
       const options = args.length === 1 ? args[0] : args[1];
       messages.push(options.message);
-      const response = options.buttons?.indexOf(answers.shift() ?? '') ?? -1;
+      const wanted = answers.shift() ?? '';
+      const response =
+        options.buttons?.findIndex((button) => button === wanted || button.startsWith(`${wanted}, expires `)) ?? -1;
       if (response < 0) throw new Error('The expected certificate choice was missing.');
       return Promise.resolve({ response, checkboxChecked: false });
     };
