@@ -20,7 +20,7 @@ function downloads(t: TestContext, rules: Partial<Parameters<typeof saveDownload
     rmSync(folder, { recursive: true, force: true });
   });
   const finished: string[] = [];
-  let listener: (event: unknown, item: DownloadItem, contents: WebContents) => void = () => undefined;
+  let listener: (event: unknown, item: DownloadItem, contents: WebContents | null) => void = () => undefined;
   const browsing = {
     on: (_name: string, handler: typeof listener) => {
       listener = handler;
@@ -30,11 +30,14 @@ function downloads(t: TestContext, rules: Partial<Parameters<typeof saveDownload
     folder: () => folder,
     clicked: 'save',
     unclicked: 'ask',
-    allowed: () => true,
     finished: (path) => finished.push(path),
     ...rules,
   });
-  const download = (filename: string, requested: boolean): Download => {
+  const download = (
+    filename: string,
+    requested: boolean,
+    contents: WebContents | null = {} as unknown as WebContents,
+  ): Download => {
     const started: Download = { prevented: false, finish: () => undefined };
     const item = {
       hasUserGesture: () => requested,
@@ -57,7 +60,7 @@ function downloads(t: TestContext, rules: Partial<Parameters<typeof saveDownload
         started.prevented = true;
       },
     };
-    listener(event, item, {} as unknown as WebContents);
+    listener(event, item, contents);
     return started;
   };
   return { folder, finished, download };
@@ -96,7 +99,7 @@ void test('asks the person about every agent download and refuses those the page
   assert.equal(download('invoice.pdf', false).prevented, true);
 });
 
-void test('refuses downloads from pages without system access', (t) => {
-  const { download } = downloads(t, { allowed: () => false });
-  assert.equal(download('invoice.pdf', true).prevented, true);
+void test('refuses downloads without a page', (t) => {
+  const { download } = downloads(t, {});
+  assert.equal(download('invoice.pdf', true, null).prevented, true);
 });

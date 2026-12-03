@@ -63,6 +63,7 @@ export interface WindowHost {
   closing(window: BrowserclawWindow): void;
   tabAdded(contents: WebContents, window: BrowserclawWindow): void;
   tabSelected(contents: WebContents): void;
+  tabVisibilityChanged(): void;
   pageMenu(contents: WebContents, params: ContextMenuParams): Electron.MenuItem[];
   opensInBackground: boolean;
   openAgents(): void;
@@ -173,6 +174,10 @@ export class BrowserclawWindow {
 
   holds(contents: WebContents): boolean {
     return this.tabs.some((tab) => tab.view.webContents === contents);
+  }
+
+  showing(contents: WebContents): boolean {
+    return !this.gone && this.active?.view.webContents === contents;
   }
 
   targets(): string[] {
@@ -865,13 +870,15 @@ export class BrowserclawWindow {
   }
 
   private select(tab: Tab, focus = true): void {
-    if (this.active !== tab) {
+    const previous = this.active;
+    if (previous !== tab) {
       this.closeFind(false);
-      this.active?.view.setVisible(false);
+      previous?.view.setVisible(false);
       this.active = tab;
     }
     tab.shown = ++this.shows;
     tab.view.setVisible(true);
+    if (previous !== tab) this.host.tabVisibilityChanged();
     if (tab.asleep !== undefined && tab.pending === undefined) this.load(tab, tab.asleep.url);
     if (tab.kind === 'web' && !this.agent) this.host.tabSelected(tab.view.webContents);
     this.layout();

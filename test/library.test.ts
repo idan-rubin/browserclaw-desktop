@@ -47,11 +47,13 @@ void test('reloading the latest visit writes only changed records', (t) => {
   const library = new Library(file);
   const page = { url: 'https://example.org/', title: 'Page' };
   library.visited(page);
+  library.flush();
   utimesSync(file, 1, 1);
   library.visited({ ...page });
   assert.equal(statSync(file).mtimeMs, 1000);
   library.toggleBookmark({ ...page, title: 'Previous title' });
   library.visited(page);
+  library.flush();
   assert.deepEqual(new Library(file).bookmarks(), [page]);
 });
 
@@ -228,4 +230,32 @@ void test('changing icons in a populated library defers disk writes and keeps hi
   assert.deepEqual(new Library(file).bookmarks(), [{ ...target, favicon: 'data:image/png;base64,BAUG' }]);
   assert.deepEqual(new Library(file).history().at(-1), library.bookmarks()[0]);
   library.flush();
+});
+
+void test('a burst of visits and icon changes is saved once, after a short delay', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const file = join(folder(t), 'library.json');
+  const library = new Library(file);
+  const notify = t.mock.fn();
+  library.onChange(notify);
+  for (let visit = 0; visit < 500; visit++) {
+    library.visited({ url: `https://example.org/${String(visit)}`, title: 'Page' });
+  }
+  assert.equal(notify.mock.callCount(), 500);
+  assert.throws(() => statSync(file), { code: 'ENOENT' });
+  t.mock.timers.tick(1000);
+  assert.equal(new Library(file).history().length, 500);
+  utimesSync(file, 1, 1);
+  const latest = { url: 'https://example.org/499', title: 'Page' };
+  for (let load = 0; load < 50; load++) {
+    library.updateFavicon(latest.url, `data:image/png;base64,${load % 2 === 0 ? 'AQID' : 'BAUG'}`);
+    library.visited({ ...latest, favicon: `data:image/png;base64,${load % 2 === 0 ? 'AQID' : 'BAUG'}` });
+  }
+  assert.equal(statSync(file).mtimeMs, 1000);
+  t.mock.timers.tick(1000);
+  assert.equal(new Library(file).history()[0]?.favicon, 'data:image/png;base64,BAUG');
+  library.visited({ url: 'https://example.org/last', title: 'Last' });
+  library.flush();
+  assert.equal(new Library(file).history()[0]?.url, 'https://example.org/last');
+  t.mock.timers.tick(1000);
 });

@@ -1,17 +1,16 @@
 import { app, dialog, screen, session, systemPreferences } from 'electron';
-import type { Session, WebContents } from 'electron';
+import type { Certificate, Session, WebContents } from 'electron';
 import { isAgentAddress } from '../../shared/address';
 import { waitForPopupGuard } from '../popup-guard';
 import type { AgentBrowserState, WindowCommand } from '../../shared/api';
 import { saveDownloads } from '../downloads';
-import { hiddenReaderOn } from '../hidden-readers';
+import { TabPrompts } from './tab-prompts';
 import type { Library } from '../library';
-import { permissionOrigin, question, requested } from '../permissions';
+import { permissionOrigin, permissionSite, question, requested } from '../permissions';
 import type { Device, Permissions } from '../permissions';
 import type { Frame, SavedWindow, SessionStore } from '../session-store';
 import { handle, listen, trust } from '../trusted-ipc';
 import { startedWithin } from '../unstarted-extensions';
-import { canRequestSystemAccess } from './background-pages';
 import { Extensions } from './extensions';
 import { serveOwnPages } from './own-pages';
 import { AGENT_PARTITION, BrowserclawWindow, PARTITION, SIGN_IN_PARTITION } from './window';
@@ -45,8 +44,11 @@ const COMMANDS = new Set<WindowCommand['type']>([
   'take-control',
   'hand-back',
 ]);
-const GRANTED_PERMISSIONS = new Set(['fullscreen', 'pointerLock', 'clipboard-sanitized-write']);
+const GRANTED_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write']);
+const DOCUMENT_TYPES = new Set(['mainFrame', 'subFrame', 'object']);
 const SAVE_DELAY_MS = 1000;
+const CERTIFICATES_SHOWN = 4;
+const REMEMBERED = 'browserclaw remembers your answer. You can reset it in the Site Permissions menu.';
 const MIN_VISIBLE = { width: 120, height: 60 };
 
 function onScreen(bounds: Frame): boolean {
@@ -73,9 +75,10 @@ function downloadFinished(path: string): void {
   app.dock?.downloadFinished(path);
 }
 
-async function systemAllows(devices: readonly Device[]): Promise<boolean> {
+async function systemAllows(devices: readonly Device[], signal?: AbortSignal): Promise<boolean> {
   if (process.platform !== 'darwin') return true;
   for (const name of devices) {
+    if (signal?.aborted === true) return false;
     if ((name === 'camera' || name === 'microphone') && !(await systemPreferences.askForMediaAccess(name)))
       return false;
   }
@@ -85,6 +88,13 @@ async function systemAllows(devices: readonly Device[]): Promise<boolean> {
 const opensInTab = (url: string | undefined): string | undefined =>
   url !== undefined && /^(https?|chrome-extension):\/\//i.test(url) ? url : undefined;
 
+function certificateLabel({ subject, subjectName, issuer, issuerName, validExpiry }: Certificate): string {
+  const expiry = new Date(validExpiry * 1000);
+  const date = expiry.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const state = expiry.getTime() < Date.now() ? 'expired' : 'expires';
+  return `${subject.commonName || subjectName} — issued by ${issuer.commonName || issuerName}, ${state} ${date}`;
+}
+
 export class BrowserShell {
   agent: AgentControls | undefined;
   readonly extensions: Extensions;
@@ -93,6 +103,9 @@ export class BrowserShell {
   private saving: NodeJS.Timeout | undefined;
   private frozen = false;
   private readyForWindows = false;
+  private readonly visible = (contents: WebContents): boolean => this.holder(contents)?.showing(contents) === true;
+  private readonly permissionPrompts = new TabPrompts<boolean>(this.visible);
+  private readonly certificatePrompts = new TabPrompts<string | null>(this.visible);
 
   constructor(
     readonly library: Library,
@@ -114,7 +127,6 @@ export class BrowserShell {
       folder: () => app.getPath('downloads'),
       clicked: 'save',
       unclicked: 'ask',
-      allowed: canRequestSystemAccess,
       finished: downloadFinished,
     });
     this.guard(browsing, permissions);
@@ -126,7 +138,7 @@ export class BrowserShell {
     const agent = session.fromPartition(AGENT_PARTITION);
     agent.protocol.handle('file', () => new Response(null, { status: 403 }));
     agent.webRequest.onBeforeRequest((details, decide) => {
-      if (details.resourceType !== 'mainFrame' && details.resourceType !== 'subFrame') {
+      if (!DOCUMENT_TYPES.has(details.resourceType)) {
         decide({});
         return;
       }
@@ -147,13 +159,12 @@ export class BrowserShell {
       folder: () => app.getPath('downloads'),
       clicked: 'ask',
       unclicked: 'refuse',
-      allowed: canRequestSystemAccess,
       finished: downloadFinished,
     });
     const signIn = session.fromPartition(SIGN_IN_PARTITION);
     signIn.protocol.handle('file', () => new Response(null, { status: 403 }));
     signIn.webRequest.onBeforeRequest((details, decide) => {
-      const document = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame';
+      const document = DOCUMENT_TYPES.has(details.resourceType);
       decide({ cancel: document && !isAgentAddress(details.url) && details.url !== 'about:srcdoc' });
     });
     signIn.on('will-download', (event) => {
@@ -187,6 +198,18 @@ export class BrowserShell {
     });
     library.onChange(() => {
       this.refresh();
+    });
+    app.on('select-client-certificate', (event, contents, hostAndPort, certificates, callback) => {
+      event.preventDefault();
+      void this.chooseCertificate(contents, hostAndPort, certificates).then(
+        (answer) => {
+          // A closed document has no decision. Chromium caches an explicit decline.
+          if (answer !== undefined) callback(answer ?? undefined);
+        },
+        () => {
+          callback();
+        },
+      );
     });
     handle('window:get-state', (event) => this.windowOf(event.sender)?.state());
     listen('window:command', (event, raw) => {
@@ -241,6 +264,10 @@ export class BrowserShell {
         },
         tabSelected: (contents) => {
           this.extensions.selectTab(contents);
+        },
+        tabVisibilityChanged: () => {
+          this.permissionPrompts.visibilityChanged();
+          this.certificatePrompts.visibilityChanged();
         },
         pageMenu: (contents, params) => this.extensions.menuItems(contents, params),
         opensInBackground: process.env.BROWSERCLAW_TEST === '1',
@@ -326,66 +353,132 @@ export class BrowserShell {
   }
 
   private guard(browsing: Session, permissions: Permissions): void {
-    browsing.setPermissionRequestHandler((contents, permission, decide, details) => {
-      if (!canRequestSystemAccess(contents)) {
+    const agentProfile = browsing === session.fromPartition(AGENT_PARTITION);
+    browsing.setPermissionRequestHandler((contents: WebContents | null, permission, decide, details) => {
+      if (contents === null) {
         decide(false);
         return;
       }
       if (GRANTED_PERMISSIONS.has(permission)) {
-        decide(browsing !== session.fromPartition(AGENT_PARTITION));
+        decide(!agentProfile);
         return;
       }
       const devices = requested(permission, 'mediaTypes' in details ? details.mediaTypes : undefined);
-      const origin = permissionOrigin(details.requestingUrl);
-      if (devices === undefined || origin === undefined) {
+      const site =
+        devices === undefined ? undefined : permissionSite(contents.mainFrame.url, details.requestingUrl, devices);
+      if (devices === undefined || site === undefined || (agentProfile && devices.includes('pointer'))) {
         decide(false);
         return;
       }
-      const owner = this.holder(contents);
-      if (owner === undefined) {
-        decide(false);
-        return;
-      }
-      const ask = async (): Promise<boolean> => {
-        const { response } = await dialog.showMessageBox(owner.window, {
-          type: 'question',
-          message: question(origin, devices),
-          detail: 'browserclaw remembers your answer. You can reset it in the Site Permissions menu.',
-          buttons: ['Allow', 'Don’t Allow'],
-          defaultId: 1,
-          cancelId: 1,
-        });
-        return response === 0;
-      };
-      void permissions
-        .request(origin, devices, ask, () => systemAllows(devices))
-        .then(decide, () => {
-          decide(false);
-          dialog.showErrorBox(
-            'Permission request failed',
-            'browserclaw could not apply the permission decision. Access was denied.',
+      const answer = async (): Promise<boolean> => {
+        const owner = this.holder(contents);
+        if (owner === undefined) return false;
+        const apply = (signal: AbortSignal) =>
+          permissions.request(
+            site,
+            devices,
+            async (missing) => {
+              const { response } = await dialog.showMessageBox(owner.window, {
+                type: 'question',
+                message: question(site, missing),
+                detail: devices.includes('pointer') ? 'Press Esc to get your pointer back. ' + REMEMBERED : REMEMBERED,
+                buttons: ['Allow', 'Don’t Allow'],
+                defaultId: 1,
+                cancelId: 1,
+                signal,
+              });
+              return response === 0;
+            },
+            systemAllows,
+            signal,
           );
-        });
+        const saved = permissions.answer(site, devices);
+        if (saved !== undefined) {
+          if (!saved || process.platform !== 'darwin') return saved;
+          const media = devices.filter((device) => device === 'camera' || device === 'microphone');
+          const statuses = media.map((device) => systemPreferences.getMediaAccessStatus(device));
+          if (statuses.some((status) => status === 'denied' || status === 'restricted')) return false;
+          if (statuses.every((status) => status === 'granted')) return true;
+        }
+        if (agentProfile) owner.showContents(contents);
+        const key = JSON.stringify([agentProfile, site, devices]);
+        const granted = await this.permissionPrompts.request(key, contents, apply);
+        return granted === true;
+      };
+      void answer().then(decide, () => {
+        decide(false);
+        dialog.showErrorBox(
+          'Permission request failed',
+          'browserclaw could not apply the permission decision. Access was denied.',
+        );
+      });
     });
     browsing.setPermissionCheckHandler((contents, permission, origin, details) => {
-      if (
-        contents === null
-          ? hiddenReaderOn(browsing, origin, details.embeddingOrigin)
-          : !canRequestSystemAccess(contents)
-      )
-        return false;
-      if (GRANTED_PERMISSIONS.has(permission)) return browsing !== session.fromPartition(AGENT_PARTITION);
+      if (GRANTED_PERMISSIONS.has(permission)) return !agentProfile;
       const devices = requested(permission, details.mediaType === undefined ? undefined : [details.mediaType]);
-      const webOrigin = permissionOrigin(origin);
-      return devices !== undefined && webOrigin !== undefined && permissions.answer(webOrigin, devices) === true;
+      if (devices === undefined) return false;
+      const embedding = contents?.mainFrame.url ?? details.embeddingOrigin ?? origin;
+      const site = permissionSite(embedding, origin, devices);
+      return site !== undefined && permissions.answer(site, devices) === true;
     });
+  }
+
+  private async chooseCertificate(
+    contents: WebContents | null,
+    hostAndPort: string,
+    certificates: Certificate[],
+  ): Promise<Certificate | null | undefined> {
+    // Electron passes net::HostPortPair::ToString() for this TLS request.
+    const site = permissionOrigin(`https://${hostAndPort}`);
+    if (
+      contents === null ||
+      site === undefined ||
+      certificates.length === 0 ||
+      contents.session !== session.fromPartition(PARTITION)
+    )
+      return null;
+    const owner = this.holder(contents);
+    if (owner === undefined) return null;
+    const fingerprint = await this.certificatePrompts.request(hostAndPort, contents, (signal) =>
+      this.askForCertificate(owner, site, certificates, signal),
+    );
+    if (fingerprint === undefined) return undefined;
+    return certificates.find((certificate) => certificate.fingerprint === fingerprint) ?? null;
+  }
+
+  private async askForCertificate(
+    owner: BrowserclawWindow,
+    site: string,
+    certificates: Certificate[],
+    signal: AbortSignal,
+  ): Promise<string | null> {
+    let offset = 0;
+    for (;;) {
+      const offered = certificates.slice(offset, offset + CERTIFICATES_SHOWN);
+      const buttons = offered.map(certificateLabel);
+      const cancelId = buttons.push('Don’t Send') - 1;
+      if (certificates.length > CERTIFICATES_SHOWN) buttons.push('More Certificates…');
+      const { response } = await dialog.showMessageBox(owner.window, {
+        signal,
+        type: 'question',
+        message: `Send a certificate to ${site}?`,
+        detail: 'The site can see the name, email address and organization in the certificate you choose.',
+        buttons,
+        defaultId: cancelId,
+        cancelId,
+      });
+      if (signal.aborted || response === cancelId) return null;
+      if (response < offered.length) return offered[response]?.fingerprint ?? null;
+      offset += offered.length;
+      if (offset === certificates.length) offset = 0;
+    }
   }
 
   async resetSitePermissions(profile: 'Personal' | 'Agent', origin: string): Promise<void> {
     const { response } = await dialog.showMessageBox({
       type: 'question',
       message: `Reset saved permissions for ${origin}?`,
-      detail: `The ${profile.toLowerCase()} profile will ask again for camera, microphone, location and notifications. Close any tabs using this site to end access already in progress.`,
+      detail: `The ${profile.toLowerCase()} profile will ask again for camera, microphone, location, notifications and pointer lock. Close any tabs using this site to end access already in progress.`,
       buttons: ['Cancel', 'Reset Permissions'],
       defaultId: 0,
       cancelId: 0,

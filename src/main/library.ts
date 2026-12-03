@@ -18,6 +18,7 @@ interface Saved {
 const MAX_HISTORY = 500;
 const MAX_BOOKMARKS = 500;
 const MAX_TEXT = 2048;
+const SAVE_DELAY_MS = 1000;
 
 function withoutCredentials(value: unknown): unknown {
   if (typeof value !== 'object' || value === null) return value;
@@ -82,6 +83,7 @@ export function visits(value: unknown, limit: number): Visit[] {
 export class Library {
   private readonly saved: Saved;
   private dirty = false;
+  private saving: NodeJS.Timeout | undefined;
   private readonly listeners = new Set<() => void>();
 
   constructor(private readonly file: string) {
@@ -121,12 +123,14 @@ export class Library {
       isDeepStrictEqual(this.saved.history[0], entry) &&
       (bookmark === undefined || isDeepStrictEqual(bookmark, { ...bookmark, ...entry }))
     ) {
-      this.flush();
+      if (this.dirty) this.saveLater();
       return;
     }
     if (bookmark !== undefined) Object.assign(bookmark, entry);
     this.saved.history = [entry, ...this.saved.history.filter((past) => past.url !== entry.url)].slice(0, MAX_HISTORY);
-    this.changed();
+    this.dirty = true;
+    this.saveLater();
+    for (const listener of this.listeners) listener();
   }
 
   updateFavicon(url: string, favicon: string | undefined): void {
@@ -141,7 +145,15 @@ export class Library {
   }
 
   flush(): void {
+    clearTimeout(this.saving);
+    this.saving = undefined;
     if (this.dirty) this.persist();
+  }
+
+  private saveLater(): void {
+    this.saving ??= setTimeout(() => {
+      this.flush();
+    }, SAVE_DELAY_MS).unref();
   }
 
   toggleBookmark(page: Visit): boolean {
@@ -161,6 +173,8 @@ export class Library {
 
   private changed(): boolean {
     this.dirty = true;
+    clearTimeout(this.saving);
+    this.saving = undefined;
     const persisted = this.persist();
     for (const listener of this.listeners) listener();
     return persisted;

@@ -1,5 +1,5 @@
 import { app, autoUpdater, dialog, Menu, shell as desktop } from 'electron';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { registerAgentBrowser } from './agent-browser-ipc';
@@ -16,9 +16,15 @@ import { SessionStore } from './session-store';
 import { startUpdates } from './updates';
 import { startChoice, unloadedPrompt, unstartedPrompt } from './unstarted-extensions';
 
-if (process.env.BROWSERCLAW_TEST === '1') {
-  const dir = process.env.BROWSERCLAW_USER_DATA;
-  if (dir !== undefined && dir !== '') app.setPath('userData', dir);
+const testData = process.env.BROWSERCLAW_TEST === '1' ? process.env.BROWSERCLAW_USER_DATA : undefined;
+if (testData !== undefined && testData !== '') {
+  app.setPath('userData', testData);
+} else if (!app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
+  // Stock Electron cannot read the packaged app's encrypted cookie store.
+  const development = join(app.getPath('appData'), 'browserclaw Development');
+  mkdirSync(development, { recursive: true, mode: 0o700 });
+  app.setPath('userData', development);
+  app.setPath('sessionData', development);
 }
 
 const isLink = (text: string): boolean => /^https?:\/\//i.test(text);

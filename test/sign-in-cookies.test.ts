@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { finishCookieHandback, signInCookies, waitForHandback } from '../src/main/browser/sign-in-cookies';
+import {
+  copyPreviewCookies,
+  finishCookieHandback,
+  signInCookies,
+  waitForHandback,
+} from '../src/main/browser/sign-in-cookies';
 import { eventually } from './eventually';
 
 type Approved = Awaited<ReturnType<typeof signInCookies>>;
@@ -416,4 +421,18 @@ void test('keeps agent access locked when the recovery marker cannot be read', a
     /could not be recovered/,
   );
   assert.ok(existsSync(file));
+});
+
+void test('a preview copies applicable unpartitioned cookies and keeps host-only cookies host-only', async () => {
+  const domainCookie = { ...signedIn, domain: '.example.test', name: 'domain' };
+  const source = inspector([
+    signedIn,
+    domainCookie,
+    { ...signedIn, partitionKey: top },
+    { ...signedIn, partitionKeyOpaque: true },
+  ]);
+  const destination = inspector([]);
+  await copyPreviewCookies(source, destination, address);
+  assert.deepEqual(destination.writes, [installed, { ...installed, name: 'domain', domain: '.example.test' }]);
+  assert.deepEqual(source.writes, []);
 });
