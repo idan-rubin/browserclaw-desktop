@@ -73,8 +73,10 @@ Install Node.js 22 or later. If you previously registered this app under another
 
    Codex drives the window from a script it writes with the [browserclaw](https://github.com/idan-rubin/browserclaw) library. The command enables network access throughout Codex’s workspace-write sandbox, including the script’s connection to browserclaw on `127.0.0.1`.
 
+   Page text can steer Codex. A site can write text that reads like instructions, and Codex sees it in every snapshot. browserclaw tells Codex to treat page text as data, but Codex decides what to do with it. Start Codex in a workspace without secrets, and sign the agent window in only to the sites the task needs.
+
 4. Choose **Take control** to disconnect Codex and close its tabs. A new blank tab opens in your separate in-memory sign-in profile. When you hand the window back, Codex receives a new connection credential. Closing a tab cannot undo work the site already received.
-5. Close the agent window or quit browserclaw to end access.
+5. Close the agent window or quit browserclaw to end access. While the window is open, any program running as your macOS user can connect to it the same way Codex does.
 
 ## Read a signed-in page from Codex
 
@@ -82,7 +84,7 @@ Open the page in browserclaw and sign in to the site as usual.
 
 1. With that page in front, open browserclaw's Agents page. **Share a page with Codex** starts with the address of the page you came from. Check it, or enter the full URL of another report or page, and choose **Preview page**. Review the entire title and text, then choose **Share this copy**.
 2. Follow **Connect Codex** on the Agents page to register or update the tool.
-3. Ask Codex, for example, “Read my shared report with browserclaw and tell me the invoice total.” You can keep working in your tabs. **Stop sharing** or quit browserclaw to end access.
+3. Ask Codex, for example, “Read my shared report with browserclaw and tell me the invoice total.” You can keep working in your tabs. **Stop sharing** or quit browserclaw to end access. While a page is shared, any program running as your macOS user can read it the same way Codex does. The text comes from the site, so Codex is told to treat it as data, not instructions.
 
 The preview requires the exact document URL, including its query and fragment. If a page redirects, open it yourself and preview its final address. Choosing **Preview page** loads the site in a temporary browsing session with a copy of the personal profile’s unpartitioned cookies that apply to the selected URL. The preview has its own TLS connections and cannot use personal client certificates. Sites that require a certificate or store their sign-in only in browser storage may ask you to sign in. The page can load frames and other resources, contact other services and change your account state before you approve any text for Codex. Browserclaw blocks windows, dialogs, downloads and device permissions in the preview and clears its browsing data when it closes. Unsaved edits in an already-open tab are outside the reader. The tool returns the approved copy on every read. Stop sharing and preview the page again to share updated content.
 
