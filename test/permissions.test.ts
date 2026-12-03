@@ -56,7 +56,9 @@ void test('saves answers to a file only its owner can read and loads them again'
   const file = join(folder(t), 'nested', 'permissions.json');
   new Permissions(file).remember('https://meet.example', ['camera'], true);
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600);
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { sites: { 'https://meet.example': { camera: true } } });
+  const saved = { 'https://meet.example': { camera: true } };
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), saved);
+  writeFileSync(file, JSON.stringify({ sites: saved }));
   assert.equal(new Permissions(file).answer('https://meet.example', ['camera']), true);
 });
 
@@ -260,6 +262,19 @@ void test('a combined request waits for an overlapping decision and asks only fo
   );
   prompt.reply(true);
   assert.deepEqual(await Promise.all([microphone, combined]), [true, true]);
+});
+
+void test('closing a waiting request skips its OS check and lets the other request finish', async (t) => {
+  const permissions = new Permissions(join(folder(t), 'permissions'));
+  const site = 'https://meet.example';
+  permissions.remember(site, ['camera'], true);
+  const prompt = waiting();
+  const microphone = permissions.request(site, ['microphone'], () => prompt.result, allow);
+  const tab = new AbortController();
+  const combined = permissions.request(site, ['camera', 'microphone'], unexpected, unexpected, tab.signal);
+  tab.abort();
+  prompt.reply(true);
+  assert.deepEqual(await Promise.all([microphone, combined]), [true, false]);
 });
 
 void test('honors a denial for one device while a combined request awaits the OS', async (t) => {

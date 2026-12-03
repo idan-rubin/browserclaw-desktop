@@ -116,7 +116,7 @@ export class Permissions {
 
   private save(sites: Map<string, Map<Device, boolean>>): void {
     const stored = Object.fromEntries([...sites].map(([site, answers]) => [site, Object.fromEntries(answers)]));
-    writePrivateFile(this.file, JSON.stringify({ sites: stored }));
+    writePrivateFile(this.file, JSON.stringify(stored));
     this.sites = sites;
     this.onChange?.();
   }
@@ -125,21 +125,18 @@ export class Permissions {
     origin: string,
     devices: readonly Device[],
     ask: (devices: readonly Device[]) => Promise<boolean | undefined>,
-    systemAllows: () => Promise<boolean>,
+    systemAllows: (devices: readonly Device[], signal?: AbortSignal) => Promise<boolean>,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     const group = this.pending.get(origin) ?? { requests: 0, prompts: new Map<Device, Promise<boolean | undefined>>() };
     this.pending.set(origin, group);
     group.requests++;
+    const active = (): boolean => signal?.aborted !== true && this.pending.get(origin) === group;
     try {
-      while (this.pending.get(origin) === group) {
+      while (active()) {
         const allowed = this.answer(origin, devices);
         if (allowed !== undefined)
-          return (
-            allowed &&
-            (await systemAllows()) &&
-            this.pending.get(origin) === group &&
-            this.answer(origin, devices) === true
-          );
+          return allowed && (await systemAllows(devices, signal)) && active() && this.answer(origin, devices) === true;
 
         const missing = devices.filter((name) => this.answer(origin, [name]) === undefined);
         const pending = missing.map((name) => group.prompts.get(name)).find((prompt) => prompt !== undefined);
@@ -152,7 +149,7 @@ export class Permissions {
         for (const name of missing) group.prompts.set(name, prompt);
         try {
           const answer = await prompt;
-          if (answer === undefined || this.pending.get(origin) !== group) return false;
+          if (answer === undefined || !active()) return false;
           this.remember(origin, missing, answer);
         } finally {
           for (const name of missing) group.prompts.delete(name);

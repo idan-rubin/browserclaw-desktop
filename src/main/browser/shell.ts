@@ -75,9 +75,10 @@ function downloadFinished(path: string): void {
   app.dock?.downloadFinished(path);
 }
 
-async function systemAllows(devices: readonly Device[]): Promise<boolean> {
+async function systemAllows(devices: readonly Device[], signal?: AbortSignal): Promise<boolean> {
   if (process.platform !== 'darwin') return true;
   for (const name of devices) {
+    if (signal?.aborted === true) return false;
     if ((name === 'camera' || name === 'microphone') && !(await systemPreferences.askForMediaAccess(name)))
       return false;
   }
@@ -372,12 +373,11 @@ export class BrowserShell {
       const answer = async (): Promise<boolean> => {
         const owner = this.holder(contents);
         if (owner === undefined) return false;
-        const apply = (signal?: AbortSignal) =>
+        const apply = (signal: AbortSignal) =>
           permissions.request(
             site,
             devices,
             async (missing) => {
-              if (signal === undefined) return undefined;
               const { response } = await dialog.showMessageBox(owner.window, {
                 type: 'question',
                 message: question(site, missing),
@@ -387,11 +387,19 @@ export class BrowserShell {
                 cancelId: 1,
                 signal,
               });
-              return signal.aborted ? undefined : response === 0;
+              return response === 0;
             },
-            () => systemAllows(devices),
+            systemAllows,
+            signal,
           );
-        if (permissions.answer(site, devices) !== undefined) return apply();
+        const saved = permissions.answer(site, devices);
+        if (saved !== undefined) {
+          if (!saved || process.platform !== 'darwin') return saved;
+          const media = devices.filter((device) => device === 'camera' || device === 'microphone');
+          const statuses = media.map((device) => systemPreferences.getMediaAccessStatus(device));
+          if (statuses.some((status) => status === 'denied' || status === 'restricted')) return false;
+          if (statuses.every((status) => status === 'granted')) return true;
+        }
         if (agentProfile) owner.showContents(contents);
         const key = JSON.stringify([agentProfile, site, devices]);
         const granted = await this.permissionPrompts.request(key, contents, apply);
