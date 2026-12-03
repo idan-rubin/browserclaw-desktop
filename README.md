@@ -96,6 +96,8 @@ npm run build
 npm start
 ```
 
+Source launches use a separate `browserclaw Development` profile in the OS app-data folder. The packaged app keeps your existing `browserclaw` profile and its encrypted cookies.
+
 On macOS, `npm start` also names the local Electron app browserclaw, so the menu bar reads browserclaw while you develop.
 
 `npm start` applies the packaged app’s local-file isolation setting to the development Electron binary. A direct source launch with stock Electron blocks local files until you run `npm start`.

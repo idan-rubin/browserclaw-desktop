@@ -15,6 +15,13 @@ export function permissionOrigin(input: string): string | undefined {
   return url?.protocol === 'https:' || url?.protocol === 'http:' ? url.origin : undefined;
 }
 
+export function permissionSite(embedding: string, requester: string, devices: readonly Device[]): string | undefined {
+  const site = permissionOrigin(embedding);
+  const asking = permissionOrigin(requester);
+  if (asking === undefined || (asking !== site && devices.includes('notifications'))) return undefined;
+  return site;
+}
+
 export function requested(permission: string, mediaTypes: readonly string[] = []): Device[] | undefined {
   if (permission === 'notifications') return ['notifications'];
   if (permission === 'geolocation') return ['location'];

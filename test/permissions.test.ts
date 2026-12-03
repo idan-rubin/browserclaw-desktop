@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { permissionOrigin, Permissions, question, requested } from '../src/main/permissions';
+import { permissionOrigin, permissionSite, Permissions, question, requested } from '../src/main/permissions';
 
 function folder(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'browserclaw-permissions-'));
@@ -217,4 +217,14 @@ void test('a prompt closed without an answer denies this request and asks again 
   assert.equal(permissions.answer(site, ['camera']), undefined);
   assert.deepEqual(permissions.origins(), []);
   assert.equal(await permissions.request(site, ['camera'], allow, allow), true);
+});
+
+void test('document and context-free checks use the embedding site and limit notifications to the same origin', () => {
+  const top = 'https://top.example';
+  const frame = 'https://frame.example';
+  assert.equal(permissionSite(top, frame, ['camera']), top);
+  assert.equal(permissionSite(top, frame, ['notifications']), undefined);
+  assert.equal(permissionSite(top, top, ['notifications']), top);
+  assert.equal(permissionSite(top, 'null', ['location']), undefined);
+  assert.equal(permissionSite('null', frame, ['location']), undefined);
 });

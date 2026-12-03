@@ -158,6 +158,68 @@ requestAnimationFrame(() => setTimeout(() => { document.querySelector('main').te
   };
 }
 
+async function checkCertificateChooser(application: ElectronApplication, pageUrl: string): Promise<void> {
+  const result = await application.evaluate(async ({ app, dialog, webContents }, address) => {
+    const tab = webContents.getAllWebContents().find((contents) => contents.getURL() === address);
+    if (tab === undefined) throw new Error('The certificate test needs an open personal tab.');
+    const certificates = Array.from({ length: 5 }, (_, index) => ({
+      subject: { commonName: `Identity ${String(index + 1)}` },
+      issuer: { commonName: 'Test issuer' },
+    }));
+    const messages: string[] = [];
+    const answers = ['More Certificates…', 'Identity 5 — issued by Test issuer', 'Don’t Send'];
+    // Restore the original method on its receiver after exercising the real event listener.
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const original = dialog.showMessageBox;
+    dialog.showMessageBox = (
+      ...args: [Electron.MessageBoxOptions] | [Electron.BaseWindow, Electron.MessageBoxOptions]
+    ) => {
+      const options = args.length === 1 ? args[0] : args[1];
+      messages.push(options.message);
+      const response = options.buttons?.indexOf(answers.shift() ?? '') ?? -1;
+      if (response < 0) throw new Error('The expected certificate choice was missing.');
+      return Promise.resolve({ response, checkboxChecked: false });
+    };
+    try {
+      const selections = [];
+      for (const [contents, authority] of [
+        [tab, 'intranet.example:443'],
+        [tab, '[::1]:8443'],
+        [null, 'intranet.example:443'],
+      ] as const) {
+        const event = new Event('select-client-certificate', { cancelable: true });
+        selections.push(
+          await new Promise<number>((resolve) => {
+            // Electron 45 supplies the TLS host:port, including brackets for IPv6.
+            app.emit(
+              'select-client-certificate',
+              event,
+              contents,
+              authority,
+              certificates,
+              (selected?: (typeof certificates)[number]) => {
+                resolve(selected === undefined ? -1 : certificates.indexOf(selected));
+              },
+            );
+          }),
+        );
+        if (!event.defaultPrevented) throw new Error('Electron would automatically send a certificate.');
+      }
+      return { messages, selections };
+    } finally {
+      dialog.showMessageBox = original;
+    }
+  }, pageUrl);
+  assert.deepEqual(result, {
+    messages: [
+      'Send a certificate to https://intranet.example?',
+      'Send a certificate to https://intranet.example?',
+      'Send a certificate to https://[::1]:8443?',
+    ],
+    selections: [4, -1, -1],
+  });
+}
+
 async function checkFocus(editor: Page, expected: string): Promise<void> {
   const state = await editor.evaluate(() => {
     const field = document.querySelector<HTMLTextAreaElement>('#draft');
@@ -227,6 +289,7 @@ async function main(): Promise<void> {
     await bar.locator('#address').fill(base + '/login');
     await bar.locator('#address').press('Enter');
     const editor = await pageAt(app, '/editor');
+    await checkCertificateChooser(app, editor.url());
     assert.equal(
       await notificationAccess(editor),
       'granted',

@@ -6,7 +6,7 @@ import type { AgentBrowserState, WindowCommand } from '../../shared/api';
 import { saveDownloads } from '../downloads';
 import { hiddenReaderOn } from '../hidden-readers';
 import type { Library } from '../library';
-import { permissionOrigin, question, requested } from '../permissions';
+import { permissionOrigin, permissionSite, question, requested } from '../permissions';
 import type { Device, Permissions } from '../permissions';
 import type { Frame, SavedWindow, SessionStore } from '../session-store';
 import { handle, listen, trust } from '../trusted-ipc';
@@ -87,13 +87,6 @@ async function systemAllows(devices: readonly Device[]): Promise<boolean> {
 
 const opensInTab = (url: string | undefined): string | undefined =>
   url !== undefined && /^(https?|chrome-extension):\/\//i.test(url) ? url : undefined;
-
-function siteOf(contents: WebContents, requester: string, devices: readonly Device[]): string | undefined {
-  const site = permissionOrigin(contents.mainFrame.url);
-  const asking = permissionOrigin(requester);
-  if (site === undefined || asking === undefined) return undefined;
-  return asking === site || !devices.includes('notifications') ? site : undefined;
-}
 
 function certificateLabel({ subject, subjectName, issuer, issuerName }: Certificate): string {
   return `${subject.commonName || subjectName} — issued by ${issuer.commonName || issuerName}`;
@@ -205,9 +198,9 @@ export class BrowserShell {
     library.onChange(() => {
       this.refresh();
     });
-    app.on('select-client-certificate', (event, contents, url, certificates, callback) => {
+    app.on('select-client-certificate', (event, contents, hostAndPort, certificates, callback) => {
       event.preventDefault();
-      void this.chooseCertificate(contents, url, certificates).then(callback, () => {
+      void this.chooseCertificate(contents, hostAndPort, certificates).then(callback, () => {
         callback();
       });
     });
@@ -363,7 +356,8 @@ export class BrowserShell {
         return;
       }
       const devices = requested(permission, 'mediaTypes' in details ? details.mediaTypes : undefined);
-      const site = devices === undefined ? undefined : siteOf(contents, details.requestingUrl, devices);
+      const site =
+        devices === undefined ? undefined : permissionSite(contents.mainFrame.url, details.requestingUrl, devices);
       if (devices === undefined || site === undefined || (agentProfile && devices.includes('pointer'))) {
         decide(false);
         return;
@@ -402,17 +396,19 @@ export class BrowserShell {
       if (GRANTED_PERMISSIONS.has(permission)) return !agentProfile;
       const devices = requested(permission, details.mediaType === undefined ? undefined : [details.mediaType]);
       if (devices === undefined) return false;
-      const site = contents === null ? permissionOrigin(origin) : siteOf(contents, origin, devices);
+      const embedding = contents?.mainFrame.url ?? details.embeddingOrigin ?? origin;
+      const site = permissionSite(embedding, origin, devices);
       return site !== undefined && permissions.answer(site, devices) === true;
     });
   }
 
   private async chooseCertificate(
     contents: WebContents | null,
-    url: string,
+    hostAndPort: string,
     certificates: Certificate[],
   ): Promise<Certificate | undefined> {
-    const site = permissionOrigin(url);
+    // Electron passes net::HostPortPair::ToString() for this TLS request.
+    const site = permissionOrigin(`https://${hostAndPort}`);
     if (
       contents === null ||
       site === undefined ||
@@ -421,16 +417,25 @@ export class BrowserShell {
       !canRequestSystemAccess(contents)
     )
       return undefined;
-    const offered = certificates.slice(0, CERTIFICATES_SHOWN);
-    const response = await this.askWhileShown(contents, {
-      type: 'question',
-      message: `Send a certificate to ${site}?`,
-      detail: 'The site can see the name, email address and organization in the certificate you choose.',
-      buttons: [...offered.map(certificateLabel), 'Don’t Send'],
-      defaultId: offered.length,
-      cancelId: offered.length,
-    });
-    return response === undefined ? undefined : offered[response];
+    let offset = 0;
+    for (;;) {
+      const offered = certificates.slice(offset, offset + CERTIFICATES_SHOWN);
+      const buttons = offered.map(certificateLabel);
+      const cancelId = buttons.push('Don’t Send') - 1;
+      if (certificates.length > CERTIFICATES_SHOWN) buttons.push('More Certificates…');
+      const response = await this.askWhileShown(contents, {
+        type: 'question',
+        message: `Send a certificate to ${site}?`,
+        detail: 'The site can see the name, email address and organization in the certificate you choose.',
+        buttons,
+        defaultId: cancelId,
+        cancelId,
+      });
+      if (response === undefined || response === cancelId) return undefined;
+      if (response < offered.length) return offered[response];
+      offset += offered.length;
+      if (offset === certificates.length) offset = 0;
+    }
   }
 
   private watch(contents: WebContents, visibility: Visibility, gone: () => void): () => void {
