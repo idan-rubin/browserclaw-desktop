@@ -63,8 +63,9 @@ type MainWithClipboard = typeof globalThis & { __browserclawTestClipboard?: () =
 
 export async function keepClipboard(app: ElectronApplication): Promise<void> {
   await app.evaluate(async ({ clipboard, ClipboardItem }) => {
+    const filled = (await clipboard.read()).filter((item) => item.types.length > 0);
     const kept = await Promise.all(
-      (await clipboard.read()).map(async (item) => {
+      filled.map(async (item) => {
         const entries = await Promise.all(item.types.map(async (type) => [type, await item.getType(type)] as const));
         return new ClipboardItem(Object.fromEntries(entries));
       }),
