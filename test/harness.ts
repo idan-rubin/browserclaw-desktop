@@ -59,6 +59,28 @@ export function launchBrowserclaw(userData: string, env: Record<string, string> 
   return electron.launch(launchOptions(userData, env));
 }
 
+type MainWithClipboard = typeof globalThis & { __browserclawTestClipboard?: () => Promise<void> };
+
+export async function keepClipboard(app: ElectronApplication): Promise<void> {
+  await app.evaluate(async ({ clipboard, ClipboardItem }) => {
+    const kept = await Promise.all(
+      (await clipboard.read()).map(async (item) => {
+        const entries = await Promise.all(item.types.map(async (type) => [type, await item.getType(type)] as const));
+        return new ClipboardItem(Object.fromEntries(entries));
+      }),
+    );
+    (globalThis as MainWithClipboard).__browserclawTestClipboard = async () => {
+      clipboard.clear();
+      if (kept.length > 0) await clipboard.write(kept);
+    };
+  });
+}
+
+export async function closeBrowserclaw(app: ElectronApplication): Promise<void> {
+  await app.evaluate(() => (globalThis as MainWithClipboard).__browserclawTestClipboard?.()).catch(() => undefined);
+  await app.close();
+}
+
 export async function pageAt(app: ElectronApplication, path: string): Promise<Page> {
   const deadline = Date.now() + 30_000;
   for (;;) {

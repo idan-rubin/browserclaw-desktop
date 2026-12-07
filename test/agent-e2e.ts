@@ -15,7 +15,18 @@ import { localFilesAreIsolated } from '../src/main/browser/local-files';
 import { callBrowserclawTool } from './codex-model';
 import { request } from './fake-chrome';
 import { eventually } from './eventually';
-import { close, codexCli, launchBrowserclaw, listen, openAgentsPage, registerWithCodex, root, pageAt } from './harness';
+import {
+  close,
+  closeBrowserclaw,
+  codexCli,
+  keepClipboard,
+  launchBrowserclaw,
+  listen,
+  openAgentsPage,
+  registerWithCodex,
+  root,
+  pageAt,
+} from './harness';
 
 const agentScript = join(root, 'dist', 'tools', 'test', 'agent-script.js');
 
@@ -318,7 +329,6 @@ async function signIn(application: ElectronApplication, base: string, password: 
 
 async function useSiteClipboardButtons(application: ElectronApplication, tab: Page, when: string): Promise<void> {
   const cdp = await tab.context().newCDPSession(tab);
-  const before = await application.evaluate(({ clipboard }) => clipboard.readText());
   try {
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     await application.evaluate(({ clipboard }) => {
@@ -336,7 +346,6 @@ async function useSiteClipboardButtons(application: ElectronApplication, tab: Pa
       `A site must not read the clipboard ${when}.`,
     );
   } finally {
-    await application.evaluate(({ clipboard }, text) => clipboard.writeText(text), before);
     await cdp.detach();
   }
 }
@@ -425,6 +434,7 @@ async function main(): Promise<void> {
   let working: Agent | undefined;
   try {
     app = await launchBrowserclaw(browserclawData);
+    await keepClipboard(app);
     const window = await openAgentsPage(app);
     await status(window, 'The agent browser is closed.');
     await registerWithCodex(app, window, codexHome, cwd, browserclawData);
@@ -651,14 +661,14 @@ async function main(): Promise<void> {
     await window.locator('#hand-back').click();
     await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
     assert.equal(await agentWindowIsOpen(app), true);
-    await app.close();
+    await closeBrowserclaw(app);
     app = undefined;
     assert.equal(existsSync(connectionFile), false);
     assert.equal(existsSync(join(browserclawData, 'codex-bridge.json')), false);
     console.log('PASS: an agent acted in the agent browser, stopped while the person signed in, and resumed.');
   } finally {
     if (working?.process.stdin.writable === true) working.process.stdin.end('finished');
-    await app?.close();
+    if (app !== undefined) await closeBrowserclaw(app);
     await working?.finished.catch(() => undefined);
     await close(site.server);
     rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
