@@ -44,7 +44,8 @@ const COMMANDS = new Set<WindowCommand['type']>([
   'take-control',
   'hand-back',
 ]);
-const GRANTED_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write']);
+const SITE_COPY = 'clipboard-sanitized-write';
+const GRANTED_PERMISSIONS = new Set(['fullscreen', SITE_COPY]);
 const DOCUMENT_TYPES = new Set(['mainFrame', 'subFrame', 'object']);
 const SAVE_DELAY_MS = 1000;
 const CERTIFICATES_SHOWN = 4;
@@ -170,10 +171,10 @@ export class BrowserShell {
     signIn.on('will-download', (event) => {
       event.preventDefault();
     });
-    signIn.setPermissionRequestHandler((_contents, _permission, decide) => {
-      decide(false);
+    signIn.setPermissionRequestHandler((contents: WebContents | null, permission, decide) => {
+      decide(contents !== null && permission === SITE_COPY);
     });
-    signIn.setPermissionCheckHandler(() => false);
+    signIn.setPermissionCheckHandler((_contents, permission) => permission === SITE_COPY);
     this.guard(agent, agentPermissions);
     this.extensions = new Extensions(browsing, {
       createTab: (url, active) => {
@@ -354,13 +355,14 @@ export class BrowserShell {
 
   private guard(browsing: Session, permissions: Permissions): void {
     const agentProfile = browsing === session.fromPartition(AGENT_PARTITION);
+    const granted = (permission: string): boolean => permission === SITE_COPY || !agentProfile;
     browsing.setPermissionRequestHandler((contents: WebContents | null, permission, decide, details) => {
       if (contents === null) {
         decide(false);
         return;
       }
       if (GRANTED_PERMISSIONS.has(permission)) {
-        decide(!agentProfile);
+        decide(granted(permission));
         return;
       }
       const devices = requested(permission, 'mediaTypes' in details ? details.mediaTypes : undefined);
@@ -414,7 +416,7 @@ export class BrowserShell {
       });
     });
     browsing.setPermissionCheckHandler((contents, permission, origin, details) => {
-      if (GRANTED_PERMISSIONS.has(permission)) return !agentProfile;
+      if (GRANTED_PERMISSIONS.has(permission)) return granted(permission);
       const devices = requested(permission, details.mediaType === undefined ? undefined : [details.mediaType]);
       if (devices === undefined) return false;
       const embedding = contents?.mainFrame.url ?? details.embeddingOrigin ?? origin;
