@@ -23,9 +23,11 @@ import {
   launchBrowserclaw,
   listen,
   openAgentsPage,
+  readTestClipboard,
   registerWithCodex,
   root,
   pageAt,
+  writeTestClipboard,
 } from './harness';
 
 const agentScript = join(root, 'dist', 'tools', 'test', 'agent-script.js');
@@ -55,6 +57,7 @@ const signInHtml = `<!doctype html><title>Sign in</title>
   <button>Sign in</button>
 </form>`;
 const ORDER_NUMBER = 'ORDER-1042';
+const NOTHING_COPIED = 'Nothing copied yet.';
 const accountHtml = `<!doctype html><title>Account</title>
 <h1>Signed in</h1>
 <button id="confirm">Confirm order</button>
@@ -331,13 +334,11 @@ async function useSiteClipboardButtons(application: ElectronApplication, tab: Pa
   const cdp = await tab.context().newCDPSession(tab);
   try {
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-    await application.evaluate(({ clipboard }) => {
-      clipboard.clear();
-    });
+    await writeTestClipboard(application, NOTHING_COPIED);
     await tab.locator('#copy').click();
     await tab.locator('#copied').filter({ hasText: /./ }).waitFor();
     assert.equal(await tab.locator('#copied').innerText(), 'Copied.', `A site's copy button must work ${when}.`);
-    assert.equal(await application.evaluate(({ clipboard }) => clipboard.readText()), ORDER_NUMBER);
+    assert.equal(await readTestClipboard(application), ORDER_NUMBER);
     await tab.locator('#paste').click();
     await tab.locator('#pasted').filter({ hasText: /./ }).waitFor();
     assert.match(
