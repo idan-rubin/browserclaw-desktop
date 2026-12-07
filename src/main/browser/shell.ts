@@ -355,14 +355,14 @@ export class BrowserShell {
 
   private guard(browsing: Session, permissions: Permissions): void {
     const agentProfile = browsing === session.fromPartition(AGENT_PARTITION);
-    const granted = (permission: string): boolean => permission === SITE_COPY || !agentProfile;
+    const grantedWithoutAsking = (permission: string): boolean => permission === SITE_COPY || !agentProfile;
     browsing.setPermissionRequestHandler((contents: WebContents | null, permission, decide, details) => {
       if (contents === null) {
         decide(false);
         return;
       }
       if (GRANTED_PERMISSIONS.has(permission)) {
-        decide(granted(permission));
+        decide(grantedWithoutAsking(permission));
         return;
       }
       const devices = requested(permission, 'mediaTypes' in details ? details.mediaTypes : undefined);
@@ -416,7 +416,7 @@ export class BrowserShell {
       });
     });
     browsing.setPermissionCheckHandler((contents, permission, origin, details) => {
-      if (GRANTED_PERMISSIONS.has(permission)) return granted(permission);
+      if (GRANTED_PERMISSIONS.has(permission)) return grantedWithoutAsking(permission);
       const devices = requested(permission, details.mediaType === undefined ? undefined : [details.mediaType]);
       if (devices === undefined) return false;
       const embedding = contents?.mainFrame.url ?? details.embeddingOrigin ?? origin;

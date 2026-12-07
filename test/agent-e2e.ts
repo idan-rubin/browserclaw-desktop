@@ -50,6 +50,8 @@ const accountHtml = `<!doctype html><title>Account</title>
 <p id="result"></p>
 <button id="copy">Copy order number</button>
 <p id="copied"></p>
+<button id="paste">Paste coupon</button>
+<p id="pasted"></p>
 <script>
   document.querySelector('#confirm').addEventListener('click', async () => {
     await fetch('/confirmed');
@@ -62,6 +64,14 @@ const accountHtml = `<!doctype html><title>Account</title>
       copied.textContent = 'Copied.';
     } catch (error) {
       copied.textContent = String(error);
+    }
+  });
+  document.querySelector('#paste').addEventListener('click', async () => {
+    const pasted = document.querySelector('#pasted');
+    try {
+      pasted.textContent = 'Pasted ' + (await navigator.clipboard.readText());
+    } catch (error) {
+      pasted.textContent = String(error);
     }
   });
 </script>`;
@@ -306,8 +316,9 @@ async function signIn(application: ElectronApplication, base: string, password: 
   return tab;
 }
 
-async function copyOrderNumber(application: ElectronApplication, tab: Page, when: string): Promise<void> {
+async function useSiteClipboardButtons(application: ElectronApplication, tab: Page, when: string): Promise<void> {
   const cdp = await tab.context().newCDPSession(tab);
+  const before = await application.evaluate(({ clipboard }) => clipboard.readText());
   try {
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     await application.evaluate(({ clipboard }) => {
@@ -317,7 +328,15 @@ async function copyOrderNumber(application: ElectronApplication, tab: Page, when
     await tab.locator('#copied').filter({ hasText: /./ }).waitFor();
     assert.equal(await tab.locator('#copied').innerText(), 'Copied.', `A site's copy button must work ${when}.`);
     assert.equal(await application.evaluate(({ clipboard }) => clipboard.readText()), ORDER_NUMBER);
+    await tab.locator('#paste').click();
+    await tab.locator('#pasted').filter({ hasText: /./ }).waitFor();
+    assert.match(
+      await tab.locator('#pasted').innerText(),
+      /Read permission denied/,
+      `A site must not read the clipboard ${when}.`,
+    );
   } finally {
+    await application.evaluate(({ clipboard }, text) => clipboard.writeText(text), before);
     await cdp.detach();
   }
 }
@@ -473,7 +492,7 @@ async function main(): Promise<void> {
     let discoveryStatus: number | undefined;
     const waited = await codex('wait_for_control', 'Wait until the agent browser is yours again.', async () => {
       const tab = await signIn(browserclaw, base, site.password);
-      await copyOrderNumber(browserclaw, tab, 'while the person has control');
+      await useSiteClipboardButtons(browserclaw, tab, 'while the person has control');
       const stopped = createServer();
       const unreachable = await listen(stopped);
       await close(stopped);
@@ -601,7 +620,7 @@ async function main(): Promise<void> {
     );
     assert.match(String(confirmed.snapshot), /Order confirmed\./);
     assert.deepEqual(site.seen, ['204 /submitted?customer=Ada', '204 /confirmed']);
-    await copyOrderNumber(browserclaw, await pageAt(browserclaw, '/account'), 'in an agent tab');
+    await useSiteClipboardButtons(browserclaw, await pageAt(browserclaw, '/account'), 'in an agent tab');
     for (const text of [...told, JSON.stringify([ordered, blocked, stopped, stale, confirmed])]) {
       assert.ok(!text.includes(site.password), 'The password the person typed must not reach Codex.');
       assert.ok(!text.includes(token) && !text.includes(renewed), 'The connection token must not reach the model.');
