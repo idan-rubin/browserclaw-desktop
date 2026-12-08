@@ -4,17 +4,19 @@ copyright: Copyright © 2026 Idan Rubin
 directories:
   output: release
   buildResources: resources
-files:
-  - dist/main/**
-  - dist/preload/**
-  - dist/shared/**
-  - dist/web/**
-  - package.json
-  - '!**/*.map'
-extraResources:
-  - from: dist/tools/scripts/codex-mcp.cjs
-    to: codex-mcp.cjs
-npmRebuild: false
+fileOptions:
+  files:
+    - dist/main/**
+    - dist/preload/**
+    - dist/shared/**
+    - dist/web/**
+    - package.json
+    - '!**/*.map'
+  extraResources:
+    - from: dist/tools/scripts/codex-mcp.cjs
+      to: codex-mcp.cjs
+nativeModules:
+  npmRebuild: false
 publish: null
 electronFuses:
   runAsNode: false
@@ -31,9 +33,10 @@ mac:
       arch: [arm64]
     - target: zip
       arch: [arm64]
-  type: distribution
-  entitlements: resources/entitlements.mac.plist
-  entitlementsInherit: resources/entitlements.mac.inherit.plist
+  sign:
+    type: distribution
+    entitlements: resources/entitlements.mac.plist
+    entitlementsInherit: resources/entitlements.mac.inherit.plist
   protocols:
     - name: Web page
       schemes: [http, https]

@@ -7,5 +7,6 @@ mac:
   target: dir
 extraMetadata:
   main: dist/tools/test/startup-fixture.cjs
-files:
-  - dist/tools/test/startup-fixture.cjs
+fileOptions:
+  files:
+    - dist/tools/test/startup-fixture.cjs
