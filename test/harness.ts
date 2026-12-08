@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import type { ClipboardItem } from 'electron';
 import type { Server } from 'node:http';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -59,6 +60,62 @@ export function launchBrowserclaw(userData: string, env: Record<string, string> 
   return electron.launch(launchOptions(userData, env));
 }
 
+interface TestClipboard {
+  kept: ClipboardItem[];
+  last?: string;
+}
+type MainWithClipboard = typeof globalThis & { __browserclawTestClipboard?: TestClipboard };
+
+export async function keepClipboard(app: ElectronApplication): Promise<void> {
+  await app.evaluate(async ({ clipboard, ClipboardItem }) => {
+    const filled = (await clipboard.read()).filter((item) => item.types.length > 0);
+    const kept = await Promise.all(
+      filled.map(async (item) => {
+        const entries = await Promise.all(item.types.map(async (type) => [type, await item.getType(type)] as const));
+        return new ClipboardItem(Object.fromEntries(entries));
+      }),
+    );
+    (globalThis as MainWithClipboard).__browserclawTestClipboard = { kept };
+  });
+}
+
+export async function writeTestClipboard(app: ElectronApplication, text: string): Promise<void> {
+  await app.evaluate(async ({ clipboard }, value) => {
+    await clipboard.writeText(value);
+    const mine = (globalThis as MainWithClipboard).__browserclawTestClipboard;
+    if (mine !== undefined) mine.last = value;
+  }, text);
+}
+
+export function readTestClipboard(app: ElectronApplication): Promise<string> {
+  return app.evaluate(async ({ clipboard }) => {
+    const text = await clipboard.readText();
+    const mine = (globalThis as MainWithClipboard).__browserclawTestClipboard;
+    if (mine !== undefined) mine.last = text;
+    return text;
+  });
+}
+
+async function restoreClipboard(app: ElectronApplication): Promise<void> {
+  await app.evaluate(async ({ clipboard }) => {
+    const mine = (globalThis as MainWithClipboard).__browserclawTestClipboard;
+    if (mine?.last === undefined || (await clipboard.readText()) !== mine.last) return;
+    if (mine.kept.length > 0) await clipboard.write(mine.kept);
+    else clipboard.clear();
+  });
+}
+
+export async function closeBrowserclaw(app: ElectronApplication): Promise<void> {
+  const failure = await restoreClipboard(app).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  await app.close();
+  if (failure === undefined) return;
+  console.error('The clipboard could not be put back to what it held before the run.', failure);
+  process.exitCode = 1;
+}
+
 export async function pageAt(app: ElectronApplication, path: string): Promise<Page> {
   const deadline = Date.now() + 30_000;
   for (;;) {
@@ -91,8 +148,8 @@ export async function registerWithCodex(
     .locator('#codex-copy-status')
     .filter({ hasText: /Copied/ })
     .waitFor();
-  const { command, resources, packaged } = await app.evaluate(async ({ app, clipboard }) => ({
-    command: await clipboard.readText(),
+  const command = await readTestClipboard(app);
+  const { resources, packaged } = await app.evaluate(({ app }) => ({
     resources: process.resourcesPath,
     packaged: app.isPackaged,
   }));

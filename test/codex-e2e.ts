@@ -14,8 +14,10 @@ import { checkExtensionPermissions } from './extension-policy-e2e';
 import { checkDamagedExtensionStartup } from './extension-startup-e2e';
 import {
   close,
+  closeBrowserclaw,
   codexCli,
   exec,
+  keepClipboard,
   launchBrowserclaw,
   listen,
   openAgentsPage,
@@ -289,6 +291,7 @@ async function main(): Promise<void> {
   let app: ElectronApplication | undefined;
   try {
     app = await launchBrowserclaw(browserclawData);
+    await keepClipboard(app);
     const bar = await toolbar(app);
     await bar.locator('#address').fill(base + '/login');
     await bar.locator('#address').press('Enter');
@@ -561,7 +564,7 @@ async function main(): Promise<void> {
   } finally {
     site.finishNavigation();
     site.release();
-    await app?.close();
+    if (app !== undefined) await closeBrowserclaw(app);
     await Promise.all([close(site.server), close(destination)]);
     rmSync(temp, { recursive: true, force: true });
   }

@@ -15,7 +15,20 @@ import { localFilesAreIsolated } from '../src/main/browser/local-files';
 import { callBrowserclawTool } from './codex-model';
 import { request } from './fake-chrome';
 import { eventually } from './eventually';
-import { close, codexCli, launchBrowserclaw, listen, openAgentsPage, registerWithCodex, root, pageAt } from './harness';
+import {
+  close,
+  closeBrowserclaw,
+  codexCli,
+  keepClipboard,
+  launchBrowserclaw,
+  listen,
+  openAgentsPage,
+  readTestClipboard,
+  registerWithCodex,
+  root,
+  pageAt,
+  writeTestClipboard,
+} from './harness';
 
 const agentScript = join(root, 'dist', 'tools', 'test', 'agent-script.js');
 
@@ -43,14 +56,37 @@ const signInHtml = `<!doctype html><title>Sign in</title>
   <label>Password <input id="password" name="password" type="password"></label>
   <button>Sign in</button>
 </form>`;
+const ORDER_NUMBER = 'ORDER-1042';
+const NOTHING_COPIED = 'Nothing copied yet.';
 const accountHtml = `<!doctype html><title>Account</title>
 <h1>Signed in</h1>
 <button id="confirm">Confirm order</button>
 <p id="result"></p>
+<button id="copy">Copy order number</button>
+<p id="copied"></p>
+<button id="paste">Paste coupon</button>
+<p id="pasted"></p>
 <script>
   document.querySelector('#confirm').addEventListener('click', async () => {
     await fetch('/confirmed');
     document.querySelector('#result').textContent = 'Order confirmed.';
+  });
+  document.querySelector('#copy').addEventListener('click', async () => {
+    const copied = document.querySelector('#copied');
+    try {
+      await navigator.clipboard.writeText('${ORDER_NUMBER}');
+      copied.textContent = 'Copied.';
+    } catch (error) {
+      copied.textContent = String(error);
+    }
+  });
+  document.querySelector('#paste').addEventListener('click', async () => {
+    const pasted = document.querySelector('#pasted');
+    try {
+      pasted.textContent = 'Pasted ' + (await navigator.clipboard.readText());
+    } catch (error) {
+      pasted.textContent = String(error);
+    }
   });
 </script>`;
 
@@ -294,6 +330,27 @@ async function signIn(application: ElectronApplication, base: string, password: 
   return tab;
 }
 
+async function useSiteClipboardButtons(application: ElectronApplication, tab: Page, when: string): Promise<void> {
+  const cdp = await tab.context().newCDPSession(tab);
+  try {
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await writeTestClipboard(application, NOTHING_COPIED);
+    await tab.locator('#copy').click();
+    await tab.locator('#copied').filter({ hasText: /./ }).waitFor();
+    assert.equal(await tab.locator('#copied').innerText(), 'Copied.', `A site's copy button must work ${when}.`);
+    assert.equal(await readTestClipboard(application), ORDER_NUMBER);
+    await tab.locator('#paste').click();
+    await tab.locator('#pasted').filter({ hasText: /./ }).waitFor();
+    assert.match(
+      await tab.locator('#pasted').innerText(),
+      /Read permission denied/,
+      `A site must not read the clipboard ${when}.`,
+    );
+  } finally {
+    await cdp.detach();
+  }
+}
+
 async function status(window: Page, text: string): Promise<void> {
   const note = window.locator('#agent-status');
   try {
@@ -378,6 +435,7 @@ async function main(): Promise<void> {
   let working: Agent | undefined;
   try {
     app = await launchBrowserclaw(browserclawData);
+    await keepClipboard(app);
     const window = await openAgentsPage(app);
     await status(window, 'The agent browser is closed.');
     await registerWithCodex(app, window, codexHome, cwd, browserclawData);
@@ -445,6 +503,7 @@ async function main(): Promise<void> {
     let discoveryStatus: number | undefined;
     const waited = await codex('wait_for_control', 'Wait until the agent browser is yours again.', async () => {
       const tab = await signIn(browserclaw, base, site.password);
+      await useSiteClipboardButtons(browserclaw, tab, 'while the person has control');
       const stopped = createServer();
       const unreachable = await listen(stopped);
       await close(stopped);
@@ -572,6 +631,7 @@ async function main(): Promise<void> {
     );
     assert.match(String(confirmed.snapshot), /Order confirmed\./);
     assert.deepEqual(site.seen, ['204 /submitted?customer=Ada', '204 /confirmed']);
+    await useSiteClipboardButtons(browserclaw, await pageAt(browserclaw, '/account'), 'in an agent tab');
     for (const text of [...told, JSON.stringify([ordered, blocked, stopped, stale, confirmed])]) {
       assert.ok(!text.includes(site.password), 'The password the person typed must not reach Codex.');
       assert.ok(!text.includes(token) && !text.includes(renewed), 'The connection token must not reach the model.');
@@ -602,14 +662,14 @@ async function main(): Promise<void> {
     await window.locator('#hand-back').click();
     await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
     assert.equal(await agentWindowIsOpen(app), true);
-    await app.close();
+    await closeBrowserclaw(app);
     app = undefined;
     assert.equal(existsSync(connectionFile), false);
     assert.equal(existsSync(join(browserclawData, 'codex-bridge.json')), false);
     console.log('PASS: an agent acted in the agent browser, stopped while the person signed in, and resumed.');
   } finally {
     if (working?.process.stdin.writable === true) working.process.stdin.end('finished');
-    await app?.close();
+    if (app !== undefined) await closeBrowserclaw(app);
     await working?.finished.catch(() => undefined);
     await close(site.server);
     rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
