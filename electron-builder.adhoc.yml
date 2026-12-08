@@ -1,5 +1,6 @@
 extends: electron-builder.yml
 mac:
-  identity: '-'
-  hardenedRuntime: false
+  sign:
+    identity: '-'
+    hardenedRuntime: false
   notarize: false
