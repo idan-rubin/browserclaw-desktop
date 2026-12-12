@@ -43,7 +43,7 @@
     "@electron/fuses": "1.8.0",
     "@types/node": "^22.0.0",
     "@types/ws": "^8.18.2",
-    "browserclaw": "^0.21.6",
+    "browserclaw": "^0.21.7",
     "c8": "^12.0.0",
     "electron": "^45.6.0",
     "electron-builder": "27.0.0-alpha.17",
