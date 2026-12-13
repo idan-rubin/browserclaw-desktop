@@ -1,10 +1,23 @@
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { buildSync } from 'esbuild';
 
 const root = resolve(__dirname, '..');
 const from = join(root, 'src', 'renderer');
 const to = join(root, 'dist', 'web', 'renderer');
+
+buildSync({
+  entryPoints: ['renderer.tsx', 'browser/browser.tsx', 'newtab/newtab.tsx', 'error/error.tsx'].map((file) =>
+    join(from, file),
+  ),
+  tsconfig: join(root, 'tsconfig.renderer.json'),
+  outdir: to,
+  bundle: true,
+  format: 'esm',
+  target: 'es2022',
+  sourcemap: true,
+});
 
 for (const file of [
   'index.html',
@@ -19,6 +32,9 @@ for (const file of [
   mkdirSync(dirname(join(to, file)), { recursive: true });
   copyFileSync(join(from, file), join(to, file));
 }
+
+const preact = dirname(require.resolve('preact/package.json'));
+copyFileSync(join(preact, 'LICENSE'), join(to, 'preact.LICENSE.txt'));
 
 const toolbar = join(to, 'browser', 'index.html');
 const preload = readFileSync(join(root, 'dist', 'preload', 'window.js'), 'utf8');
