@@ -226,6 +226,52 @@ async function checkCertificateChooser(application: ElectronApplication, pageUrl
   });
 }
 
+async function checkToolbar(app: ElectronApplication, bar: Page, editor: Page): Promise<void> {
+  const invoke = (label: string) =>
+    app.evaluate(({ Menu }, name) => {
+      const items = Menu.getApplicationMenu()?.items.flatMap((item) => item.submenu?.items ?? []);
+      const click = items?.find((item) => item.label === name)?.click as (() => void) | undefined;
+      if (click === undefined) throw new Error(`Missing menu action ${name}.`);
+      click();
+    }, label);
+
+  const address = bar.locator('#address');
+  await address.fill('unfinished draft');
+  await invoke('Bookmark This Tab');
+  await bar.locator('#bookmark[aria-pressed="true"]').waitFor();
+  assert.equal(await address.inputValue(), 'unfinished draft', 'A toolbar update must leave the current edit intact.');
+  await address.press('Escape');
+
+  await invoke('Find…');
+  await bar.locator('#find:focus').waitFor();
+  const find = bar.locator('#find');
+  await find.fill('Draft');
+  await bar.locator('#find-count').filter({ hasText: '1 of 1' }).waitFor();
+  await find.fill('missing phrase');
+  await bar.locator('#find-count').filter({ hasText: 'No matches' }).waitFor();
+  await find.press('Escape');
+  await find.waitFor({ state: 'hidden' });
+
+  await bar.locator('#new-tab').click();
+  const page = await pageAt(app, '/renderer/newtab/index.html');
+  assert.equal(await page.getByRole('link', { name: /My editor/ }).getAttribute('href'), editor.url());
+  const tabs = bar.getByRole('tab');
+  const original = tabs.filter({ hasText: 'My editor' });
+  const added = tabs.filter({ hasText: 'New Tab' });
+  await added.dragTo(original, { targetPosition: { x: 8, y: 16 } });
+  await original.click();
+  await bar.getByRole('tab', { selected: true }).filter({ hasText: 'My editor' }).waitFor();
+  assert.equal(
+    await tabs.first().getAttribute('title'),
+    'New Tab',
+    'The tab order must survive the next state update.',
+  );
+  await added.locator('.close').click();
+  await added.waitFor({ state: 'detached' });
+  await bar.locator('#bookmark').click();
+  await bar.locator('#bookmark[aria-pressed="false"]').waitFor();
+}
+
 async function checkFocus(editor: Page, expected: string): Promise<void> {
   const state = await editor.evaluate(() => {
     const field = document.querySelector<HTMLTextAreaElement>('#draft');
@@ -303,6 +349,7 @@ async function main(): Promise<void> {
       'A site’s service worker keeps the notification access saved for it.',
     );
     assert.equal(editor.url(), base + '/editor');
+    await checkToolbar(app, bar, editor);
     const address = bar.locator('#address');
     await editor.getByRole('button', { name: 'Full screen' }).click();
     await editor.waitForFunction(() => document.fullscreenElement !== null, undefined, { timeout: 5000 });
@@ -429,9 +476,13 @@ async function main(): Promise<void> {
     await agents.locator('#stop-sharing').click();
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
     assert.ok(!editor.isClosed(), 'Stopping sharing must leave the editor tab open.');
-    await agents.evaluate((url) => window.browserclaw.previewCodexPage(url), base + '/report');
+    await agents.locator('#shared-url').fill(base + '/report');
+    await agents.locator('#share-page').click();
+    await agents.locator('#preview-text').filter({ hasText: site.reportText }).waitFor();
     assert.equal(site.visits(), 2, 'A new preview must refresh a previously cacheable report.');
     await agents.locator('#shared-url').fill(base + '/moved-report');
+    await agents.locator('#page-preview').waitFor({ state: 'hidden' });
+    assert.equal(await agents.locator('#preview-text').textContent(), '', 'Editing the URL must discard the preview.');
     await agents.locator('#share-page').click();
     await agents.locator('#sharing-error').filter({ hasText: 'changed address' }).waitFor();
     assert.equal(await agents.locator('#approve-page').isVisible(), false);
@@ -519,6 +570,7 @@ async function main(): Promise<void> {
     );
     assert.equal(await bar.locator('body.secure').count(), 0, 'A failed HTTPS page cannot show a secure indicator.');
     assert.ok(!errorPage.url().includes('fixture-password'));
+    assert.equal(await errorPage.locator('#address').textContent(), failedAddress);
     assert.equal(await bar.locator('#bookmark').isVisible(), false);
     await bar.locator('.tab[aria-selected="true"] .close').click();
     const reopenedPrivate = await app.evaluate(({ Menu, webContents }) => {

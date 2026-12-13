@@ -16,7 +16,7 @@
   },
   "main": "dist/main/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsc -p tsconfig.renderer.json && tsc -p tsconfig.tools.json && esbuild dist/preload/window.js --bundle --platform=node --format=cjs --external:electron --allow-overwrite --outfile=dist/preload/window.js --log-level=warning && tsx scripts/copy-static.ts",
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.renderer.json && tsc -p tsconfig.tools.json && esbuild dist/preload/window.js --bundle --platform=node --format=cjs --external:electron --allow-overwrite --outfile=dist/preload/window.js --log-level=warning && tsx scripts/build-renderer.ts",
     "start": "npm run build && tsx scripts/prepare-dev-app.ts && electron .",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.renderer.json --noEmit && tsc -p tsconfig.tools.json --noEmit",
     "lint": "eslint --max-warnings 0 src test scripts",
@@ -52,6 +52,7 @@
     "eslint-config-prettier": "^10.1.8",
     "jiti": "^2.6.1",
     "playwright-core": "^1.65.1",
+    "preact": "^10.29.8",
     "prettier": "^3.8.1",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",

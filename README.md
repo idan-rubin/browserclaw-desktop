@@ -171,7 +171,7 @@ All packaged builds disable Electron’s Node.js mode and ignore `NODE_OPTIONS`.
 | `src/main`                   | Main process: page sharing and the agent connection |
 | `src/main/browser`           | Browser windows, tabs and menus                     |
 | `src/preload`                | The bridges exposed to browserclaw's own pages      |
-| `src/renderer`               | browserclaw's pages: plain HTML, CSS and TypeScript |
+| `src/renderer`               | Preact components in TSX, CSS and HTML shells       |
 | `src/shared`                 | Types and address parsing shared by all three       |
 | `scripts`                    | Build helper and the tool Codex starts              |
 | `test`                       | Unit tests and the two end-to-end tests             |
