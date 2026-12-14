@@ -10,9 +10,9 @@ import type { TestContext } from 'node:test';
 import { CodexBridge } from '../src/main/codex-bridge';
 
 const HELPER = resolve('dist/tools/scripts/codex-mcp.cjs');
-const NOT_SHARED = 'Open browserclaw and share the page with your agent, then try again.';
+const NOT_SHARED = 'Open browserclaw desktop and share the page with your agent, then try again.';
 const BROWSER_CLOSED =
-  'The agent browser is closed. Ask the person to open browserclaw and choose Open agent browser, then check again.';
+  'The agent browser is closed. Ask the person to open browserclaw desktop and choose Open agent browser, then check again.';
 const INITIALIZE = {
   id: 0,
   method: 'initialize',
@@ -181,7 +181,7 @@ void test('read_shared_page returns the shared page and explains each failure', 
     ['huge', NOT_SHARED],
     [
       'failure',
-      'browserclaw could not read the shared page. Open it in browserclaw, sign in if it asks, and share its final address.',
+      'browserclaw desktop could not read the shared page. Open it in browserclaw desktop, sign in if it asks, and share its final address.',
     ],
     ['slow', 'The shared page took too long to load. Try again.'],
   ] as const) {

@@ -1,12 +1,12 @@
 import { app, shell as desktop } from 'electron';
 import type { MenuItemConstructorOptions } from 'electron';
+import { APP_NAME } from '../../shared/brand';
 import type { Visit } from '../library';
 import { WEB_STORE } from './web-store';
 import type { Installed } from './extensions';
 import type { BrowserShell } from './shell';
 import type { BrowserclawWindow } from './window';
 
-export const APP_NAME = 'browserclaw';
 const HISTORY_SHOWN = 15;
 const BOOKMARKS_SHOWN = 40;
 const LABEL_CHARS = 60;
@@ -396,7 +396,7 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
       submenu: [
         ...(mac ? [] : [{ role: 'about' as const, label: `About ${APP_NAME}` }]),
         {
-          label: `${APP_NAME} desktop on GitHub`,
+          label: `${APP_NAME} on GitHub`,
           click: () => {
             void desktop.openExternal('https://github.com/idan-rubin/browserclaw-desktop');
           },

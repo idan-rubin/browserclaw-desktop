@@ -45,7 +45,7 @@ export async function checkDamagedExtensionStartup(): Promise<void> {
     checkAboutPanel(userData);
     const asked = prompt();
     assert.equal(asked.message, 'An installed extension could not start.');
-    assert.deepEqual(asked.blocked, Array(2).fill('browserclaw is still loading your extensions.'));
+    assert.deepEqual(asked.blocked, Array(2).fill('browserclaw desktop is still loading your extensions.'));
   } finally {
     await app?.close().catch(() => undefined);
     rmSync(temp, { recursive: true, force: true, maxRetries: 10 });

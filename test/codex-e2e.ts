@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { ElectronApplication, Page } from 'playwright-core';
 import type { BrowserclawApi } from '../src/shared/api';
 import { callBrowserclawTool } from './codex-model';
+import { checkTabMenu } from './tab-menu-e2e';
 import { eventually } from './eventually';
 import { checkExtensionPermissions } from './extension-policy-e2e';
 import { checkDamagedExtensionStartup } from './extension-startup-e2e';
@@ -350,6 +351,7 @@ async function main(): Promise<void> {
     );
     assert.equal(editor.url(), base + '/editor');
     await checkToolbar(app, bar, editor);
+    await checkTabMenu(app, bar, editor);
     const address = bar.locator('#address');
     await editor.getByRole('button', { name: 'Full screen' }).click();
     await editor.waitForFunction(() => document.fullscreenElement !== null, undefined, { timeout: 5000 });
@@ -617,7 +619,7 @@ async function main(): Promise<void> {
     await reopened.locator('#share-page').click();
     await reopened.locator('#preview-title').filter({ hasText: 'Quarterly report' }).waitFor();
     console.log(
-      'PASS: Codex read the signed-in report in browserclaw while the editor tab kept focus, text and selection.',
+      'PASS: Codex read the signed-in report in browserclaw desktop while the editor tab kept focus, text and selection.',
     );
   } finally {
     site.finishNavigation();

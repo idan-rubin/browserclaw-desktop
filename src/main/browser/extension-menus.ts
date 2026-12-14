@@ -243,7 +243,7 @@ export function protectMenuRendering(instance: unknown): void {
       try {
         result.push(...build.call(scoped(id, document, target), contents, params));
       } catch (error) {
-        console.warn('browserclaw could not display an extension menu.', error);
+        console.warn('browserclaw desktop could not display an extension menu.', error);
       }
     }
     return result;
@@ -259,7 +259,7 @@ export function protectMenuRendering(instance: unknown): void {
       }
       return items;
     } catch (error) {
-      console.warn('browserclaw could not display an extension action menu.', error);
+      console.warn('browserclaw desktop could not display an extension action menu.', error);
       return [];
     }
   };

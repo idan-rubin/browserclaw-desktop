@@ -134,7 +134,7 @@ const FEATURE_DETAILS = new Map<string, string>([
   ],
   [
     'nativeMessaging',
-    'browserclaw disables native messaging. Features that depend on a separate desktop program may be unavailable.',
+    'browserclaw desktop disables native messaging. Features that depend on a separate desktop program may be unavailable.',
   ],
   ['scripting', 'Scripting can run code on sites the extension can access.'],
 ]);

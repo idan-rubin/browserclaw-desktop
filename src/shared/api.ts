@@ -68,6 +68,7 @@ export interface WindowState {
 export type WindowCommand =
   | { type: 'new-tab' }
   | { type: 'select-tab'; id: number }
+  | { type: 'tab-menu'; id: number }
   | { type: 'close-tab'; id: number }
   | { type: 'move-tab'; id: number; index: number }
   | { type: 'find'; text: string; forward: boolean; again: boolean }

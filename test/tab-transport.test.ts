@@ -1581,7 +1581,7 @@ void test('pauses only document requests, before they are sent', async () => {
   for (const params of refused) {
     assert.deepEqual((await agent.call('Fetch.enable', params)).error, {
       code: -32602,
-      message: 'browserclaw pauses only document requests, before they are sent.',
+      message: 'browserclaw desktop pauses only document requests, before they are sent.',
     });
   }
   assert.deepEqual((await agent.call('Fetch.enable', { patterns: [{ resourceType: 'Document' }] })).result, {});

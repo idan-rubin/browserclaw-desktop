@@ -10,7 +10,7 @@ const OLDEST_MANIFEST = 3;
 const FIXED_ANSWERS: Record<string, unknown> = {
   'chromeWebstore.enableAppLauncher': true,
   'chromeWebstore.getBrowserLogin': '',
-  'chromeWebstore.getFullChromeVersion': { version_number: process.versions.chrome, app_name: 'browserclaw' },
+  'chromeWebstore.getFullChromeVersion': { version_number: process.versions.chrome, app_name: 'browserclaw desktop' },
   'chromeWebstore.getIsLauncherEnabled': true,
   'chromeWebstore.getMV2DeprecationStatus': 'soft_disable',
   'chromeWebstore.getReferrerChain': 'EgIIAA==',
@@ -103,7 +103,7 @@ export async function serveWebStore(
       const home = await packages.adopt(id, staged);
       const extension = await packages.activate(browsing, id, home).catch(async (error: unknown) => {
         await packages.discard(home).catch((discarding: unknown) => {
-          console.warn('browserclaw could not clear an extension that failed to install.', discarding);
+          console.warn('browserclaw desktop could not clear an extension that failed to install.', discarding);
         });
         throw error;
       });
@@ -135,7 +135,7 @@ export async function serveWebStore(
     try {
       return { result: await install(id, frame) };
     } catch (error) {
-      console.error('browserclaw could not add an extension.', error);
+      console.error('browserclaw desktop could not add an extension.', error);
       return { result: 'install_error', message: error instanceof Error ? error.message : String(error) };
     }
   });
@@ -147,7 +147,7 @@ export async function serveWebStore(
   answer('chrome.management.setEnabled', (_frame, id, enabled) => {
     if (installed(id) && enabled === true) return true;
     throw new Error(
-      'browserclaw manages installed extensions in its Extensions menu. Remove an extension there to stop it.',
+      'browserclaw desktop manages installed extensions in its Extensions menu. Remove an extension there to stop it.',
     );
   });
 

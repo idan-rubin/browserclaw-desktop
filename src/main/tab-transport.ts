@@ -1100,7 +1100,8 @@ export class TabTransport implements ChromeTransport {
         return {};
       case 'Target.attachToTarget': {
         const targetId = this.allowed(params.targetId);
-        if (params.flatten !== true) throw new ProtocolError(-32602, 'browserclaw supports flattened sessions only.');
+        if (params.flatten !== true)
+          throw new ProtocolError(-32602, 'browserclaw desktop supports flattened sessions only.');
         return { sessionId: await this.attach(client, targetId, browser) };
       }
       case 'Target.attachToBrowserTarget': {
@@ -1128,7 +1129,7 @@ export class TabTransport implements ChromeTransport {
       }
       case 'Fetch.enable':
         if (!documentsOnly(params)) {
-          throw new ProtocolError(-32602, 'browserclaw pauses only document requests, before they are sent.');
+          throw new ProtocolError(-32602, 'browserclaw desktop pauses only document requests, before they are sent.');
         }
         browser.pausesDocuments = true;
         return {};

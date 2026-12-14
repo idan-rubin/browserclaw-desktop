@@ -126,7 +126,7 @@ function PageSharing() {
     });
     setStatus(
       state.sharing
-        ? 'Sharing the copy you approved. Ask your agent to read it with browserclaw.'
+        ? 'Sharing the copy you approved. Ask your agent to read it with browserclaw desktop.'
         : 'Page sharing is off.',
     );
   }
@@ -207,7 +207,7 @@ function PageSharing() {
       <h2 id="sharing-heading">Share a page with your agent</h2>
       <p class="hint" id="sharing-help">
         Preview opens the site with your sign-in. The site can make requests and save data as it loads. Review the full
-        title and text before sharing. Any agent configured with browserclaw can read the approved copy.
+        title and text before sharing. Any agent configured with browserclaw desktop can read the approved copy.
       </p>
       <label for="shared-url">Page URL</label>
       <input

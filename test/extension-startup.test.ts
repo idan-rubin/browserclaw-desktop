@@ -276,7 +276,8 @@ void test('an update that fails to load restores the previously installed versio
     await mkdir(staged.path, { recursive: true });
     await writeFile(join(staged.path, 'manifest.json'), JSON.stringify(staged.manifest));
     await assert.rejects(updates.update(id), {
-      message: 'Fixture load error. The installed version could not be loaded again. Restart browserclaw to load it.',
+      message:
+        'Fixture load error. The installed version could not be loaded again. Restart browserclaw desktop to load it.',
     });
     assert.equal(loaded, undefined);
   } finally {

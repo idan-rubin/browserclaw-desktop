@@ -3,7 +3,8 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { registerAgentBrowser } from './agent-browser-ipc';
-import { APP_NAME, menuTemplate } from './browser/menu';
+import { APP_NAME } from '../shared/brand';
+import { menuTemplate } from './browser/menu';
 import { BackgroundPages } from './browser/background-pages';
 import { registerOwnPages } from './browser/own-pages';
 import { BrowserShell } from './browser/shell';
@@ -74,8 +75,8 @@ if (!app.requestSingleInstanceLock()) {
     if (!app.isPackaged) app.dock?.setIcon(join(__dirname, '..', '..', 'resources', 'icon.png'));
     const browserclawVersion = readFileSync(join(__dirname, 'browserclaw-version.txt'), 'utf8').trim();
     app.setAboutPanelOptions({
-      applicationName: `${APP_NAME} desktop`,
-      applicationVersion: `Version ${app.getVersion()} (${APP_NAME} ${browserclawVersion})`,
+      applicationName: APP_NAME,
+      applicationVersion: `Version ${app.getVersion()} (browserclaw ${browserclawVersion})`,
       version: '',
     });
     const userData = app.getPath('userData');
@@ -163,7 +164,7 @@ if (!app.requestSingleInstanceLock()) {
         try {
           dialog.showErrorBox(
             'Could not restart to install the update',
-            'browserclaw will quit. Open it again to restore your saved tabs.',
+            'browserclaw desktop will quit. Open it again to restore your saved tabs.',
           );
         } finally {
           app.quit();

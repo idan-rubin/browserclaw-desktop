@@ -224,7 +224,7 @@ export async function finishCookieHandback<T>(
 ): Promise<T> {
   if (pendingWrites.has(file))
     throw new Error(
-      'The previous sign-in transfer is still unconfirmed. Quit and reopen browserclaw, then hand back again.',
+      'The previous sign-in transfer is still unconfirmed. Quit and reopen browserclaw desktop, then hand back again.',
     );
   await recover(store, file);
   store.signal?.throwIfAborted();
