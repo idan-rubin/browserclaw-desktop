@@ -30,7 +30,7 @@ export function AgentActions({ state, onTake, onHandBack, disabled, toolbar = fa
         disabled={disabled}
         onClick={onHandBack}
       >
-        {toolbar ? 'Hand back' : 'Hand back to Codex'}
+        {toolbar ? 'Hand back' : 'Hand back to agent'}
       </button>
     </>
   );

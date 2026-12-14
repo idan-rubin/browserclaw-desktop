@@ -4,7 +4,18 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ElectronApplication } from 'playwright-core';
-import { exec, launchBrowserclaw, launchOptions, toolbar } from './harness';
+import { exec, launchBrowserclaw, launchOptions, root, toolbar } from './harness';
+
+function checkAboutPanel(userData: string): void {
+  const about = JSON.parse(readFileSync(join(userData, 'about.json'), 'utf8')) as Electron.AboutPanelOptionsOptions;
+  assert.equal(about.applicationName, 'browserclaw desktop');
+  const version = (dir: string) =>
+    (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version: string }).version;
+  assert.equal(
+    about.applicationVersion,
+    `Version ${version(root)} (browserclaw ${version(join(root, 'node_modules', 'browserclaw'))})`,
+  );
+}
 
 interface Shown {
   message: string;
@@ -31,9 +42,10 @@ export async function checkDamagedExtensionStartup(): Promise<void> {
 
     app = await launchBrowserclaw(userData, { BROWSERCLAW_TEST_PROMPT_ANSWER: 'Open Anyway' });
     await toolbar(app);
+    checkAboutPanel(userData);
     const asked = prompt();
     assert.equal(asked.message, 'An installed extension could not start.');
-    assert.deepEqual(asked.blocked, Array(2).fill('browserclaw is still loading your extensions.'));
+    assert.deepEqual(asked.blocked, Array(2).fill('browserclaw desktop is still loading your extensions.'));
   } finally {
     await app?.close().catch(() => undefined);
     rmSync(temp, { recursive: true, force: true, maxRetries: 10 });

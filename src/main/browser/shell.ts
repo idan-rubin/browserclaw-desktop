@@ -29,6 +29,7 @@ export interface AgentControls {
 const COMMANDS = new Set<WindowCommand['type']>([
   'new-tab',
   'select-tab',
+  'tab-menu',
   'close-tab',
   'move-tab',
   'find',
@@ -49,7 +50,7 @@ const GRANTED_PERMISSIONS = new Set(['fullscreen', SITE_COPY]);
 const DOCUMENT_TYPES = new Set(['mainFrame', 'subFrame', 'object']);
 const SAVE_DELAY_MS = 1000;
 const CERTIFICATES_SHOWN = 4;
-const REMEMBERED = 'browserclaw remembers your answer. You can reset it in the Site Permissions menu.';
+const REMEMBERED = 'browserclaw desktop remembers your answer. You can reset it in the Site Permissions menu.';
 const MIN_VISIBLE = { width: 120, height: 60 };
 
 function onScreen(bounds: Frame): boolean {
@@ -64,7 +65,10 @@ function command(value: unknown): WindowCommand | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const { type, id, text, index, forward, again } = value as Record<string, unknown>;
   if (typeof type !== 'string' || !COMMANDS.has(type as WindowCommand['type'])) return undefined;
-  if ((type === 'select-tab' || type === 'close-tab' || type === 'move-tab') && typeof id !== 'number')
+  if (
+    (type === 'tab-menu' || type === 'select-tab' || type === 'close-tab' || type === 'move-tab') &&
+    typeof id !== 'number'
+  )
     return undefined;
   if (type === 'move-tab' && !Number.isInteger(index)) return undefined;
   if ((type === 'navigate' || type === 'find') && (typeof text !== 'string' || text.length > 8192)) return undefined;
@@ -242,7 +246,7 @@ export class BrowserShell {
   }
 
   open(options: { agent?: boolean; address?: string; saved?: SavedWindow } = {}): BrowserclawWindow {
-    if (!this.readyForWindows) throw new Error('browserclaw is still loading your extensions.');
+    if (!this.readyForWindows) throw new Error('browserclaw desktop is still loading your extensions.');
     const agent = options.agent === true;
     const touched = (): void => {
       if (!agent) this.touched();
@@ -411,7 +415,7 @@ export class BrowserShell {
         decide(false);
         dialog.showErrorBox(
           'Permission request failed',
-          'browserclaw could not apply the permission decision. Access was denied.',
+          'browserclaw desktop could not apply the permission decision. Access was denied.',
         );
       });
     });
@@ -492,7 +496,7 @@ export class BrowserShell {
     } catch {
       dialog.showErrorBox(
         'Could not reset site permissions',
-        'The previous permissions are still saved. Check that browserclaw can write to its app data folder, then try again.',
+        'The previous permissions are still saved. Check that browserclaw desktop can write to its app data folder, then try again.',
       );
     }
   }

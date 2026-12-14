@@ -47,11 +47,12 @@ mac:
       role: Viewer
       rank: Alternate
   extendInfo:
+    CFBundleDisplayName: browserclaw desktop
     ElectronSquirrelPreventDowngrades: true
-    NSCameraUsageDescription: A website you opened in browserclaw wants to use the camera.
-    NSMicrophoneUsageDescription: A website you opened in browserclaw wants to use the microphone.
-    NSLocationUsageDescription: A website you opened in browserclaw wants to know your location.
-    NSLocationWhenInUseUsageDescription: A website you opened in browserclaw wants to know your location.
+    NSCameraUsageDescription: A website you opened in browserclaw desktop wants to use the camera.
+    NSMicrophoneUsageDescription: A website you opened in browserclaw desktop wants to use the microphone.
+    NSLocationUsageDescription: A website you opened in browserclaw desktop wants to know your location.
+    NSLocationWhenInUseUsageDescription: A website you opened in browserclaw desktop wants to know your location.
 linux:
   target:
     - target: dir

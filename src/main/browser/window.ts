@@ -10,6 +10,7 @@ import type {
 import { join } from 'node:path';
 import { displayAddress, isAgentAddress, isWeb, redactUrlText, resolveAddress } from '../../shared/address';
 import type { AgentBrowserState, FindState, TabState, WindowCommand, WindowFrame, WindowState } from '../../shared/api';
+import { APP_NAME } from '../../shared/brand';
 import type { Library, Visit } from '../library';
 import { restorable } from '../session-store';
 import type { SavedWindow } from '../session-store';
@@ -105,7 +106,7 @@ export class BrowserclawWindow {
       minWidth: 480,
       minHeight: 320,
       show: false,
-      title: agent ? 'browserclaw agent window' : 'browserclaw',
+      title: agent ? `${APP_NAME} — Agent window` : APP_NAME,
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1f22' : '#ffffff',
       ...(mac
         ? {
@@ -417,6 +418,11 @@ export class BrowserclawWindow {
           this.select(tab);
         });
         break;
+      case 'tab-menu':
+        this.withTab(command.id, (tab) => {
+          this.tabMenu(tab);
+        });
+        break;
       case 'close-tab':
         this.withTab(command.id, (tab) => {
           this.closeTab(tab);
@@ -592,9 +598,12 @@ export class BrowserclawWindow {
   }
 
   reload(force = false): void {
-    const tab = this.active;
-    if (tab === undefined) return;
-    if (tab.failed !== undefined) this.load(tab, tab.failed);
+    if (this.active !== undefined) this.reloadTab(this.active, force);
+  }
+
+  private reloadTab(tab: Tab, force = false): void {
+    if (tab.asleep !== undefined) this.load(tab, tab.asleep.url);
+    else if (tab.failed !== undefined) this.load(tab, tab.failed);
     else if (force) tab.view.webContents.reloadIgnoringCache();
     else tab.view.webContents.reload();
   }
@@ -654,7 +663,10 @@ export class BrowserclawWindow {
     this.closeTab(tab);
   }
 
-  private createTab(address: string | undefined, options: { background?: boolean; keepFocus?: boolean }): Tab {
+  private createTab(
+    address: string | undefined,
+    options: { background?: boolean; keepFocus?: boolean; after?: Tab },
+  ): Tab {
     const tab = this.adopt(this.webView(), 'web', options);
     if (address === undefined) {
       if (this.agent) this.load(tab, 'about:blank');
@@ -976,6 +988,80 @@ export class BrowserclawWindow {
     const url = contents.getURL();
     if (!isWeb(url) || contents.isLoading()) return;
     this.host.library.visited({ url, title: this.title(tab), ...this.icon(tab) });
+  }
+
+  private tabMenu(tab: Tab): void {
+    const contents = tab.view.webContents;
+    const canOpen = () => !this.agent || this.tabs.length < MAX_AGENT_TABS;
+    const canDuplicate = () => {
+      const url = this.address(tab);
+      return (
+        canOpen() &&
+        tab.kind === 'web' &&
+        !tab.omitFromRecords &&
+        (url === '' || url === 'about:blank' || (restorable(url) && (!this.agent || isAgentAddress(url))))
+      );
+    };
+    const item = (label: string, action: () => void, enabled = true): MenuItemConstructorOptions => ({
+      label,
+      enabled,
+      click: () => {
+        if (!this.gone && this.tabs.includes(tab) && !contents.isDestroyed()) action();
+      },
+    });
+    const closeGroup = (others: Tab[]) => {
+      if (this.active !== undefined && others.includes(this.active)) this.select(tab);
+      for (const other of others.reverse()) this.closeTab(other);
+    };
+    const muted = contents.audioMuted;
+    Menu.buildFromTemplate([
+      item(
+        'New Tab to the Right',
+        () => {
+          if (canOpen()) this.createTab(undefined, { after: tab });
+        },
+        canOpen(),
+      ),
+      { type: 'separator' },
+      item('Reload', () => {
+        this.reloadTab(tab);
+      }),
+      item(
+        'Duplicate',
+        () => {
+          if (canDuplicate()) this.createTab(this.address(tab) || undefined, { after: tab });
+        },
+        canDuplicate(),
+      ),
+      item(muted ? 'Unmute Tab' : 'Mute Tab', () => {
+        contents.audioMuted = !muted;
+      }),
+      { type: 'separator' },
+      item('Close Tab', () => {
+        this.closeTab(tab);
+      }),
+      item(
+        'Close Other Tabs',
+        () => {
+          closeGroup(this.tabs.filter((other) => other !== tab));
+        },
+        this.tabs.length > 1,
+      ),
+      item(
+        'Close Tabs to the Right',
+        () => {
+          closeGroup(this.tabs.slice(this.tabs.indexOf(tab) + 1));
+        },
+        this.tabs.at(-1) !== tab,
+      ),
+      item(
+        'Reopen Closed Tab',
+        () => {
+          if (canOpen()) this.reopenClosedTab();
+        },
+        canOpen() && this.reopenable.length > 0,
+      ),
+    ]).popup({ window: this.window });
   }
 
   private contextMenu(tab: Tab, params: ContextMenuParams): void {

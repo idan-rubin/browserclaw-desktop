@@ -12,13 +12,15 @@ export interface CodexPagePreview {
 export type AgentBrowserState =
   { running: false } | { running: true; control: 'agent' | 'user'; agentConnected: boolean };
 
+export type SetupFormat = 'json' | 'stdio' | 'claude' | 'codex' | 'grok';
+
 export interface BrowserclawApi {
   getCodexState(): Promise<CodexSharingState>;
   previewCodexPage(url: string): Promise<CodexPagePreview>;
   discardCodexPreview(previewId: string): Promise<void>;
   shareCodexPage(previewId: string): Promise<CodexSharingState>;
   stopCodexSharing(): Promise<CodexSharingState>;
-  copyCodexCommand(): Promise<void>;
+  copyAgentSetup(format: SetupFormat): Promise<void>;
   getAgentBrowserState(): Promise<AgentBrowserState>;
   openAgentBrowser(): Promise<AgentBrowserState>;
   closeAgentBrowser(): Promise<AgentBrowserState>;
@@ -66,6 +68,7 @@ export interface WindowState {
 export type WindowCommand =
   | { type: 'new-tab' }
   | { type: 'select-tab'; id: number }
+  | { type: 'tab-menu'; id: number }
   | { type: 'close-tab'; id: number }
   | { type: 'move-tab'; id: number; index: number }
   | { type: 'find'; text: string; forward: boolean; again: boolean }

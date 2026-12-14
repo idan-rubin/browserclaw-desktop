@@ -81,7 +81,11 @@ export function Tabs({ tabs, activeId }: { tabs: TabState[]; activeId: number })
           aria-selected={tab.id === activeId}
           title={tab.title}
           onPointerDown={(event) => {
-            if (event.button === 0) select(event.currentTarget, tab.id, event.clientX);
+            if (event.button === 0 && !event.ctrlKey) select(event.currentTarget, tab.id, event.clientX);
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            api.run({ type: 'tab-menu', id: tab.id });
           }}
           onAuxClick={(event) => {
             if (event.button === 1) api.run({ type: 'close-tab', id: tab.id });

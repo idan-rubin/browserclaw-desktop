@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { ElectronApplication, Page } from 'playwright-core';
 import type { BrowserclawApi } from '../src/shared/api';
 import { callBrowserclawTool } from './codex-model';
+import { checkTabMenu } from './tab-menu-e2e';
 import { eventually } from './eventually';
 import { checkExtensionPermissions } from './extension-policy-e2e';
 import { checkDamagedExtensionStartup } from './extension-startup-e2e';
@@ -350,6 +351,7 @@ async function main(): Promise<void> {
     );
     assert.equal(editor.url(), base + '/editor');
     await checkToolbar(app, bar, editor);
+    await checkTabMenu(app, bar, editor);
     const address = bar.locator('#address');
     await editor.getByRole('button', { name: 'Full screen' }).click();
     await editor.waitForFunction(() => document.fullscreenElement !== null, undefined, { timeout: 5000 });
@@ -389,6 +391,10 @@ async function main(): Promise<void> {
     site.finishNavigation();
     const agents = await openAgentsPage(app);
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
+    assert.equal(await agents.locator('#setup-heading').innerText(), 'Connect your agent');
+    assert.equal(await agents.locator('#setup-format').inputValue(), 'json');
+    await agents.locator('#setup-format').selectOption('codex');
+    assert.equal(await agents.locator('#sharing-heading').innerText(), 'Share a page with your agent');
     // Model an upgrade from an installation whose Electron executable is gone.
     const legacy = [join(temp, 'previous-app'), 'codex-mcp.cjs', '--user-data', browserclawData];
     const cli = {
@@ -438,6 +444,7 @@ async function main(): Promise<void> {
     await checkFocus(editor, 'draft kept typing| suffix');
     await bar.locator('#open-agents').click();
     await agents.locator('#preview-text').filter({ hasText: site.reportText }).waitFor();
+    assert.equal(await agents.locator('#preview-heading').innerText(), 'Text your agent can read');
     assert.ok(site.supplementVisits() > 0, 'An approved page can load a child document.');
     assert.equal(await agents.locator('#preview-title').textContent(), 'Quarterly report');
     const unapproved = await callBrowserclawTool({
@@ -449,6 +456,7 @@ async function main(): Promise<void> {
     assert.ok(!unapproved.modelInput.some((input) => input.includes(site.reportText)));
     await agents.locator('#approve-page').click();
     await agents.locator('#stop-sharing').waitFor();
+    assert.match(await agents.locator('#sharing-status').innerText(), /Ask your agent to read it/);
     const { output, modelInput } = await callBrowserclawTool({
       codexHome,
       cwd,
@@ -611,7 +619,7 @@ async function main(): Promise<void> {
     await reopened.locator('#share-page').click();
     await reopened.locator('#preview-title').filter({ hasText: 'Quarterly report' }).waitFor();
     console.log(
-      'PASS: Codex read the signed-in report in browserclaw while the editor tab kept focus, text and selection.',
+      'PASS: Codex read the signed-in report in browserclaw desktop while the editor tab kept focus, text and selection.',
     );
   } finally {
     site.finishNavigation();

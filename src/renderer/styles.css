@@ -131,6 +131,10 @@ label {
 
 input {
   width: 100%;
+}
+
+input,
+select {
   padding: 8px 10px;
   color: inherit;
   background: var(--background);
@@ -139,6 +143,11 @@ input {
   font: inherit;
 }
 
+select {
+  max-width: 100%;
+}
+
+select:focus-visible,
 input:focus-visible,
 button:focus-visible {
   outline: 2px solid var(--ring);
@@ -190,6 +199,10 @@ button:disabled {
 
 .actions button {
   margin-top: 2px;
+}
+
+.setup button {
+  margin-top: 0;
 }
 
 .primary {

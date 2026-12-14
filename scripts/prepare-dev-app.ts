@@ -4,9 +4,9 @@ import { createRequire } from 'node:module';
 import { localFilesAreIsolated } from '../src/main/browser/local-files';
 import { utimesSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { APP_NAME } from '../src/shared/brand';
 
-const NAME = 'browserclaw';
-const KEYS = ['CFBundleName', 'CFBundleDisplayName'];
+const DISPLAY_NAME = 'CFBundleDisplayName';
 async function prepare(): Promise<void> {
   const executable = createRequire(__filename)('electron') as string;
   if ((process.env.ELECTRON_OVERRIDE_DIST_PATH ?? '') !== '') {
@@ -27,10 +27,9 @@ async function prepare(): Promise<void> {
   if (process.platform !== 'darwin') return;
   const bundle = resolve(executable, '..', '..', '..');
   const plist = join(bundle, 'Contents', 'Info.plist');
-  const shown = (key: string): string =>
-    execFileSync('/usr/bin/plutil', ['-extract', key, 'raw', plist], { encoding: 'utf8' }).trim();
-  if (KEYS.every((key) => shown(key) === NAME)) return;
-  for (const key of KEYS) execFileSync('/usr/bin/plutil', ['-replace', key, '-string', NAME, plist]);
+  const shown = execFileSync('/usr/bin/plutil', ['-extract', DISPLAY_NAME, 'raw', plist], { encoding: 'utf8' });
+  if (shown.trim() === APP_NAME) return;
+  execFileSync('/usr/bin/plutil', ['-replace', DISPLAY_NAME, '-string', APP_NAME, plist]);
   execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', bundle]);
   const now = new Date();
   utimesSync(bundle, now, now);

@@ -53,11 +53,11 @@ export function startUpdates(updater: Updater, options: UpdateOptions): void {
     if (state === 'stopped') return;
     if (state === 'installing') {
       stop();
-      console.error('browserclaw could not restart to install the update.', error);
+      console.error('browserclaw desktop could not restart to install the update.', error);
       options.quitAfterInstallFailure();
       return;
     }
-    console.error('browserclaw could not check for updates.', error);
+    console.error('browserclaw desktop could not check for updates.', error);
     if (state === 'configuring') stop();
     else schedule();
   }
@@ -67,7 +67,7 @@ export function startUpdates(updater: Updater, options: UpdateOptions): void {
       if (!(await options.restart()) || state !== 'staged') return;
       options.beforeRestart();
     } catch (error) {
-      console.error('browserclaw could not restart to install the update.', error);
+      console.error('browserclaw desktop could not restart to install the update.', error);
       return;
     }
     state = 'installing';

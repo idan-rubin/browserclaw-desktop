@@ -162,7 +162,7 @@ void test('handles errors during feed setup without checking an unusable feed', 
   }
   assert.equal(logged.mock.callCount(), 2);
   for (const call of logged.mock.calls)
-    assert.deepEqual(call.arguments, ['browserclaw could not check for updates.', error]);
+    assert.deepEqual(call.arguments, ['browserclaw desktop could not check for updates.', error]);
 });
 
 void test('retries failed checks on the next scheduled interval', (t) => {
@@ -198,7 +198,10 @@ void test('keeps a downloaded update staged if the restart prompt fails', async 
   assert.equal(settings.frozen, 0);
   assert.equal(updater.installs, 0);
   assert.equal(settings.failureQuits, 0);
-  assert.deepEqual(logged.mock.calls[0]?.arguments, ['browserclaw could not restart to install the update.', failure]);
+  assert.deepEqual(logged.mock.calls[0]?.arguments, [
+    'browserclaw desktop could not restart to install the update.',
+    failure,
+  ]);
   settings.quit();
 });
 

@@ -5,17 +5,10 @@ import type { CodexPagePreview, CodexSharingState } from '../shared/api';
 import type { CodexBridge } from './codex-bridge';
 import { previewText, SharedPageReader } from './shared-page';
 import type { PageHost } from './shared-page';
+import { agentSetup } from './agent-setup';
 import { handle, trustedDocument } from './trusted-ipc';
 
 const HOLDER = 'page-sharing';
-
-function setupCommand(userData: string): string {
-  const server = app.isPackaged
-    ? join(process.resourcesPath, 'codex-mcp.cjs')
-    : join(app.getAppPath(), 'dist', 'tools', 'scripts', 'codex-mcp.cjs');
-  const quote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
-  return `codex mcp add browserclaw -- node ${quote(server)} --user-data ${quote(userData)}`;
-}
 
 // Returns the work to finish before quitting, if there is any.
 export function registerCodexSharing(
@@ -110,7 +103,12 @@ export function registerCodexSharing(
       changing = false;
     }
   });
-  handle('codex:copy-command', () => clipboard.writeText(setupCommand(userData)));
+  handle('agent:copy-setup', (_event, format) => {
+    const server = app.isPackaged
+      ? join(process.resourcesPath, 'codex-mcp.cjs')
+      : join(app.getAppPath(), 'dist', 'tools', 'scripts', 'codex-mcp.cjs');
+    return clipboard.writeText(agentSetup(format, server, userData));
+  });
   return () => {
     shutdown.abort();
     return changing || shared !== undefined ? stop() : undefined;
