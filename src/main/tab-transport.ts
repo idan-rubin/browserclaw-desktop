@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { isAgentAddress } from '../shared/address';
 import { discoveryTarget, MAX_CDP_MESSAGE_BYTES, MAX_CDP_REPLY_BYTES } from './chrome-transport';
 import type { ChromeSession, ChromeTransport } from './chrome-transport';
@@ -135,6 +136,7 @@ const NO_GPU_DETAILS = {
   imageDecoding: [],
 };
 const DOCUMENT_REQUESTS = { patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }] };
+const TAB_REQUESTS = { patterns: [{ urlPattern: '*', requestStage: 'Request' }] };
 // Only these tab-scoped debugger operations are part of the agent interface. Other
 // CDP commands can read host files, inspect the whole browser, or export profile data.
 const TAB_COMMANDS = new Set([
@@ -1034,7 +1036,10 @@ export class TabTransport implements ChromeTransport {
     if (method === 'Page.navigate') return { ...params, url: documentAddress(params.url) };
     if (method === 'Page.createIsolatedWorld') return { ...params, grantUniveralAccess: false };
     if (method === 'Target.setAutoAttach') return { ...params, filter: CHILD_TARGETS };
-    if (method === 'Fetch.enable' && documentsOnly(params)) return DOCUMENT_REQUESTS;
+    if (method === 'Fetch.enable') {
+      if (documentsOnly(params)) return DOCUMENT_REQUESTS;
+      if (isDeepStrictEqual(params, TAB_REQUESTS)) return TAB_REQUESTS;
+    }
     if (method === 'Fetch.continueRequest') return { requestId: params.requestId };
 
     if (method === 'Target.sendMessageToTarget' && commands !== undefined) {

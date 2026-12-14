@@ -722,6 +722,37 @@ void test('permits web navigation and document decisions without accepting nativ
   assert.deepEqual(sent.at(-1)?.params, { frameId: 'F', grantUniveralAccess: false });
 });
 
+void test('accepts BrowserClaw request checks on a tab while keeping popup decisions document-only', async () => {
+  const { transport, sent, emit } = chrome();
+  const tab = await client(transport, 'TAB1');
+  const requests = { patterns: [{ urlPattern: '*', requestStage: 'Request' }] };
+  assert.deepEqual((await tab.call('Fetch.enable', requests)).result, { ran: 'Fetch.enable' });
+  assert.deepEqual(sent.at(-1)?.params, requests);
+  emit(
+    'Fetch.requestPaused',
+    {
+      requestId: 'asset',
+      resourceType: 'Image',
+      request: { url: 'https://example.org/image', headers: { Cookie: 'private' } },
+    },
+    'S1',
+  );
+  assert.deepEqual(tab.events('Fetch.requestPaused')[0]?.params, {
+    requestId: 'asset',
+    resourceType: 'Image',
+    request: { url: 'https://example.org/image', headers: {} },
+  });
+  for (const params of [
+    { ...requests, handleAuthRequests: true },
+    { patterns: [{ urlPattern: '*', requestStage: 'Response' }] },
+    { patterns: [{ urlPattern: 'https://example.org/*', requestStage: 'Request' }] },
+  ]) {
+    assert.notEqual((await tab.call('Fetch.enable', params)).error, undefined);
+  }
+  const browser = await client(transport);
+  assert.notEqual((await browser.call('Fetch.enable', requests)).error, undefined);
+});
+
 void test('removes credential-bearing network metadata before delivering debugger events', async () => {
   const { transport, emit } = chrome();
   const agent = await client(transport, 'TAB1');
