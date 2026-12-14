@@ -8,6 +8,7 @@ import { exec, launchBrowserclaw, launchOptions, root, toolbar } from './harness
 
 function checkAboutPanel(userData: string): void {
   const about = JSON.parse(readFileSync(join(userData, 'about.json'), 'utf8')) as Electron.AboutPanelOptionsOptions;
+  assert.equal(about.applicationName, 'browserclaw desktop');
   const version = (dir: string) =>
     (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version: string }).version;
   assert.equal(

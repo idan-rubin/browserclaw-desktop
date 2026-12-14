@@ -75,7 +75,7 @@ if (!app.requestSingleInstanceLock()) {
     const browserclawVersion = readFileSync(join(__dirname, 'browserclaw-version.txt'), 'utf8').trim();
     const versions = `Desktop version ${app.getVersion()}\nBrowserClaw version ${browserclawVersion}`;
     app.setAboutPanelOptions({
-      applicationName: APP_NAME,
+      applicationName: `${APP_NAME} desktop`,
       applicationVersion: process.platform === 'darwin' ? '' : versions,
       version: '',
       ...(process.platform === 'darwin' ? { credits: versions } : {}),
