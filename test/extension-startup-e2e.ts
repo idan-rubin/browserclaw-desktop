@@ -12,8 +12,8 @@ function checkAboutPanel(userData: string): void {
   const version = (dir: string) =>
     (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version: string }).version;
   assert.equal(
-    process.platform === 'darwin' ? about.credits : about.applicationVersion,
-    `Desktop version ${version(root)}\nBrowserClaw version ${version(join(root, 'node_modules', 'browserclaw'))}`,
+    about.applicationVersion,
+    `Version ${version(root)} (BrowserClaw ${version(join(root, 'node_modules', 'browserclaw'))})`,
   );
 }
 

@@ -73,12 +73,10 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(async () => {
     if (!app.isPackaged) app.dock?.setIcon(join(__dirname, '..', '..', 'resources', 'icon.png'));
     const browserclawVersion = readFileSync(join(__dirname, 'browserclaw-version.txt'), 'utf8').trim();
-    const versions = `Desktop version ${app.getVersion()}\nBrowserClaw version ${browserclawVersion}`;
     app.setAboutPanelOptions({
       applicationName: `${APP_NAME} desktop`,
-      applicationVersion: process.platform === 'darwin' ? '' : versions,
+      applicationVersion: `Version ${app.getVersion()} (BrowserClaw ${browserclawVersion})`,
       version: '',
-      ...(process.platform === 'darwin' ? { credits: versions } : {}),
     });
     const userData = app.getPath('userData');
     const browser = new BrowserShell(
