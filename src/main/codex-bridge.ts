@@ -70,7 +70,7 @@ export class CodexBridge {
     });
     try {
       const address = server.address();
-      if (address === null || typeof address === 'string') throw new Error('Could not open the Codex connection.');
+      if (address === null || typeof address === 'string') throw new Error('Could not open the agent connection.');
       writePrivateFile(this.discoveryFile, JSON.stringify({ port: address.port, token }));
       this.server = server;
     } catch (error) {

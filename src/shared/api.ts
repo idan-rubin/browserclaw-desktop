@@ -12,13 +12,15 @@ export interface CodexPagePreview {
 export type AgentBrowserState =
   { running: false } | { running: true; control: 'agent' | 'user'; agentConnected: boolean };
 
+export type SetupFormat = 'json' | 'stdio' | 'claude' | 'codex' | 'grok';
+
 export interface BrowserclawApi {
   getCodexState(): Promise<CodexSharingState>;
   previewCodexPage(url: string): Promise<CodexPagePreview>;
   discardCodexPreview(previewId: string): Promise<void>;
   shareCodexPage(previewId: string): Promise<CodexSharingState>;
   stopCodexSharing(): Promise<CodexSharingState>;
-  copyCodexCommand(): Promise<void>;
+  copyAgentSetup(format: SetupFormat): Promise<void>;
   getAgentBrowserState(): Promise<AgentBrowserState>;
   openAgentBrowser(): Promise<AgentBrowserState>;
   closeAgentBrowser(): Promise<AgentBrowserState>;

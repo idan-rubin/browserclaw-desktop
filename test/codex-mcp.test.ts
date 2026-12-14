@@ -10,7 +10,7 @@ import type { TestContext } from 'node:test';
 import { CodexBridge } from '../src/main/codex-bridge';
 
 const HELPER = resolve('dist/tools/scripts/codex-mcp.cjs');
-const NOT_SHARED = 'Open browserclaw and share the page with Codex, then try again.';
+const NOT_SHARED = 'Open browserclaw and share the page with your agent, then try again.';
 const BROWSER_CLOSED =
   'The agent browser is closed. Ask the person to open browserclaw and choose Open agent browser, then check again.';
 const INITIALIZE = {

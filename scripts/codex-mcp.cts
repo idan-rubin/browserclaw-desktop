@@ -9,7 +9,7 @@ const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05
 const MAX_FRAME_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
-const NOT_SHARED = 'Open browserclaw and share the page with Codex, then try again.';
+const NOT_SHARED = 'Open browserclaw and share the page with your agent, then try again.';
 const BROWSER_CLOSED =
   'The agent browser is closed. Ask the person to open browserclaw and choose Open agent browser, then check again.';
 const USER_HAS_CONTROL =

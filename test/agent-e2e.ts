@@ -444,10 +444,12 @@ async function main(): Promise<void> {
     assert.match(closed.output, /The agent browser is closed\. Ask the person to open browserclaw/);
     told.push(...closed.modelInput);
 
+    assert.equal(await window.locator('#agent-heading').innerText(), 'Let your agent use a browser');
     await window.locator('#open-agent-browser').click();
     await status(window, 'You have control.');
+    assert.equal(await window.locator('#hand-back').innerText(), 'Hand back to agent');
     await window.locator('#hand-back').click();
-    await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
+    await status(window, 'Agent access is enabled. Your agent can find open tabs and connect.');
     if (process.platform !== 'win32') assert.equal(statSync(connectionFile).mode & 0o777, 0o600);
     const { token } = JSON.parse(readFileSync(connectionFile, 'utf8')) as { token: string };
     assert.equal(await agentWindowIsOpen(app), true);
@@ -482,10 +484,10 @@ async function main(): Promise<void> {
     working = runAgent(connectionFile, cwd, codexHome, 'work-until-stopped', base + '/account');
     const blocked = await working.next();
     assert.equal(blocked.url, base + '/sign-in', 'Confirming the order must need a signed-in person.');
-    await status(window, 'Codex is connected and can act in this browser.');
+    await status(window, 'An agent is connected and can act in this browser.');
 
     await window.locator('#take-control').click();
-    await status(window, 'You have control. Codex can reconnect after you hand the browser back.');
+    await status(window, 'You have control. Your agent can reconnect after you hand the browser back.');
     site.publishOrderStatus();
     const stopped = await working.next();
     for (const outcome of [stopped.interrupted, stopped.retried, stopped.reconnected]) {
@@ -594,7 +596,7 @@ async function main(): Promise<void> {
     );
     assert.match(waited.output, /The browser is yours again\./);
     told.push(...waited.modelInput);
-    await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
+    await status(window, 'Agent access is enabled. Your agent can find open tabs and connect.');
 
     assert.equal(
       await browserclaw.evaluate(
@@ -660,7 +662,7 @@ async function main(): Promise<void> {
     await window.locator('#open-agent-browser').click();
     await status(window, 'You have control.');
     await window.locator('#hand-back').click();
-    await status(window, 'Agent access is enabled. Codex can discover open tabs and connect.');
+    await status(window, 'Agent access is enabled. Your agent can find open tabs and connect.');
     assert.equal(await agentWindowIsOpen(app), true);
     await closeBrowserclaw(app);
     app = undefined;

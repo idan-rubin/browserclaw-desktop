@@ -389,6 +389,10 @@ async function main(): Promise<void> {
     site.finishNavigation();
     const agents = await openAgentsPage(app);
     await agents.locator('#sharing-status').filter({ hasText: 'Page sharing is off.' }).waitFor();
+    assert.equal(await agents.locator('#setup-heading').innerText(), 'Connect your agent');
+    assert.equal(await agents.locator('#setup-format').inputValue(), 'json');
+    await agents.locator('#setup-format').selectOption('codex');
+    assert.equal(await agents.locator('#sharing-heading').innerText(), 'Share a page with your agent');
     // Model an upgrade from an installation whose Electron executable is gone.
     const legacy = [join(temp, 'previous-app'), 'codex-mcp.cjs', '--user-data', browserclawData];
     const cli = {
@@ -438,6 +442,7 @@ async function main(): Promise<void> {
     await checkFocus(editor, 'draft kept typing| suffix');
     await bar.locator('#open-agents').click();
     await agents.locator('#preview-text').filter({ hasText: site.reportText }).waitFor();
+    assert.equal(await agents.locator('#preview-heading').innerText(), 'Text your agent can read');
     assert.ok(site.supplementVisits() > 0, 'An approved page can load a child document.');
     assert.equal(await agents.locator('#preview-title').textContent(), 'Quarterly report');
     const unapproved = await callBrowserclawTool({
@@ -449,6 +454,7 @@ async function main(): Promise<void> {
     assert.ok(!unapproved.modelInput.some((input) => input.includes(site.reportText)));
     await agents.locator('#approve-page').click();
     await agents.locator('#stop-sharing').waitFor();
+    assert.match(await agents.locator('#sharing-status').innerText(), /Ask your agent to read it/);
     const { output, modelInput } = await callBrowserclawTool({
       codexHome,
       cwd,

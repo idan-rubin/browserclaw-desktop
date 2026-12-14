@@ -143,12 +143,12 @@ export async function registerWithCodex(
   cwd: string,
   userData: string,
 ): Promise<void> {
-  await page.locator('#copy-codex-command').click();
-  await page
-    .locator('#codex-copy-status')
-    .filter({ hasText: /Copied/ })
-    .waitFor();
-  const command = await readTestClipboard(app);
+  async function copy(format: string): Promise<string> {
+    await page.locator('#setup-format').selectOption(format);
+    await page.locator('#copy-setup').click();
+    await page.locator('#setup-status').filter({ hasText: 'Copied.' }).waitFor();
+    return readTestClipboard(app);
+  }
   const { resources, packaged } = await app.evaluate(({ app }) => ({
     resources: process.resourcesPath,
     packaged: app.isPackaged,
@@ -156,10 +156,14 @@ export async function registerWithCodex(
   const helper = packaged ? join(resources, 'codex-mcp.cjs') : join(root, 'dist', 'tools', 'scripts', 'codex-mcp.cjs');
   const args = ['mcp', 'add', 'browserclaw', '--', 'node', helper, '--user-data', userData];
   const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
-  assert.ok(
-    command === `codex mcp add browserclaw -- node ${quote(helper)} --user-data ${quote(userData)}`,
-    'The copied command must start browserclaw’s bundled helper with Node.js.',
-  );
+  assert.deepEqual(JSON.parse(await copy('json')), {
+    mcpServers: { browserclaw: { command: 'node', args: [helper, '--user-data', userData] } },
+  });
+  const server = `node ${quote(helper)} --user-data ${quote(userData)}`;
+  assert.equal(await copy('stdio'), server);
+  for (const cli of ['claude', 'grok', 'codex']) {
+    assert.equal(await copy(cli), `${cli} mcp add browserclaw -- ${server}`);
+  }
   await exec(codexCli, args, {
     cwd,
     env: { PATH: process.env.PATH, CODEX_HOME: codexHome },

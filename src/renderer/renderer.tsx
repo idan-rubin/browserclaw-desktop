@@ -1,6 +1,12 @@
 import { render } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { AgentBrowserState, BrowserclawApi, CodexPagePreview, CodexSharingState } from '../shared/api';
+import type {
+  AgentBrowserState,
+  BrowserclawApi,
+  CodexPagePreview,
+  CodexSharingState,
+  SetupFormat,
+} from '../shared/api';
 import { AgentActions } from './agent-actions';
 import { Brand } from './brand';
 
@@ -18,16 +24,30 @@ function messageOf(err: unknown): string {
   return raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
 }
 
-function CodexSetup() {
+const setupFormats = {
+  json: 'MCP configuration (JSON)',
+  stdio: 'Local server command (stdio)',
+  claude: 'Claude Code',
+  codex: 'Codex CLI',
+  grok: 'Grok Build CLI',
+} satisfies Record<SetupFormat, string>;
+
+function AgentSetup() {
+  const [format, setFormat] = useState<SetupFormat>('json');
   const [copying, setCopying] = useState(false);
   const [status, setStatus] = useState('');
+  const cli = format !== 'json' && format !== 'stdio';
 
   async function copy(): Promise<void> {
     setCopying(true);
     setStatus('');
     try {
-      await api.copyCodexCommand();
-      setStatus('Copied. Paste into Terminal to register browserclaw with Codex.');
+      await api.copyAgentSetup(format);
+      setStatus(
+        cli
+          ? 'Copied. Run the command in Terminal, then start a new session.'
+          : 'Copied. Restart your agent after saving its settings.',
+      );
     } catch (err) {
       setStatus(messageOf(err));
     } finally {
@@ -37,18 +57,51 @@ function CodexSetup() {
 
   return (
     <section class="card" aria-labelledby="setup-heading">
-      <h2 id="setup-heading">Connect Codex</h2>
-      <p class="hint">
-        Install Node.js 22 or later. If you previously registered this app under another name, find it with{' '}
-        <code>codex mcp list</code> and run <code>codex mcp remove OLD_NAME</code> with that name. Then copy and run the
-        setup command in Terminal and start a new Codex session.
-      </p>
-      <div class="actions">
-        <button id="copy-codex-command" type="button" disabled={copying} onClick={() => void copy()}>
-          Copy setup command
+      <h2 id="setup-heading">Connect your agent</h2>
+      <p class="hint">Use any model in an agent that can start a local MCP server with Node.js 22 or later.</p>
+      <div class="actions setup">
+        <select
+          id="setup-format"
+          aria-label="Setup format"
+          aria-describedby="setup-help"
+          value={format}
+          disabled={copying}
+          onChange={(event) => {
+            setFormat(event.currentTarget.value as SetupFormat);
+            setStatus('');
+          }}
+        >
+          {Object.entries(setupFormats).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <button id="copy-setup" type="button" disabled={copying} onClick={() => void copy()}>
+          {format === 'json' ? 'Copy configuration' : 'Copy command'}
         </button>
       </div>
-      <p id="codex-copy-status" role="status" class="hint">
+      <p id="setup-help" class="hint">
+        {format === 'json' && (
+          <>
+            Add the browserclaw entry to <code>mcpServers</code> in your agent’s settings. Keep any existing servers.
+          </>
+        )}
+        {format === 'stdio' && (
+          <>Add a local server named browserclaw in your agent’s settings and paste the command there.</>
+        )}
+        {cli && (
+          <>Run the command in Terminal from your project folder, then start a new {setupFormats[format]} session.</>
+        )}
+        {format === 'codex' && (
+          <>
+            {' '}
+            If you registered an older name, find it with <code>codex mcp list</code> and remove it with{' '}
+            <code>codex mcp remove OLD_NAME</code>.
+          </>
+        )}
+      </p>
+      <p id="setup-status" role="status" class="hint">
         {status}
       </p>
     </section>
@@ -58,7 +111,7 @@ function CodexSetup() {
 type Page =
   { sharing: false; url: string; preview?: CodexPagePreview } | { sharing: true; url: string; preview?: never };
 
-function CodexSharing() {
+function PageSharing() {
   const [{ sharing, url, preview }, setPage] = useState<Page>({ sharing: false, url: suggested });
   const [status, setStatus] = useState('Checking sharing status…');
   const [error, setError] = useState('');
@@ -72,7 +125,9 @@ function CodexSharing() {
       return current.sharing ? { sharing: false, url: suggested } : current;
     });
     setStatus(
-      state.sharing ? 'Sharing the copy you approved. Ask Codex to read it with browserclaw.' : 'Page sharing is off.',
+      state.sharing
+        ? 'Sharing the copy you approved. Ask your agent to read it with browserclaw.'
+        : 'Page sharing is off.',
     );
   }
 
@@ -149,10 +204,10 @@ function CodexSharing() {
         if (!sharing && preview === undefined) void changeSharing('preview');
       }}
     >
-      <h2 id="sharing-heading">Share a page with Codex</h2>
+      <h2 id="sharing-heading">Share a page with your agent</h2>
       <p class="hint" id="sharing-help">
         Preview opens the site with your sign-in. The site can make requests and save data as it loads. Review the full
-        title and text before sharing the copy with Codex.
+        title and text before sharing. Any agent configured with browserclaw can read the approved copy.
       </p>
       <label for="shared-url">Page URL</label>
       <input
@@ -183,7 +238,7 @@ function CodexSharing() {
         </button>
       </div>
       <section id="page-preview" aria-labelledby="preview-heading" hidden={preview === undefined}>
-        <h3 id="preview-heading">Text Codex will receive</h3>
+        <h3 id="preview-heading">Text your agent can read</h3>
         <p id="preview-title">{preview?.title}</p>
         <pre id="preview-text">{preview?.text}</pre>
         <button id="approve-page" type="button" disabled={pending} onClick={() => void changeSharing('approve')}>
@@ -212,10 +267,10 @@ function CodexSharing() {
 
 function describe(state: AgentBrowserState): string {
   if (!state.running) return 'The agent browser is closed.';
-  if (state.control === 'user') return 'You have control. Codex can reconnect after you hand the browser back.';
+  if (state.control === 'user') return 'You have control. Your agent can reconnect after you hand the browser back.';
   return state.agentConnected
-    ? 'Codex is connected and can act in this browser.'
-    : 'Agent access is enabled. Codex can discover open tabs and connect.';
+    ? 'An agent is connected and can act in this browser.'
+    : 'Agent access is enabled. Your agent can find open tabs and connect.';
 }
 
 const agentProgress = {
@@ -270,12 +325,12 @@ function AgentBrowser() {
 
   return (
     <section class="card" aria-labelledby="agent-heading">
-      <h2 id="agent-heading">Let Codex act in a browser</h2>
+      <h2 id="agent-heading">Let your agent use a browser</h2>
       <p class="hint">
-        Use Node.js 22 or later with npm and run <code>npm install browserclaw</code> in your Codex project. The app
-        opens a window for Codex. You start in a private sign-in tab. Enter the site’s address yourself. Hand back opens
-        a fresh copy of the selected page for Codex and replaces its old agent cookies. Removing a shared domain cookie
-        can sign the agent out on related sites. Take control disconnects Codex and opens a new blank sign-in tab.
+        With Node.js 22 or later, run <code>npm install browserclaw</code> in your project. Open the agent browser and
+        enter the site’s address yourself in the private sign-in tab. Hand back opens a fresh copy of the selected page
+        for your agent and replaces its old cookies. Removing a shared domain cookie can sign the agent out on related
+        sites. Take control disconnects the agent and opens a new blank sign-in tab.
       </p>
       <div class="actions">
         <button
@@ -319,8 +374,8 @@ render(
       <Brand />
     </header>
     <main class="layout">
-      <CodexSetup />
-      <CodexSharing />
+      <AgentSetup />
+      <PageSharing />
       <AgentBrowser />
     </main>
   </>,
