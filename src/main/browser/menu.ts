@@ -394,6 +394,7 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
     {
       role: 'help',
       submenu: [
+        ...(mac ? [] : [{ role: 'about' as const, label: `About ${APP_NAME}` }]),
         {
           label: `${APP_NAME} desktop on GitHub`,
           click: () => {

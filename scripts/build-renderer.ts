@@ -7,6 +7,11 @@ const root = resolve(__dirname, '..');
 const from = join(root, 'src', 'renderer');
 const to = join(root, 'dist', 'web', 'renderer');
 
+const browserclaw = JSON.parse(readFileSync(join(root, 'node_modules', 'browserclaw', 'package.json'), 'utf8')) as {
+  version: string;
+};
+writeFileSync(join(root, 'dist', 'main', 'browserclaw-version.txt'), browserclaw.version);
+
 buildSync({
   entryPoints: ['renderer.tsx', 'browser/browser.tsx', 'newtab/newtab.tsx', 'error/error.tsx'].map((file) =>
     join(from, file),
