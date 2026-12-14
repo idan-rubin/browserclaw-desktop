@@ -13,7 +13,7 @@ function checkAboutPanel(userData: string): void {
     (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version: string }).version;
   assert.equal(
     about.applicationVersion,
-    `Version ${version(root)} (BrowserClaw ${version(join(root, 'node_modules', 'browserclaw'))})`,
+    `Version ${version(root)} (browserclaw ${version(join(root, 'node_modules', 'browserclaw'))})`,
   );
 }
 

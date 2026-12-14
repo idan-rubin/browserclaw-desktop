@@ -75,7 +75,7 @@ if (!app.requestSingleInstanceLock()) {
     const browserclawVersion = readFileSync(join(__dirname, 'browserclaw-version.txt'), 'utf8').trim();
     app.setAboutPanelOptions({
       applicationName: `${APP_NAME} desktop`,
-      applicationVersion: `Version ${app.getVersion()} (BrowserClaw ${browserclawVersion})`,
+      applicationVersion: `Version ${app.getVersion()} (${APP_NAME} ${browserclawVersion})`,
       version: '',
     });
     const userData = app.getPath('userData');
