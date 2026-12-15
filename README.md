@@ -1,4 +1,4 @@
-<h1><picture><source media="(max-width: 520px)" srcset="./docs/header-narrow.svg" /><source media="(prefers-color-scheme: dark)" srcset="./docs/header-dark.svg" /><img src="./docs/header.svg" align="absmiddle" alt="browserclaw desktop" /></picture></h1>
+<h1><picture><source media="(max-width: 520px)" srcset="./docs/header-logo-narrow.svg" /><img src="./docs/header-logo.svg" align="absmiddle" alt="" /></picture> browserclaw desktop</h1>
 
 [![CI](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
