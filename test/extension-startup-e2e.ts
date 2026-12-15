@@ -3,18 +3,40 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ElectronApplication } from 'playwright-core';
+import type { ElectronApplication, Page } from 'playwright-core';
+import { eventually } from './eventually';
 import { exec, launchBrowserclaw, launchOptions, root, toolbar } from './harness';
 
-function checkAboutPanel(userData: string): void {
-  const about = JSON.parse(readFileSync(join(userData, 'about.json'), 'utf8')) as Electron.AboutPanelOptionsOptions;
-  assert.equal(about.applicationName, 'browserclaw desktop');
+async function checkAbout(app: ElectronApplication): Promise<void> {
+  const aboutWindow = (): Page | undefined => app.windows().find((page) => page.url().includes('/renderer/about/'));
+  await app.evaluate(({ Menu }) => {
+    const item = Menu.getApplicationMenu()
+      ?.items.flatMap((menu) => menu.submenu?.items ?? [])
+      .find((entry) => entry.label === 'About browserclaw desktop');
+    if (item === undefined) throw new Error('Missing the About menu item.');
+    (item.click as () => void)();
+  });
+  await eventually(() => aboutWindow() !== undefined, 'the About window opens');
+  const about = aboutWindow();
+  assert.ok(about);
   const version = (dir: string) =>
     (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version: string }).version;
   assert.equal(
-    about.applicationVersion,
+    await about.locator('#version').textContent(),
     `Version ${version(root)} (browserclaw ${version(join(root, 'node_modules', 'browserclaw'))})`,
   );
+  const copyright = /^copyright: (.+)$/m.exec(readFileSync(join(root, 'electron-builder.yml'), 'utf8'))?.[1];
+  assert.equal(await about.locator('#copyright').textContent(), copyright);
+  await eventually(
+    () => about.locator('.logo img').evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0),
+    'the About window shows the logo',
+  );
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()
+      .find((window) => window.webContents.getURL().includes('/renderer/about/'))
+      ?.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+  });
+  await eventually(() => aboutWindow() === undefined, 'Escape closes the About window');
 }
 
 interface Shown {
@@ -42,7 +64,7 @@ export async function checkDamagedExtensionStartup(): Promise<void> {
 
     app = await launchBrowserclaw(userData, { BROWSERCLAW_TEST_PROMPT_ANSWER: 'Open Anyway' });
     await toolbar(app);
-    checkAboutPanel(userData);
+    await checkAbout(app);
     const asked = prompt();
     assert.equal(asked.message, 'An installed extension could not start.');
     assert.deepEqual(asked.blocked, Array(2).fill('browserclaw desktop is still loading your extensions.'));

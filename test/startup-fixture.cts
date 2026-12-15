@@ -8,11 +8,6 @@ import type { ExtensionHost, Extensions } from '../src/main/browser/extensions';
 const fromApp = () => createRequire(join(app.getAppPath(), 'package.json'));
 const answer = process.env.BROWSERCLAW_TEST_PROMPT_ANSWER;
 if (answer !== undefined) {
-  const setAbout = app.setAboutPanelOptions.bind(app);
-  app.setAboutPanelOptions = (options) => {
-    writeFileSync(join(app.getPath('userData'), 'about.json'), JSON.stringify(options));
-    setAbout(options);
-  };
   let host: ExtensionHost;
   app.once('ready', () => {
     const implementation = fromApp()('./dist/main/browser/extensions.js') as { Extensions: typeof Extensions };
