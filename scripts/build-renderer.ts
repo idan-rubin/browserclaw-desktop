@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { buildSync } from 'esbuild';
+import { APP_NAME } from '../src/shared/brand';
 
 const root = resolve(__dirname, '..');
 const from = join(root, 'src', 'renderer');
@@ -25,21 +26,82 @@ buildSync({
 });
 
 for (const file of [
-  'index.html',
   'styles.css',
-  'browser/index.html',
   'browser/browser.css',
-  'newtab/index.html',
   'newtab/newtab.css',
-  'error/index.html',
   'error/error.css',
-  'about/index.html',
   'about/about.css',
   'logo.png',
   'logo-dark.png',
 ]) {
   mkdirSync(dirname(join(to, file)), { recursive: true });
   copyFileSync(join(from, file), join(to, file));
+}
+
+interface Page {
+  file: string;
+  title: string;
+  style: string;
+  script: string;
+  alsoAllows: string;
+}
+
+const pages: Page[] = [
+  {
+    file: 'index.html',
+    title: APP_NAME,
+    style: 'styles.css',
+    script: 'renderer.js',
+    alsoAllows: "; img-src 'self' data:",
+  },
+  {
+    file: 'browser/index.html',
+    title: APP_NAME,
+    style: 'browser.css',
+    script: 'browser.js',
+    alsoAllows: "; img-src 'self' data: crx:",
+  },
+  {
+    file: 'newtab/index.html',
+    title: 'New Tab',
+    style: 'newtab.css',
+    script: 'newtab.js',
+    alsoAllows: "; connect-src 'self'; img-src 'self' data:",
+  },
+  {
+    file: 'error/index.html',
+    title: 'This page isn’t available',
+    style: 'error.css',
+    script: 'error.js',
+    alsoAllows: '',
+  },
+  {
+    file: 'about/index.html',
+    title: `About ${APP_NAME}`,
+    style: 'about.css',
+    script: 'about.js',
+    alsoAllows: "; img-src 'self'",
+  },
+];
+
+for (const { file, title, style, script, alsoAllows } of pages) {
+  writeFileSync(
+    join(to, file),
+    `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'${alsoAllows}" />
+    <meta name="color-scheme" content="light dark" />
+    <title>${title}</title>
+    <link rel="stylesheet" href="${style}" />
+  </head>
+  <body>
+    <script type="module" src="${script}"></script>
+  </body>
+</html>
+`,
+  );
 }
 
 const preact = dirname(require.resolve('preact/package.json'));
