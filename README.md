@@ -7,7 +7,7 @@ Browse in one window while your coding agent works in another. You can take cont
 
 [Download for Mac](https://github.com/idan-rubin/browserclaw-desktop/releases/latest) · [Set up your agent](#the-agents-page) · [Share a page](#share-a-signed-in-page-with-your-agent) · [Open the agent window](#let-your-agent-use-a-browser) · [Run from source](#run-from-source)
 
-<img src="./docs/screenshots/browserclaw.png" width="760" alt="A browserclaw desktop window with three tabs, the address bar and a bookmarked Wikipedia article" />
+<img src="./docs/screenshots/browserclaw-agents.png" width="760" alt="The Agents page with MCP configuration (JSON) selected, a Page URL field for previews and an Open agent browser button" />
 
 ## Try it
 
@@ -19,11 +19,15 @@ This guide shows the agent setup options in **0.0.6** on `main`. Choose **browse
 
 Each successful [CI run](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml) on `main` includes an ad-hoc signed build for development testing.
 
+## Personal browsing
+
+Open websites and local files from the address bar. Drag tabs to reorder them, use the star to bookmark a page, or press **⌘F** to find text. To search the web, open a search site first.
+
+<img src="./docs/screenshots/browserclaw.png" width="760" alt="A browserclaw desktop window with three tabs, the address bar and a bookmarked Wikipedia article" />
+
 ## The Agents page
 
 Click the sparkle button at the right end of the toolbar or choose **Agents…** (⌘,) in the app menu. The address bar shows `browserclaw://agents`. Connect your agent once, then choose whether to share a copy of a page or let the agent work in a separate browser window.
-
-<img src="./docs/screenshots/browserclaw-agents.png" width="760" alt="The Agents page with MCP configuration (JSON) selected, a Page URL field for previews and an Open agent browser button" />
 
 ### Connect your agent
 
@@ -81,7 +85,7 @@ Sites can include misleading instructions in page text. The app tells your agent
 
 ## Status
 
-- **Personal browsing.** Open websites and local files from the address bar. Drag tabs to reorder them. Use bookmarks, history, find in page, zoom and full screen. To search the web, open a search site first. Documents and media you click go straight to Downloads. The app asks before saving other files.
+- **Downloads.** Documents and media you click go straight to Downloads. The app asks before saving other files.
 - **Pick up where you left off.** After a restart, browserclaw desktop restores saved web and local-file tabs in your personal windows. A tab loads again when you switch to it. Finish any work in the agent window before restarting. Restarting closes that window, disconnects the agent and stops page sharing.
 - **Extensions.** Choose **Extensions → Chrome Web Store** to install an extension. browserclaw desktop downloads the extension, tells you which sites and browser features it asks for, and adds it only if you agree. Its button goes in the toolbar, and the **Extensions** menu lists it, where you can open its options or remove it. Updates install on their own unless they ask for more than the version you have. Those wait under **Update…** in that menu, where browserclaw desktop tells you what the new version adds.
 - **Site permissions.** When a site wants your camera, microphone, location, to send notifications or to lock your pointer, browserclaw desktop remembers your choice for that site. When an embedded site requests access, the prompt names both sites and remembers your choice for that pair. A tab you are not looking at waits to ask until you select it. When a site asks for a client certificate, browserclaw desktop asks which one to send, or none. To reset a choice, open **Site Permissions**, choose **Personal Profile** or **Agent Profile**, select the site and click **Reset Permissions**. Close tabs already using a device or your location to end active access.
