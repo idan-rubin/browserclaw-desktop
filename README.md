@@ -7,7 +7,7 @@ Browse in one window while your coding agent works in another. You can take cont
 
 [Download for Mac](https://github.com/idan-rubin/browserclaw-desktop/releases/latest) · [Tabs](#working-with-tabs) · [Set up your agent](#the-agents-page) · [Share a page](#share-a-signed-in-page-with-your-agent) · [Open the agent window](#let-your-agent-use-a-browser) · [Run from source](#run-from-source)
 
-<img src="./docs/screenshots/browserclaw.png" width="760" alt="A personal browserclaw desktop window with three tabs, an extension button and a Wikipedia article" />
+<img src="./docs/screenshots/browserclaw-agents.png" width="760" alt="The Agents page with MCP configuration (JSON) selected, a Page URL field for previews and an Open agent browser button" />
 
 ## Try it
 
@@ -23,7 +23,9 @@ Each successful [CI run](https://github.com/idan-rubin/browserclaw-desktop/actio
 
 In a personal window, open a new tab with **⌘T**. Enter a website address or choose a bookmark. Use **⌘L** to focus the address bar, which also accepts local file paths. To search the web, open a search site first.
 
-Drag tabs to reorder them. In either window, right-click a tab to work with it. You can mute or reload a background tab without leaving the page you’re reading.
+Drag tabs to reorder them. Right-click a tab in either window to open its menu. You can mute or reload a background tab without leaving the page you’re reading.
+
+<img src="./docs/screenshots/browserclaw-tab-menu.png" width="760" alt="The tab menu open on the first of two tabs while the second tab stays selected" />
 
 | To do this                           | Choose                                                             |
 | ------------------------------------ | ------------------------------------------------------------------ |
@@ -37,9 +39,7 @@ Drag tabs to reorder them. In either window, right-click a tab to work with it. 
 
 ## The Agents page
 
-Click the sparkle button at the right end of the toolbar or choose **Agents…** (⌘,) in the app menu. Connect your agent once, then choose whether to share a copy of a page or let the agent work in a separate browser window.
-
-<img src="./docs/screenshots/browserclaw-agents.png" width="760" alt="The Agents page with MCP configuration (JSON) selected, a Page URL field for previews and an Open agent browser button" />
+Click the sparkle button at the right end of the toolbar or choose **Agents…** (⌘,) in the app menu. The address bar shows `browserclaw://agents`. Connect your agent once, then choose whether to share a copy of a page or let the agent work in a separate browser window.
 
 ### Connect your agent
 
