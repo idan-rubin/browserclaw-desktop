@@ -1,4 +1,4 @@
-<img src="./resources/icon.png" width="120" alt="The browserclaw desktop icon" />
+<img src="./docs/logo.png" width="120" alt="The browserclaw desktop logo" />
 
 # browserclaw desktop
 
