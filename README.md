@@ -1,6 +1,4 @@
-<img src="./docs/logo.png" width="120" alt="The browserclaw desktop logo" />
-
-# browserclaw desktop
+<h1><img src="./docs/logo.png" width="72" align="absmiddle" alt="" /> browserclaw desktop</h1>
 
 [![CI](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
