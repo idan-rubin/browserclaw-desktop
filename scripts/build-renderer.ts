@@ -13,8 +13,8 @@ const browserclaw = JSON.parse(readFileSync(join(root, 'node_modules', 'browserc
 writeFileSync(join(root, 'dist', 'main', 'browserclaw-version.txt'), browserclaw.version);
 
 buildSync({
-  entryPoints: ['renderer.tsx', 'browser/browser.tsx', 'newtab/newtab.tsx', 'error/error.tsx'].map((file) =>
-    join(from, file),
+  entryPoints: ['renderer.tsx', 'browser/browser.tsx', 'newtab/newtab.tsx', 'error/error.tsx', 'about/about.tsx'].map(
+    (file) => join(from, file),
   ),
   tsconfig: join(root, 'tsconfig.renderer.json'),
   outdir: to,
@@ -33,6 +33,10 @@ for (const file of [
   'newtab/newtab.css',
   'error/index.html',
   'error/error.css',
+  'about/index.html',
+  'about/about.css',
+  'logo.png',
+  'logo-dark.png',
 ]) {
   mkdirSync(dirname(join(to, file)), { recursive: true });
   copyFileSync(join(from, file), join(to, file));

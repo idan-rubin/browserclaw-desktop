@@ -2,6 +2,7 @@ import { app, shell as desktop } from 'electron';
 import type { MenuItemConstructorOptions } from 'electron';
 import { APP_NAME } from '../../shared/brand';
 import type { Visit } from '../library';
+import { showAbout } from './about';
 import { WEB_STORE } from './web-store';
 import type { Installed } from './extensions';
 import type { BrowserShell } from './shell';
@@ -99,7 +100,7 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
           {
             label: APP_NAME,
             submenu: [
-              { role: 'about' as const, label: `About ${APP_NAME}` },
+              { label: `About ${APP_NAME}`, click: showAbout },
               ...defaultBrowser,
               { type: 'separator' as const },
               ...agents,
@@ -394,7 +395,7 @@ export function menuTemplate(shell: BrowserShell): MenuItemConstructorOptions[] 
     {
       role: 'help',
       submenu: [
-        ...(mac ? [] : [{ role: 'about' as const, label: `About ${APP_NAME}` }]),
+        ...(mac ? [] : [{ label: `About ${APP_NAME}`, click: showAbout }]),
         {
           label: `${APP_NAME} on GitHub`,
           click: () => {

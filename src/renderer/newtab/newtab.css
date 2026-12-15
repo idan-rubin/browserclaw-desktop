@@ -44,13 +44,22 @@ main {
 }
 
 .brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
   margin: 0;
   font-size: 40px;
   font-weight: 750;
   letter-spacing: -0.03em;
 }
 
-.brand span {
+.brand img {
+  display: block;
+  height: 52px;
+  transform: translateY(9.65%);
+}
+
+.name span {
   color: var(--accent-ink);
 }
 

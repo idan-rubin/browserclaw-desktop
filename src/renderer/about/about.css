@@ -1,0 +1,66 @@
+:root {
+  --background: #ececec;
+  --text: oklch(0.25 0.055 265);
+  --muted: oklch(0.48 0.02 265);
+  --accent-ink: oklch(0.52 0.17 40);
+  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #2b2d32;
+    --text: oklch(0.94 0.008 85);
+    --muted: oklch(0.7 0.02 265);
+    --accent-ink: oklch(0.78 0.15 55);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--text);
+  font: 13px/1.4 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 36px 20px 24px;
+  text-align: center;
+}
+
+.logo img {
+  display: block;
+  height: 96px;
+}
+
+h1 {
+  margin: 12px 0 6px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.name span {
+  color: var(--accent-ink);
+}
+
+p {
+  margin: 4px 0;
+  font-size: 11px;
+  color: var(--muted);
+  -webkit-app-region: no-drag;
+  user-select: text;
+}
+
+#copyright {
+  margin-top: 18px;
+}

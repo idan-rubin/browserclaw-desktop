@@ -73,12 +73,6 @@ if (!app.requestSingleInstanceLock()) {
 
   void app.whenReady().then(async () => {
     if (!app.isPackaged) app.dock?.setIcon(join(__dirname, '..', '..', 'resources', 'icon.png'));
-    const browserclawVersion = readFileSync(join(__dirname, 'browserclaw-version.txt'), 'utf8').trim();
-    app.setAboutPanelOptions({
-      applicationName: APP_NAME,
-      applicationVersion: `Version ${app.getVersion()} (browserclaw ${browserclawVersion})`,
-      version: '',
-    });
     const userData = app.getPath('userData');
     const browser = new BrowserShell(
       new Library(join(userData, 'library.json')),
