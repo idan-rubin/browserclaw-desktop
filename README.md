@@ -1,3 +1,5 @@
+<img src="./resources/icon.png" width="120" alt="The browserclaw desktop icon" />
+
 # browserclaw desktop
 
 [![CI](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml)
