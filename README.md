@@ -25,8 +25,6 @@ Click the sparkle button at the right end of the toolbar or choose **Agents…**
 
 <img src="./docs/screenshots/browserclaw-agents.png" width="760" alt="The Agents page with MCP configuration (JSON) selected, a Page URL field for previews and an Open agent browser button" />
 
-> **Seeing Connect Codex instead?** You have 0.0.5, where the Agents page is set up for Codex only. Follow the [0.0.5 guide](https://github.com/idan-rubin/browserclaw-desktop/tree/v0.0.5#the-agents-page).
-
 ### Connect your agent
 
 You need Node.js 22 or later and an agent that can start a local Model Context Protocol (MCP) server over stdio. The app needs no API key, because your agent uses its own model.
