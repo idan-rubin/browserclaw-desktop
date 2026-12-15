@@ -1,13 +1,29 @@
-<h1><img src="./docs/logo.png" width="72" align="absmiddle" alt="" /> browserclaw desktop</h1>
+<p align="center">
+  <img src="./docs/logo.png" width="96" alt="" />
+</p>
 
-[![CI](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+<h1 align="center">browserclaw desktop</h1>
 
-A web browser with a second window for your coding agent. Take that window over at any moment, or give your agent a read-only copy of a page you’re signed in to. It works with the coding agent you already use.
+<p align="center">
+  <a href="https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml"><img src="https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+</p>
 
-[Download for Mac](https://github.com/idan-rubin/browserclaw-desktop/releases/latest) · [Set up your agent](#connect-your-agent) · [Share a page](#share-a-signed-in-page-with-your-agent) · [Open the agent window](#let-your-agent-use-a-browser) · [Run from source](#run-from-source)
+<p align="center">
+  A web browser with a second window for your coding agent. Take that window over at any moment, or give your agent a read-only copy of a page you’re signed in to. It works with the coding agent you already use.
+</p>
 
-<img src="./docs/screenshots/browserclaw-agent-window.png" width="760" alt="The framed Agent window with Agent connected and Take control beside the address bar" />
+<p align="center">
+  <a href="https://github.com/idan-rubin/browserclaw-desktop/releases/latest">Download&nbsp;for&nbsp;Mac</a>&nbsp;·
+  <a href="#connect-your-agent">Set&nbsp;up&nbsp;your&nbsp;agent</a>&nbsp;·
+  <a href="#share-a-signed-in-page-with-your-agent">Share&nbsp;a&nbsp;page</a>&nbsp;·
+  <a href="#let-your-agent-use-a-browser">Open&nbsp;the&nbsp;agent&nbsp;window</a>&nbsp;·
+  <a href="#run-from-source">Run&nbsp;from&nbsp;source</a>
+</p>
+
+<p align="center">
+  <img src="./docs/screenshots/browserclaw-agent-window.png" width="760" alt="The framed Agent window with Agent connected and Take control beside the address bar" />
+</p>
 
 ## Try it
 
@@ -31,11 +47,9 @@ You need Node.js 22 or later and an agent that can start a local Model Context P
 
 Under **Connect your agent**, choose the setup format your agent accepts.
 
-| Setup format                                                                                                                                    | What to do                                                                                                                                                            |
-| ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **MCP configuration (JSON)**                                                                                                                    | Click **Copy configuration**. Merge the `browserclaw` entry into `mcpServers` in your agent’s settings. Keep any existing servers.                                    |
-| **Local server command (stdio)**                                                                                                                | Click **Copy command**. Add a local server named `browserclaw` and paste the command. For separate command and argument fields, use the values from the JSON instead. |
-| **[Claude Code](https://code.claude.com/docs/en/mcp)**, **Codex CLI** or **[Grok Build CLI](https://docs.grok.com/build/features/mcp-servers)** | Select your CLI, click **Copy command** and run it in Terminal from your project folder.                                                                              |
+- **MCP configuration (JSON).** Click **Copy configuration**. Merge the `browserclaw` entry into `mcpServers` in your agent’s settings. Keep any existing servers.
+- **Local server command (stdio).** Click **Copy command**. Add a local server named `browserclaw` and paste the command. For separate command and argument fields, use the values from the JSON instead.
+- **[Claude Code](https://code.claude.com/docs/en/mcp), Codex CLI or [Grok Build CLI](https://docs.grok.com/build/features/mcp-servers).** Select your CLI, click **Copy command** and run it in Terminal from your project folder.
 
 Restart your agent after saving its settings, or start a new CLI session after running the command.
 
