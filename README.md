@@ -3,25 +3,19 @@
 [![CI](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-Browse in one window while your coding agent works in another. You can take control at any time, or share a copy of a signed-in page’s title and text for your agent to read.
+A web browser with a second window for your coding agent. Take that window over at any moment, or give your agent a read-only copy of a page you’re signed in to.
 
-[Download for Mac](https://github.com/idan-rubin/browserclaw-desktop/releases/latest) · [Set up your agent](#the-agents-page) · [Share a page](#share-a-signed-in-page-with-your-agent) · [Open the agent window](#let-your-agent-use-a-browser) · [Run from source](#run-from-source)
+[Download for Mac](https://github.com/idan-rubin/browserclaw-desktop/releases/latest) · [Set up your agent](#connect-your-agent) · [Share a page](#share-a-signed-in-page-with-your-agent) · [Open the agent window](#let-your-agent-use-a-browser) · [Run from source](#run-from-source)
 
-<img src="./docs/screenshots/browserclaw-agents.png" width="760" alt="The Agents page with MCP configuration (JSON) selected, a Page URL field for previews and an Open agent browser button" />
+<img src="./docs/screenshots/browserclaw-agent-window.png" width="760" alt="The framed Agent window with Agent connected and Take control beside the address bar" />
 
 ## Try it
 
 On an Apple Silicon Mac running macOS 13 or later, open the [latest DMG](https://github.com/idan-rubin/browserclaw-desktop/releases/latest) and drag the app to Applications. The release is signed and notarized. You can browse without setting up an agent.
 
-This guide shows the agent setup options in **0.0.6** on `main`. Choose **browserclaw desktop → About browserclaw desktop** to check your app version. The number in parentheses is the browserclaw library version.
-
-<img src="./docs/screenshots/browserclaw-about.png" width="284" alt="About browserclaw desktop showing app version 0.0.6 and browserclaw library version 0.22.1" />
-
-Each successful [CI run](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml) on `main` includes an ad-hoc signed build for development testing.
-
 ## Personal browsing
 
-Open websites and local files from the address bar. Drag tabs to reorder them, use the star to bookmark a page, or press **⌘F** to find text. To search the web, open a search site first.
+Open websites and local files from the address bar. Drag tabs to reorder them, use the star to bookmark a page, or press **⌘F** to find text. The address bar doesn’t search yet, so open a search site first.
 
 <img src="./docs/screenshots/browserclaw.png" width="760" alt="A browserclaw desktop window with three tabs, the address bar and a bookmarked Wikipedia article" />
 
@@ -29,13 +23,15 @@ Open websites and local files from the address bar. Drag tabs to reorder them, u
 
 Click the sparkle button at the right end of the toolbar or choose **Agents…** (⌘,) in the app menu. The address bar shows `browserclaw://agents`. Connect your agent once, then choose whether to share a copy of a page or let the agent work in a separate browser window.
 
+<img src="./docs/screenshots/browserclaw-agents.png" width="760" alt="The Agents page with MCP configuration (JSON) selected, a Page URL field for previews and an Open agent browser button" />
+
+> **Seeing Connect Codex instead?** You have 0.0.5, where the Agents page is set up for Codex only. Follow the [0.0.5 guide](https://github.com/idan-rubin/browserclaw-desktop/tree/v0.0.5#the-agents-page).
+
 ### Connect your agent
 
-Install Node.js 22 or later. Your agent needs to be able to start a local Model Context Protocol (MCP) server over stdio. Choose your model in the agent. The desktop app needs no API key.
+You need Node.js 22 or later and an agent that can start a local Model Context Protocol (MCP) server over stdio. The app needs no API key, because your agent uses its own model.
 
 Under **Connect your agent**, choose the setup format your agent accepts.
-
-> **Seeing Connect Codex instead?** In [0.0.5](https://github.com/idan-rubin/browserclaw-desktop/tree/v0.0.5#the-agents-page), click **Copy setup command**, run it in Terminal and start a new Codex session.
 
 | Setup format                                                                                                                                    | What to do                                                                                                                                                            |
 | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -47,35 +43,33 @@ Restart your agent after saving its settings, or start a new CLI session after r
 
 ## Share a signed-in page with your agent
 
-Use this when your agent only needs to read something, such as an invoice total. **Any local agent configured with the desktop helper can read the approved copy while sharing is on.**
+Use this when your agent only needs to read something, such as an invoice total. **Every agent you have connected can read the approved copy while sharing is on.**
 
 1. Sign in on the site in a personal tab. With that tab selected, open **Agents…**.
 2. Under **Share a page with your agent**, check the address in **Page URL**. Use the final HTTPS address after redirects, including the query and fragment.
-3. Click **Preview page**. Review the full title and text under **Text your agent can read**. Choose **Share this copy** to approve it or **Discard preview** to cancel.
+3. Click **Preview page**. This loads the page, so the site can make requests and change account data before you approve anything. Review the full title and text under **Text your agent can read**, then choose **Share this copy** to approve it or **Discard preview** to cancel.
 4. Ask your agent, “Read my shared invoice with browserclaw desktop and tell me the total.”
 5. Choose **Stop sharing** or quit the app to end access. To share changes, stop sharing and preview the page again.
 
-**What the preview loads.** The app opens the URL in a temporary session using a copy of your personal profile’s unpartitioned cookies for that URL. Unsaved edits in your open tab won’t appear. Sites that rely on browser storage or personal client certificates may ask you to sign in again.
+**What the preview loads.** The app opens the URL in a temporary session using a copy of your personal profile’s cookies for that URL. Unsaved edits in your open tab won’t appear. Sites that rely on browser storage or personal client certificates may ask you to sign in again.
 
-The site can make requests and change account data as soon as you preview it. The app blocks pop-ups, dialogs, downloads and device permissions in the preview and clears its browsing data when it closes. Your agent receives the same approved text on each read and may retain text it has already received.
+The app blocks pop-ups, dialogs, downloads and device permissions in the preview and clears its browsing data when it closes. Your agent receives the same approved text on each read and may retain text it has already received.
 
 ## Let your agent use a browser
 
 Use the agent window when your agent needs to click, type or navigate. Look for the **Agent window** badge and the control beside the address bar.
 
-<img src="./docs/screenshots/browserclaw-agent-window.png" width="760" alt="The framed Agent window with Agent connected and Take control beside the address bar" />
-
-1. [Connect your agent](#connect-your-agent). In the project where you run it, install the library with `npm install browserclaw`. The agent needs to run Node.js scripts and connect to the app on `127.0.0.1`.
-2. On the Agents page, choose **Open agent browser**, or use **File → Open Agent Window** (⇧⌘N). The toolbar says **You have control**. Enter the site’s address yourself in the blank private tab and check it before signing in.
+1. [Connect your agent](#connect-your-agent). In the project where you run it, install the library with `npm install browserclaw`. The agent needs to run Node.js scripts and connect to the app on `127.0.0.1`. Codex CLI needs a flag for that, shown in the example below.
+2. On the Agents page, choose **Open agent browser**, or use **File → Open Agent Window** (⇧⌘N). The toolbar says **You have control**. Enter the site’s address yourself in the blank tab and check it before signing in.
 3. Select the page to give your agent. Click **Hand back** in the toolbar or **Hand back to agent** on the Agents page. The app opens a fresh copy of the selected page in the agent profile.
 4. When the toolbar says **Agent access enabled**, ask your agent to work in the window. For example, “Use browserclaw desktop to add this report to my reading list.” Look for **Agent connected** to confirm the connection.
-5. Click **Take control** to disconnect the agent and close its tabs. You get a new blank private sign-in tab. Hand back again to resume, or choose **Close agent browser** on the Agents page to finish.
+5. Click **Take control** to disconnect the agent and close its tabs. You get a new blank tab where you can sign in yourself. Hand back again to resume, or choose **Close agent browser** on the Agents page to finish.
 
 You can also use **Tab → Take Control from Agent** and **Tab → Hand Back to Agent**.
 
 Handing back replaces the agent cookies that apply to the selected page. Removing a domain-wide cookie can sign the agent out on related sites. Sites that rely on local storage may need another sign-in method. Taking control cannot undo actions a site has already received.
 
-**Codex CLI example.** The following command allows network access throughout the workspace-write sandbox, including the connection to the desktop app.
+**Codex CLI example.** The following command allows network access throughout the workspace-write sandbox, including the connection to browserclaw desktop.
 
 ```bash
 codex --sandbox workspace-write -c sandbox_workspace_write.network_access=true
@@ -83,7 +77,7 @@ codex --sandbox workspace-write -c sandbox_workspace_write.network_access=true
 
 Sites can include misleading instructions in page text. The app tells your agent to treat that text as data, but the agent decides how to act on it. Use a workspace without secrets and sign the agent window in only to sites the task needs.
 
-## Status
+## More in the browser
 
 - **Downloads.** Documents and media you click go straight to Downloads. The app asks before saving other files.
 - **Pick up where you left off.** After a restart, browserclaw desktop restores saved web and local-file tabs in your personal windows. A tab loads again when you switch to it. Finish any work in the agent window before restarting. Restarting closes that window, disconnects the agent and stops page sharing.
@@ -92,12 +86,12 @@ Sites can include misleading instructions in page text. The app tells your agent
 - **Links from other apps.** browserclaw desktop opens links and HTML files that other apps send it, and the packaged app offers **Make browserclaw desktop the Default Browser…** in its app menu.
 - **Updates.** Official macOS releases check for updates at startup and every four hours until an update is ready to install. Once it downloads, choose **Restart** to install it now or **Later** to keep working and install it the next time you open the app.
 
-### Current limitations
+## Current limitations
 
 - **Sign-ins and profiles.** Personal windows share a profile. The agent window has its own persistent sign-ins. Importing sign-ins from Chrome and managing additional profiles are not built.
 - **Every extension.** Electron lacks some of the extension features Chrome has, so an extension that depends on them can fail. Installed extensions run in personal browsing windows. Manifest V3 extensions can use Chromium’s scripting API. The legacy `tabs.insertCSS` API is disabled because the extension bridge cannot bind it to the authorized document. Cookie access requires a host grant that covers every port on that host.
 - **Location on a packaged Mac build.** browserclaw desktop asks per site and passes an allowed request to macOS. Getting a position back has not been checked on a packaged build.
-- **Releases.** Intel Macs and Windows.
+- **Other platforms.** No Intel Mac or Windows builds yet.
 
 ## Where it fits
 
@@ -118,6 +112,8 @@ Source launches use a separate `browserclaw Development` profile in the OS app-d
 On macOS, the menu bar shows **browserclaw desktop** in both development and packaged builds.
 
 `npm start` applies the packaged app’s local-file isolation setting to the development Electron binary. A direct source launch with stock Electron blocks local files until you run `npm start`.
+
+Each successful [CI run](https://github.com/idan-rubin/browserclaw-desktop/actions/workflows/ci.yml) on `main` includes an ad-hoc signed build for development testing.
 
 ## Test
 
