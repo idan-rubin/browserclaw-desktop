@@ -1036,6 +1036,7 @@ export class TabTransport implements ChromeTransport {
     if (method === 'Page.navigate') return { ...params, url: documentAddress(params.url) };
     if (method === 'Page.createIsolatedWorld') return { ...params, grantUniveralAccess: false };
     if (method === 'Target.setAutoAttach') return { ...params, filter: CHILD_TARGETS };
+    if (method === 'Network.setBypassServiceWorker' && isDeepStrictEqual(params, { bypass: true })) return params;
     if (method === 'Fetch.enable') {
       if (documentsOnly(params)) return DOCUMENT_REQUESTS;
       if (isDeepStrictEqual(params, TAB_REQUESTS)) return TAB_REQUESTS;

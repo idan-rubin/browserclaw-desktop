@@ -722,6 +722,19 @@ void test('permits web navigation and document decisions without accepting nativ
   assert.deepEqual(sent.at(-1)?.params, { frameId: 'F', grantUniveralAccess: false });
 });
 
+void test('lets BrowserClaw keep tab requests visible to its navigation checks', async () => {
+  const { transport, ran } = chrome();
+  const tab = await client(transport, 'TAB1');
+  const browser = await client(transport);
+  const method = 'Network.setBypassServiceWorker';
+  assert.deepEqual((await tab.call(method, { bypass: true })).result, { ran: method });
+  for (const params of [{}, { bypass: false }, { bypass: 'true' }, { bypass: true, extra: true }]) {
+    assert.notEqual((await tab.call(method, params)).error, undefined);
+  }
+  assert.notEqual((await browser.call(method, { bypass: true })).error, undefined);
+  assert.deepEqual(ran(method), [{ method, params: { bypass: true }, sessionId: 'S1' }]);
+});
+
 void test('accepts BrowserClaw request checks on a tab while keeping popup decisions document-only', async () => {
   const { transport, sent, emit } = chrome();
   const tab = await client(transport, 'TAB1');
