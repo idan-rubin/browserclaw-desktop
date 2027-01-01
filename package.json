@@ -59,8 +59,13 @@
     "typescript-eslint": "^8.57.2"
   },
   "overrides": {
-    "minimatch@>=7.0.0 <11.0.1": "^11.0.1",
-    "glob@>=9.0.0 <14.0.2": "^14.0.2",
+    "@electron/asar": {
+      "glob": "^15.0.14"
+    },
+    "test-exclude": {
+      "glob": "^15.0.14",
+      "minimatch": "^11.0.1"
+    },
     "tar@>=7.0.0 <8.0.2": "^8.0.2",
     "app-builder-lib": {
       "semver@>=7.0.0 <7.8.6": "^7.8.6"
